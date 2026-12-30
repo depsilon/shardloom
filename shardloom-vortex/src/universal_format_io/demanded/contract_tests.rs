@@ -15,6 +15,9 @@ use shardloom_plan::{ProjectionRequest, SourceDemand};
 use std::{fs, path::PathBuf, sync::mpsc};
 use vortex::array::VortexSessionExecute as _;
 
+#[path = "mixed_filter_tests.rs"]
+mod mixed;
+
 struct ParquetFixture {
     dir: PathBuf,
     path: PathBuf,
@@ -26,20 +29,12 @@ impl ParquetFixture {
     }
 
     fn with_keys(name: &str, rows: usize, group_rows: usize, key: impl Fn(usize) -> i64) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "shardloom-demanded-contract-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("input.parquet");
         let schema = Arc::new(Schema::new(vec![
             Field::new("k", DataType::Int64, false),
             Field::new("v", DataType::Utf8, false),
         ]));
         let batch = RecordBatch::try_new(
-            schema.clone(),
+            schema,
             vec![
                 Arc::new(Int64Array::from_iter_values((0..rows).map(key))),
                 Arc::new(StringArray::from_iter_values(
@@ -48,12 +43,28 @@ impl ParquetFixture {
             ],
         )
         .unwrap();
+        Self::write(name, &batch, group_rows)
+    }
+
+    fn write(name: &str, batch: &RecordBatch, group_rows: usize) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "shardloom-demanded-contract-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.parquet");
         let props = WriterProperties::builder()
             .set_max_row_group_row_count(Some(group_rows))
             .build();
-        let mut writer =
-            ArrowWriter::try_new(fs::File::create(&path).unwrap(), schema, Some(props)).unwrap();
-        writer.write(&batch).unwrap();
+        let mut writer = ArrowWriter::try_new(
+            fs::File::create(&path).unwrap(),
+            batch.schema(),
+            Some(props),
+        )
+        .unwrap();
+        writer.write(batch).unwrap();
         writer.close().unwrap();
         Self { dir, path }
     }

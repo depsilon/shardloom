@@ -579,6 +579,7 @@ impl ColumnarReader {
                     self.residual_present,
                     context.float_policy(),
                 )
+                && early_plan.fits(&self.prepared, group, context)
             {
                 drop(coverage);
                 let stage1 =

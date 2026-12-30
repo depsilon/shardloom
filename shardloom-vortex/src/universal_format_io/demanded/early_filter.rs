@@ -1,13 +1,15 @@
 //! Two-stage key-first Parquet filtering for runtime join filters.
 //!
-//! Stage 1 decodes only key/filter columns for a row group, validates their
-//! native intake, and evaluates runtime key predicates plus membership filters.
+//! Stage 1 reads keys and any mandatory validation leaves in physical order.
+//! Full native intake precedes predicates and membership filters.
 //! Zero-survivor row groups skip payload column chunks completely; positive
 //! survivors use `RowSelection` on infallible payload-only columns and compose
 //! filtered native keys with surviving payload batches under ordinary credit.
 
 #[path = "early_filter_keys.rs"]
 mod keys;
+#[path = "early_filter_validation.rs"]
+mod validation;
 use keys::KeyBatch;
 pub(super) use keys::StagedKeyStream;
 
@@ -56,6 +58,7 @@ pub(super) struct EarlyFilterPlan {
     slots: Vec<ColumnSlot>,
     projected_names: Vec<String>,
     mandatory_predicate_evaluated: bool,
+    validation_fields: usize,
 }
 
 pub(super) struct Stage1Result {
@@ -233,6 +236,7 @@ pub(super) fn plan(
     }
 
     let mut payload_phys_set = BTreeSet::new();
+    let mut validation_fields = 0;
     let mut raw_slots = Vec::with_capacity(prepared.projection.len());
     let mut projected_names = Vec::with_capacity(prepared.projection.len());
     let mut key_name_set = BTreeSet::new();
@@ -249,13 +253,23 @@ pub(super) fn plan(
             let decode_field = decode_schema.field(phys_idx);
             if physical_field.data_type() != logical_field.data_type()
                 || physical_field.is_nullable() != logical_field.is_nullable()
-                || !is_infallible_payload_field(physical_field, float_policy)
-                || !is_infallible_payload_field(decode_field, float_policy)
             {
                 return None;
             }
-            payload_phys_set.insert(phys_idx);
-            raw_slots.push(RawSlot::PayloadPhys(phys_idx));
+            if is_infallible_payload_field(physical_field, float_policy)
+                && is_infallible_payload_field(decode_field, float_policy)
+            {
+                payload_phys_set.insert(phys_idx);
+                raw_slots.push(RawSlot::PayloadPhys(phys_idx));
+            } else if prepared.source.physical_parquet
+                && validation::needs_validation(physical_field, decode_field, float_policy)
+            {
+                validation_fields += 1;
+                key_phys_set.insert(phys_idx);
+                raw_slots.push(RawSlot::KeyPhys(phys_idx));
+            } else {
+                return None;
+            }
         } else if let Some((_, value)) = file.partitions.iter().find(|(part, _)| part == name) {
             raw_slots.push(RawSlot::PartitionValue(value.clone()));
         } else {
@@ -270,11 +284,20 @@ pub(super) fn plan(
 
     let key_indices: Vec<usize> = key_phys_set.into_iter().collect();
     let payload_indices: Vec<usize> = payload_phys_set.into_iter().collect();
-    if key_indices.is_empty() || payload_indices.is_empty() {
+    if key_indices.is_empty()
+        || payload_indices.is_empty()
+        || !validation::worthwhile(
+            validation_fields,
+            payload_indices.len(),
+            mandatory_predicate.map(|(p, _)| p),
+            runtime_predicate,
+            probe_filters,
+        )
+    {
         return None;
     }
     // Runtime predicates can use a key which no consumer returns.
-    let mut retained_keys = Vec::with_capacity(key_name_set.len());
+    let mut retained_keys = Vec::with_capacity(key_name_set.len() + validation_fields);
     let slots = raw_slots
         .into_iter()
         .map(|slot| match slot {
@@ -317,6 +340,7 @@ pub(super) fn plan(
         slots,
         projected_names,
         mandatory_predicate_evaluated,
+        validation_fields,
     })
 }
 
@@ -332,6 +356,26 @@ fn bind_filter(
                 .map_err(failed)
         })
         .transpose()
+}
+
+fn bind_predicates(
+    reader: &ColumnarReader,
+    pending_probes: &mut &[ProbeRuntimeFilter],
+    dtype: &DType,
+) -> Result<[Option<vortex::expr::BoundExpression>; 2]> {
+    let mandatory = bind_filter(reader.mandatory_predicate.as_ref().map(|(p, _)| p), dtype)?;
+    let predicate = reader.runtime_predicate.as_ref();
+    let mut runtime = bind_filter(predicate, dtype)?;
+    if exact_probe_interval(pending_probes, predicate, dtype).is_some() {
+        // Match Vortex ScanBuilder's fused comparison on this key
+        // batch. Only the installed filter discharges membership.
+        runtime = runtime
+            .map(vortex::functions::between::find_between)
+            .transpose()
+            .map_err(failed)?;
+        *pending_probes = &[];
+    }
+    Ok([mandatory, runtime])
 }
 
 pub(super) fn run_stage1(
@@ -351,6 +395,7 @@ pub(super) fn run_stage1(
     let mut positions = GroupRows::new(source_group.rows, context)?;
     let mut retained = ReservedVec::new(context.memory())?;
     let mut all_filters_satisfied = true;
+    let mut pending_error = None;
 
     while let Some((key_batch, position)) = key_reader.next(&mut reader.key_sizing, context)? {
         let first_row = position.contiguous_first()?;
@@ -362,12 +407,29 @@ pub(super) fn run_stage1(
         if n == 0 {
             continue;
         }
-        let key_source = ResidentMemorySource::from_local_arrow_with_ownership(
+        let intake = ResidentMemorySource::from_local_arrow_with_ownership(
             session,
             key_batch,
             context,
             ArrowOwnershipPolicy::ControlledParquet,
-        )?;
+        );
+        let key_source = match intake {
+            Ok(source) => source,
+            Err(error @ shardloom_core::ShardLoomError::InvalidOperation(_))
+                if plan.validation_fields != 0 && !retained.values.is_empty() =>
+            {
+                // An earlier output may itself fail. Deliver only the already
+                // validated prefix before reporting this batch's intake error.
+                let tail = usize::try_from(source_group.rows)
+                    .map_err(failed)?
+                    .checked_sub(batch_first)
+                    .ok_or_else(|| failed("filter failure outside source group"))?;
+                positions.append(batch_first, &Mask::new_false(tail), session, context)?;
+                pending_error = Some(Box::new(error));
+                break;
+            }
+            Err(error) => return Err(error),
+        };
         let key_array = key_source.batch_array(context)?;
 
         // Bind every obligation before deciding whether the first mask
@@ -375,22 +437,11 @@ pub(super) fn run_stage1(
         let bound = if let Some(bound) = &predicates {
             bound
         } else {
-            let mandatory = bind_filter(
-                reader.mandatory_predicate.as_ref().map(|(p, _)| p),
+            predicates.insert(bind_predicates(
+                reader,
+                &mut pending_probes,
                 key_array.dtype(),
-            )?;
-            let predicate = reader.runtime_predicate.as_ref();
-            let mut runtime = bind_filter(predicate, key_array.dtype())?;
-            if exact_probe_interval(pending_probes, predicate, key_array.dtype()).is_some() {
-                // Match Vortex ScanBuilder's fused comparison on this key
-                // batch. Only the installed filter discharges membership.
-                runtime = runtime
-                    .map(vortex::functions::between::find_between)
-                    .transpose()
-                    .map_err(failed)?;
-                pending_probes = &[];
-            }
-            predicates.insert([mandatory, runtime])
+            )?)
         };
         let mut pred_mask: Option<Mask> = None;
         for filter in bound.iter().flatten() {
@@ -424,7 +475,24 @@ pub(super) fn run_stage1(
             })?;
         }
     }
-    let positions = positions.finish()?;
+    complete_stage(
+        plan,
+        positions.finish()?,
+        retained,
+        all_filters_satisfied,
+        pending_error,
+        context,
+    )
+}
+
+fn complete_stage(
+    plan: EarlyFilterPlan,
+    positions: GroupSelection,
+    mut retained: ReservedVec<KeyBatch>,
+    all_filters_satisfied: bool,
+    pending_error: Option<Box<shardloom_core::ShardLoomError>>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Stage1Result> {
     if positions.count() != 0 && plan.retained_keys.is_empty() {
         // Filter-only keys have no payload lifetime. One logical extent
         // verifies composition across all key and payload batch boundaries.
@@ -434,7 +502,7 @@ pub(super) fn run_stage1(
             metadata_bytes: 0,
         })?;
     }
-    let staged = StagedKeyStream::new(
+    let mut staged = StagedKeyStream::new(
         retained,
         plan.slots,
         plan.projected_names,
@@ -444,6 +512,7 @@ pub(super) fn run_stage1(
         },
     );
 
+    staged.pending_error = pending_error;
     Ok(Stage1Result {
         payload_indices: plan.payload_indices,
         positions,
