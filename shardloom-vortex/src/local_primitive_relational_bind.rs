@@ -19,6 +19,8 @@ use vortex::array::dtype::PType;
 mod aggregate;
 #[cfg(feature = "vortex-write")]
 pub(super) use aggregate::{SpillSet, restore_set_input};
+#[path = "local_primitive_relational_completed_sum.rs"]
+mod completed_sum;
 #[path = "local_primitive_relational_cross_bind.rs"]
 mod cross;
 #[path = "local_primitive_relational_dynamic_bind.rs"]

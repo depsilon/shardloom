@@ -137,7 +137,37 @@ fn dictionary_consumer(spec: &kernel::Program) -> bool {
     }
 }
 
+type HeldRows = (u64, Option<(usize, super::super::batch_input::Usage)>);
+
 impl Binder<'_> {
+    /// Only a complete static demand can replace a recording by one read.
+    pub(super) fn shared_extent(&mut self, source: super::SourceIndex) -> Result<Option<HeldRows>> {
+        use super::SourceIndex;
+        self.cancellation.check()?;
+        let held = match source {
+            SourceIndex::File(index) => (self.sources.values[index].file().row_count(), None),
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+            SourceIndex::Batch(index) => {
+                let input = &mut self.batch_sources.values[index];
+                let (Some(local), Some(usage)) = (&mut input.local, input.usage.shared_read())
+                else {
+                    return Ok(None);
+                };
+                let Some(rows) = local.hold_complete_extent(self.session, &self.cancellation)?
+                else {
+                    return Ok(None);
+                };
+                (rows, Some((index, usage)))
+            }
+            #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+            SourceIndex::Batch(_) => return Ok(None),
+            SourceIndex::Memory(_) => return Ok(None),
+            #[cfg(feature = "vortex-write")]
+            SourceIndex::OwnedArray(_) => return Ok(None),
+        };
+        Ok(Some(held))
+    }
+
     pub(super) fn apply_aggregate_demand(&mut self, root: &mut Node) -> Result<()> {
         if !self.retained.values.is_empty() || !self.deferred.values.is_empty() {
             return Ok(());
@@ -150,6 +180,9 @@ impl Binder<'_> {
             && dictionary_consumer(spec)
         {
             self.prefer_group_dictionary(input);
+        }
+        if self.share_completed_sum(consumer)? {
+            return Ok(());
         }
         self.share_filtered_set(consumer)
     }

@@ -85,6 +85,93 @@ fn batch_i64_str(
 }
 
 #[test]
+fn canonical_completed_sum_supplies_a_later_join_without_replaying_details() {
+    let dir = TestDir::new("completed-sum");
+    let people = dir.join("people.parquet");
+    let orders = dir.join("accounts.parquet");
+    let details = dir.join("events.parquet");
+    write_parquet_rows(
+        &people,
+        &batch_i64_str(
+            &[("uid", vec![Some(14), Some(7), Some(12)])],
+            &[("region", vec![Some("W"), Some("E"), Some("N")])],
+        ),
+        2,
+    );
+    write_parquet_rows(
+        &orders,
+        &batch_i64(&[
+            ("account", vec![Some(1), Some(2), Some(1), Some(8), Some(4)]),
+            (
+                "referral",
+                vec![Some(14), Some(7), Some(14), Some(7), Some(17)],
+            ),
+        ]),
+        2,
+    );
+    let amounts = arrow_array::Decimal128Array::from(vec![
+        Some(215),
+        Some(-130),
+        Some(620),
+        Some(175),
+        None,
+        Some(900),
+        Some(940),
+    ])
+    .with_precision_and_scale(15, 2)
+    .unwrap();
+    let keys = Int64Array::from(vec![
+        Some(1),
+        Some(2),
+        Some(2),
+        Some(1),
+        Some(8),
+        None,
+        Some(4),
+    ]);
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("parent", DataType::Int64, true),
+            Field::new("units", DataType::Decimal128(15, 2), true),
+        ])),
+        vec![Arc::new(keys), Arc::new(amounts)],
+    )
+    .unwrap();
+    write_parquet_rows(&details, &batch, 2);
+    let sql = format!(
+        "SELECT region, account, SUM(units) AS volume \
+         FROM '{}', '{}', '{events}' \
+         WHERE account IN (SELECT parent FROM '{events}' GROUP BY parent HAVING SUM(units) > 3) \
+         AND uid = referral AND account = parent \
+         GROUP BY region, account ORDER BY region, account LIMIT 10",
+        people.display(),
+        orders.display(),
+        events = details.display()
+    );
+    let (_session, prepared) = prepare_file_sql(&sql);
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let rows: Vec<Value> = result
+        .result_jsonl
+        .value()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            json!({"region":"E","account":2,"volume":"decimal128(38,2):490"}),
+            json!({"region":"W","account":1,"volume":"decimal128(38,2):780"}),
+        ]
+    );
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(input.replay_rows, 0);
+    assert_eq!(input.replay_passes, 0);
+    assert!(result.execution.native_io_certificate.is_certified());
+}
+
+#[test]
 fn canonical_three_way_mixed_vortex_parquet_star_join_and_runtime_filter_pruning() {
     let dir = TestDir::new("sql-composition");
     let vx = fixture(); // value: 1..=5, metric: 10..=50

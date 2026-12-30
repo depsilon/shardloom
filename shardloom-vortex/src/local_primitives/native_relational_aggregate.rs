@@ -354,6 +354,28 @@ impl Program {
         self.set_count = None;
     }
 
+    /// The input is now the exact nullable subtotal of this same SUM.
+    /// Preserve output names, scale, grouping, prefix and merge policy.
+    pub(super) fn rebind_partial_sum(&mut self, partial: DecimalDType) -> bool {
+        let Some(spec) = Arc::get_mut(&mut self.spec) else {
+            return false;
+        };
+        let [measure] = spec.measures.as_mut_slice() else {
+            return false;
+        };
+        if measure.function != Function::Sum
+            || measure.decimal_output.is_some()
+            || !matches!(measure.dtype, DType::Decimal(d, _) if d == partial)
+            || measure
+                .decimal_source
+                .is_none_or(|d| d.scale() != partial.scale())
+        {
+            return false;
+        }
+        measure.decimal_source = Some(partial);
+        true
+    }
+
     /// Binding may fold aliases while this program still has a single owner.
     /// Neither measure identity nor the merge proof depends on output names.
     pub(super) fn unique_output_fields(&mut self) -> Option<&mut [(String, DType)]> {
