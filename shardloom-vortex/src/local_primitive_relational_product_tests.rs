@@ -3,6 +3,9 @@
 use super::*;
 use shardloom_core::{BinaryOp, ComparisonOp, ExprId, Expression, ExpressionKind};
 
+#[path = "local_primitive_relational_join_domain_tests.rs"]
+mod join_domain_tests;
+
 fn eq(a: &str, b: &str) -> Expression {
     Expression::new(
         ExprId::new("compare").unwrap(),
@@ -324,7 +327,11 @@ fn join_domains_require_every_arm_and_respect_preserved_rows() {
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
         let report = output.execution.input.as_ref().unwrap();
-        assert_eq!(report.columnar_row_groups_read, 8);
+        // Every inner arm requires left_other in (0, 4, 7). The final
+        // arm permits any right value, so all four right groups remain.
+        // A preserved input cannot use either restriction here.
+        let expected_groups = if kind == JoinKind::Inner { 7 } else { 8 };
+        assert_eq!(report.columnar_row_groups_read, expected_groups);
     }
 }
 
