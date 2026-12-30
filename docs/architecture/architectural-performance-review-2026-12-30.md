@@ -268,16 +268,16 @@ Fuse compatible updates only when no later consumer needs the ordinal
 vector. Test lazy CASE contributions separately with NULL predicates,
 unselected invalid values and ordered errors.
 
-The [decimal block reducer](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_decimal_blocks.rs)
-admits at least 128 aligned rows with a known coefficient bound and at
-most eight accumulated groups. Preserve the dense path. Compare typed
-ordered runs with bounded partials priced by touched groups. Commit
-only a proven prefix and resume at the first remaining row. Check sticky
-widening, first invalid coefficient, cancellation, count overflow and
-exact precision. Use 1, 8, 9, 16, 175, 1,000, 31,000 and 1.2M groups,
-ordered and shuffled, sparse and repeated selections, NULL densities,
-one and four workers and tight grants. Verify reach before attributing
-Q03, Q09, Q10 or Q18 to this boundary.
+[G226, touched decimal groups](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md)
+kept the existing [dense reducer](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_decimal_blocks.rs)
+for up to eight groups. The trial added 16 exact tagged partials above
+that bound. On an independent 4,096-row page, four returning ordinals
+needed 16 merges and shuffled unique keys needed 3,855. Both originally
+required 3,855 checked additions. Separate generated inputs confirmed
+reach on Q03, Q09, Q10 and Q18. Checked all six physical widths, NULLs,
+repeated selections, cancellation and the first invalid value. All 64
+independent controls and 444 scored answers passed. The complete
+Parquet workflow rose by 55.501 ms. Drop the extension and keep the dense reducer.
 
 ## Positions and winners
 

@@ -18,6 +18,10 @@ shows the regressions that kept G223 as the reference.
 removed that replay. It improved the repeated-input query on all four
 readers but lost on the [overall comparison](shared-completed-sum-reuse/comparison.md).
 
+[G226, touched decimal groups](shared-touched-decimal-groups/README.md) tested a bounded
+partial table above eight groups. The [four-input comparison](shared-touched-decimal-groups/comparison.md)
+records the loss against G223. The runtime change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -170,6 +174,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Sealed join preparation](shared-sealed-dimension-matches/README.md) | Grouped dimension contributions | 3.943040 | 4.341663 | Retain |
 | [Completed group thresholds](shared-completed-group-thresholds/README.md) | Sealed join preparation | 3.990242 | 4.389067 | Drop |
 | [Completed sum reuse](shared-completed-sum-reuse/README.md) | Sealed join preparation | 4.051059 | 4.466345 | Drop |
+| [Touched decimal groups](shared-touched-decimal-groups/README.md) | Sealed join preparation | 3.994989 | 4.397163 | Drop |
 
 ### CPU and parallelism
 

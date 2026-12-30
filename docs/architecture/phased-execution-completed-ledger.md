@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 decimal partials by group on December 30
+
+- [x] [Step 6, G226](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md).
+  Drop the 16-slot decimal partials above eight groups. An independent
+  ordered scan replaced 268,140 checked additions with 89,541 merges
+  and 39 ordered additions. Shuffled unique keys saved no updates.
+  All 64 independent checks and 444 scored answers matched. The complete
+  Parquet workflow rose by 55.501 ms. The four-input engine total
+  rose by 146.871 ms. Removed the runtime change and kept G223. No CPU study ran.
+
 #### Item 20 shared completed sums on December 30
 
 - [x] [Step 5, G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md).

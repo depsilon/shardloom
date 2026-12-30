@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — reduce decimal work for ordered and sparse groups.**
+**Current task — reduce small integer groups without row-sized ordinals.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -335,9 +335,9 @@ timing decision or carryover. The four-input reference is
       reduced key gathers. [G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md)
       removed the second detail pass and preserved duplicate contributions.
       Drop both on the complete Parquet decision. Keep the [transfer controls](architectural-performance-review-2026-12-30.md#completed-aggregates).
-    - [ ] **6. Extend grouping and decimal reduction (P1).** Test [bounded groups and exact partials](architectural-performance-review-2026-12-30.md#groups-and-decimals)
-      against existing composite and dense paths. Cover conditional branches,
-      ordered runs, sparse touched groups, precision changes and late failures.
+    - [ ] **6. Extend grouping and decimal reduction (P1).** [G226](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md)
+      dropped bounded partials above eight groups. Test [compatible integer measures](architectural-performance-review-2026-12-30.md#groups-and-decimals)
+      against ordinary ordinals and composite controls. Separate lazy CASE inputs.
       Check [compact positions and ranked payloads](architectural-performance-review-2026-12-30.md#positions-and-winners)
       only at a demonstrated conversion or gather.
     - [ ] **7. Use proved reader capabilities.** Apply [shared field demand](architectural-performance-review-2026-12-30.md#reader-evidence)
@@ -354,10 +354,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Check the decimal update counts above eight
-    accumulated groups. Test long runs, sparse returns, disjoint blocks
-    and shuffled unique keys with unchanged checked totals and exact
-    first errors. Keep the existing dense path.
+  - **Next outcome.** For one bounded integer key, resolve one representative
+    per touched value and merge exact totals. Preserve the NULL key, first
+    occurrence, input positions and credit limits. Keep independent checks
+    for wide domains, mixed keys and conditionals.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -388,8 +388,8 @@ only once. Retain and drop apply to the named mechanism.
 | P1 | Shared join-build restrictions | 4 | **Retained within scope.** G223 shares sealed preparation and proved restrictions across ordinary rows and position consumers. Preserve deferred checks, residuals and outer tails. |
 | P1 | Dimension-to-group mappings | 2, 4 | **Partial.** G219 reuses local ordinals when a row determines the whole group. Check broader key combinations only if repeated resolution survives. |
 | P1 | Selective dimension mappings | 4 | **Retained within scope.** G223 distinguishes an exact miss from an unproved lookup for sealed, unique, unrestricted inner keys. |
-| P1 | Decimal block generalization | 6 | **Active.** Compare ordered runs and sparse touched groups against the eight-group reducer. Preserve wide cancellation, precision and first error. |
-| P1 | Small-domain fused grouping | 6 | **Open.** Compare direct updates with materialized ordinals for dense, sparse and conditional contributions. Include NULL groups and high-cardinality controls. |
+| P1 | Decimal block generalization | 6 | **Dropped within scope.** G226 reduced updates on runs and sparse returns. Shuffled unique keys required an update for each live row. Preserve wide cancellation and first error. |
+| P1 | Small-domain fused grouping | 6 | **Active.** Compare direct updates with materialized ordinals for dense, sparse and conditional contributions. Include NULL groups and high-cardinality controls. |
 | P1 | Vortex sparse projection | 3, 7 | **Needs evidence.** Measure leaf reads on sparse and empty masks. Prove first-error order, filter-column sharing and dense overlap before delaying work. |
 | P1 | Mixed-schema late materialization | 7 | **Open.** Separate filter fields, mandatory validation and safe late payloads. Check rejected rows containing invalid values. |
 | P2 | Integer dictionary-aware Parquet reduction | 7 | **Open.** Prove the encoding of referenced pages and handle plain pages, NULLs, invalid codes and checked prefixes. |

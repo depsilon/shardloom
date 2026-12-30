@@ -142,20 +142,10 @@ fn final_groups_share_filter_work_and_preserve_order_across_the_last_page() {
             .unwrap();
         assert_eq!(json_rows(&result), expected);
         #[cfg(debug_assertions)]
-        {
-            let counts = observations.finish();
-            assert_eq!(
-                counts.ordered_range_output_groups,
-                if lanes == 1 { 0 } else { GROUPS as u64 }
-            );
-            // Thread-local counters cover the complete one-lane input.
-            // The final 45-row tail retains ordinary checked additions.
-            if lanes == 1 {
-                assert_eq!(counts.decimal_block_rows, 294_912);
-                assert_eq!(counts.decimal_sequential_adds, 39);
-                assert!(counts.decimal_block_merges < 90_000);
-            }
-        }
+        assert_eq!(
+            observations.finish().ordered_range_output_groups,
+            if lanes == 1 { 0 } else { GROUPS as u64 }
+        );
         assert_eq!(
             result
                 .execution

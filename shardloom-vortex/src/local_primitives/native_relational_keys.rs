@@ -1182,13 +1182,13 @@ impl DecimalColumn {
     }
 
     /// Preserve the scalar accessor's first error and skip null storage.
-    /// A stricter caller bound or a declined visitor can end a run early.
-    /// Return the first unconsumed, validated coefficient to the caller.
+    /// A stricter caller bound can end a run early. Return the first
+    /// unconsumed, validated coefficient for the ordered accumulator.
     pub(super) fn visit_coefficients(
         &self,
         rows: std::ops::Range<usize>,
         limit: u128,
-        mut visit: impl FnMut(usize, i128) -> Result<bool>,
+        mut visit: impl FnMut(usize, i128),
     ) -> Result<Option<(usize, i128)>> {
         let max_magnitude = self.max_magnitude();
         debug_assert!(limit <= max_magnitude);
@@ -1201,9 +1201,7 @@ impl DecimalColumn {
                     if let Some(value) = stored.cast::<i128>()
                         && value.unsigned_abs() <= limit
                     {
-                        if !visit(row, value)? {
-                            return Ok(Some((row, value)));
-                        }
+                        visit(row, value);
                     } else {
                         return Ok(Some((row, Self::coefficient(stored, max_magnitude)?)));
                     }
