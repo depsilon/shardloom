@@ -518,6 +518,109 @@ fn projected_domain_keeps_both_multiplicities_and_order_across_readers() {
     }
 }
 
+fn count_and_sum(input: VortexRelationalPlan, grouped: bool) -> VortexRelationalPlan {
+    let group_by = grouped
+        .then(|| ColumnRef::new("dim").unwrap())
+        .into_iter()
+        .collect();
+    VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input,
+        group_by,
+        grouping_sets: None,
+        measures: vec![
+            VortexSimpleAggregateMeasure::new("count", None, "rows".into()),
+            VortexSimpleAggregateMeasure::new(
+                "sum",
+                Some(ColumnRef::new("pos").unwrap()),
+                "total".into(),
+            ),
+        ],
+    }))
+}
+
+#[test]
+fn direct_aggregates_share_selected_retention_and_keep_late_duplicate_hits() {
+    use super::super::track_a_tests::with_parallelism;
+
+    let detail = key_fixture(&[Some(3), None, Some(9), Some(3)]);
+    let mut input = vec![Some(-1); 32_768];
+    for (i, key) in input[..=1024].iter_mut().enumerate() {
+        *key = Some(i64::try_from(i).unwrap());
+    }
+    input[8192] = None;
+    input[16384] = Some(8);
+    let build = grouped_key_fixture(&input, 4096);
+    // An outlier beyond the endpoint proposal must preserve the original
+    // build. Both shapes have a duplicate key and a row rejected by n=3.
+    for outlier in [false, true] {
+        let mut values: Vec<i64> = (0..=128).map(|i| i * 8).collect();
+        values.insert(64, 8);
+        values.insert(8, 63);
+        if outlier {
+            values[42] = -10;
+        }
+        let mut keys = vec![Some(3); values.len()];
+        keys[8] = Some(9);
+        // The selected dimension occurs twice in the fact. Count each
+        // duplicate in the two builds independently.
+        let mut sums = std::collections::BTreeMap::<i64, (i32, i32)>::new();
+        for (&key, &selected) in values.iter().zip(&keys) {
+            if selected != Some(3) {
+                continue;
+            }
+            for (pos, _) in input.iter().enumerate().filter(|(_, n)| **n == Some(key)) {
+                let group = sums.entry(key).or_default();
+                group.0 += 2;
+                group.1 += 2 * i32::try_from(pos).unwrap();
+            }
+        }
+        let rows: i32 = sums.values().map(|s| s.0).sum();
+        let total: i32 = sums.values().map(|s| s.1).sum();
+        let expected: Vec<_> = sums
+            .into_iter()
+            .map(|(dim, (n, sum))| json!({"dim":dim,"rows":n,"total":f64::from(sum)}))
+            .collect();
+        let scalar = [json!({"rows":rows, "total":f64::from(total)})];
+        let dimension = pairs(keys, values);
+        for grouped in [false, true] {
+            let plan = count_and_sum(projected_plan(&detail, &dimension, &build), grouped);
+            for workers in [1, 4] {
+                let prepared = prepare_with_resources(
+                    &[&detail, &dimension, &build],
+                    &plan,
+                    with_parallelism(workers, 256 << 20),
+                );
+                let before = prepared.snapshot().memory.reserved_bytes;
+                let out = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(
+                    json_rows(&out),
+                    if grouped { &expected[..] } else { &scalar[..] }
+                );
+                let cert = &out.execution.native_io_certificate;
+                assert!(cert.is_certified() && !cert.fallback_attempted);
+                let work = &cert.join_work.direct_aggregate;
+                assert_eq!(work.chains_considered, 1);
+                assert_eq!(work.aggregate_rows, u64::try_from(rows).unwrap());
+                assert_eq!(work.source_batches_declined, 0);
+                let report = out.execution.input.as_ref().unwrap();
+                assert!(report.end_of_input_observed);
+                assert_eq!(
+                    report.join_build_rows_detached,
+                    130 + if outlier { 32_768 } else { 130 }
+                );
+                drop(out);
+                prepared
+                    .session
+                    .shared_memory_pool()
+                    .reclaim_optional_memory();
+                assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+            }
+        }
+    }
+}
+
 #[test]
 fn projected_domain_checks_held_payloads_before_eliminating_missing_rows() {
     use super::super::track_a_tests::with_parallelism;
@@ -568,6 +671,22 @@ fn projected_domain_checks_held_payloads_before_eliminating_missing_rows() {
         if invalid {
             let error = out.err().expect("non-finite last match");
             assert!(error.to_string().contains("finite"), "{error}");
+            // The measure only needs pos. The earlier joined output
+            // still owns the validation of float on the last match.
+            for grouped in [false, true] {
+                let direct = count_and_sum(plan.clone(), grouped);
+                let prepared = prepare_with_resources(&[], &direct, with_parallelism(4, 256 << 20));
+                let prior = prepared.snapshot().reserved_without_source_segment_cache();
+                let failure = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .err()
+                    .expect("aggregate lost the non-finite match");
+                assert_eq!(failure.to_string(), error.to_string());
+                assert_eq!(
+                    prior,
+                    prepared.snapshot().reserved_without_source_segment_cache()
+                );
+            }
         } else {
             let out = out.unwrap();
             assert_eq!(
@@ -654,6 +773,57 @@ fn adjacent_equality_can_filter_one_build_component_without_changing_orders() {
             );
             assert!(out.execution.native_io_certificate.is_certified());
             assert!(out.execution.input.as_ref().unwrap().end_of_input_observed);
+            #[cfg(debug_assertions)]
+            {
+                let counts = observed.finish();
+                assert_eq!(
+                    (counts.adjacent_build_rows, counts.adjacent_build_kept),
+                    (7, 3)
+                );
+            }
+            drop(out);
+            prepared
+                .session
+                .shared_memory_pool()
+                .reclaim_optional_memory();
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
+}
+
+#[test]
+fn direct_aggregate_borrows_one_component_but_probes_the_full_key() {
+    use super::super::track_a_tests::with_parallelism;
+    let detail = key_fixture(&[Some(3), Some(8), Some(3), None, Some(3)]);
+    let dimension = key_fixture(&[Some(3), None, Some(3), Some(8)]);
+    let build = key_fixture(&[Some(3), Some(9), Some(3), None, Some(4), Some(3), Some(9)]);
+    for origin in [Side::Right, Side::Left] {
+        let joined = adjacent_plan(
+            detail.scan(&["n", "other"], None),
+            dimension.scan(&["n", "other"], Some(equal("n", 3))),
+            build.scan(&["n", "other"], None),
+            origin,
+        );
+        let grouped = count_and_sum(joined, true);
+        for lanes in [1, 4] {
+            let prepared = prepare_with_resources(
+                &[&detail, &dimension, &build],
+                &grouped,
+                with_parallelism(lanes, 64 << 20),
+            );
+            let before = prepared.snapshot().memory.reserved_bytes;
+            #[cfg(debug_assertions)]
+            let observed = Observation::start();
+            let out = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let certificate = &out.execution.native_io_certificate;
+            assert!(certificate.is_certified() && !certificate.fallback_attempted);
+            assert_eq!(certificate.join_work.direct_aggregate.aggregate_rows, 4);
+            assert_eq!(
+                json_rows(&out),
+                [0, 2].map(|dim| json!({"dim":dim, "rows":2, "total":2.0}))
+            );
             #[cfg(debug_assertions)]
             {
                 let counts = observed.finish();

@@ -36,7 +36,8 @@ fn range(
 }
 
 #[test]
-fn sealed_mapping_declines_pressure_late_misses_and_wrong_extents() {
+fn sealed_mapping_declines_pressure_and_distinguishes_absence_from_unresolved() {
+    use crate::local_primitives::native_relational_join::DimensionMap;
     use crate::local_primitives::native_relational_matches::Source;
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -58,17 +59,19 @@ fn sealed_mapping_declines_pressure_late_misses_and_wrong_extents() {
             assert_eq!(count, 5);
             assert!(source.validated(0, count - 1).is_none());
             let before = memory.snapshot();
-            let read = || shared.map_complete_keys(values, count, context);
+            let read = || shared.map_dimension_keys(values, count, context);
             let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - 30)?;
             assert!(read()?.is_none());
             drop(pressure);
-            let mapped = read()?;
-            if last == Some(-77) {
-                assert_eq!(mapped.as_ref().unwrap().values, [158, 0, 4, 0, 158]);
-            } else {
-                assert!(mapped.is_none());
+            match (last, read()?.unwrap()) {
+                (Some(-77), DimensionMap::Complete(rows)) => {
+                    assert_eq!(rows.values, [158, 0, 4, 0, 158]);
+                }
+                (None | Some(99), DimensionMap::Selective(rows)) => {
+                    assert_eq!(rows.values, [158, 0, 4, 0, DimensionMap::ABSENT]);
+                }
+                _ => panic!("a sealed domain must resolve every coordinate"),
             }
-            drop(mapped);
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
             if last == Some(-77) {
                 token.cancel();

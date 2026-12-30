@@ -193,6 +193,18 @@ impl Spec {
     }
 }
 
+/// Only a complete, unrestricted, unique inner index may produce a map.
+/// Missing and NULL keys both reject a row under ordinary equality. A
+/// declined or incomplete lookup never publishes either representation.
+pub(in crate::local_primitives) enum DimensionMap {
+    Complete(ReservedVec<u32>),
+    Selective(ReservedVec<u32>),
+}
+
+impl DimensionMap {
+    pub(in crate::local_primitives) const ABSENT: u32 = u32::MAX;
+}
+
 impl Join<'_> {
     /// Each row of an accepted join contributes one position per match.
     /// Outer joins can repeat either side. Their missing positions and
@@ -305,16 +317,14 @@ impl Join<'_> {
         )
     }
 
-    /// A later inner stage can resolve each prior row to one physical
-    /// build position. Even one NULL, miss or ambiguous key prevents
-    /// preserving the parent frame. Entry numbers can differ from row
-    /// numbers when the build contains NULL gaps or was reordered.
-    pub(in crate::local_primitives) fn map_complete_keys(
+    /// Translate the validated domain in one pass. Directory entries can
+    /// differ from physical rows when a build was reordered or contains NULLs.
+    pub(in crate::local_primitives) fn map_dimension_keys(
         &self,
         parts: &super::super::native_relational_keys::SegmentedKeys,
         rows: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<ReservedVec<u32>>> {
+    ) -> Result<Option<DimensionMap>> {
         use super::super::{
             native_capacity::{bytes, has_headroom},
             native_relational_matches::Operand,
@@ -335,12 +345,16 @@ impl Join<'_> {
         let Some(mut map) = ReservedVec::try_with_capacity(context.memory(), rows)? else {
             return Ok(None);
         };
+        let mut selective = false;
         for row in 0..rows {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let Some(entry) = values.value(row)?.and_then(|key| directory.entry(key)) else {
-                return Ok(None);
+            let entry = values.value(row)?.and_then(|key| directory.entry(key));
+            let Some(entry) = entry else {
+                selective = true;
+                map.values.push(DimensionMap::ABSENT);
+                continue;
             };
             let physical = self.index.unique_match(entry)?;
             if physical >= self.right.rows() {
@@ -352,7 +366,14 @@ impl Join<'_> {
             map.values.push(physical);
         }
         context.check_cancelled()?;
-        Ok(Some(map))
+        Ok(Some(if !selective {
+            DimensionMap::Complete(map)
+        } else if self.right.rows() <= DimensionMap::ABSENT as usize {
+            DimensionMap::Selective(map)
+        } else {
+            // The marker could represent a real physical row.
+            return Ok(None);
+        }))
     }
 
     pub(in crate::local_primitives) fn duplicate_entries(&self) -> Option<usize> {

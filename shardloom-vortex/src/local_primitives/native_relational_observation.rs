@@ -329,6 +329,7 @@ pub(crate) struct Counts {
     pub(crate) join_match_view_resolutions: u64,
     pub(crate) join_mapped_dimension_rows: u64,
     pub(crate) join_mapped_probe_rows: u64,
+    pub(crate) join_mapped_absent_rows: u64,
     pub(crate) join_dictionary_bindings: u64,
     pub(crate) join_dictionary_borrowed_rows: u64,
     pub(crate) window_frame_row_borrows: u64,

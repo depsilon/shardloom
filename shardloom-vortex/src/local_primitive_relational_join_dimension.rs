@@ -1,18 +1,49 @@
-//! A later equality key can be a function of an earlier build row.
-//! Each prior row must have exactly one match. Multiple rows may share
-//! that match. The stage owns the binding and its sealed index.
+//! A later inner equality can resolve each previous dimension row once.
+//! Complete maps preserve the parent frame. Missing or NULL keys select
+//! an ordered subset without changing the earlier validation boundary.
 
 use super::{
     BoundStage, Frame, NativeExecutionContext, ProbeRows, RepeatVisits, ReservedVec, Result,
     Source, failed,
 };
-use crate::local_primitives::native_relational_keys::KeyView;
+use crate::local_primitives::{
+    native_relational_join::DimensionMap, native_relational_keys::KeyView,
+};
 use std::sync::OnceLock;
 
 #[derive(Default)]
 pub(super) struct Mapping {
     visits: RepeatVisits,
-    rows: OnceLock<ReservedVec<u32>>,
+    rows: OnceLock<DimensionMap>,
+}
+
+pub(super) struct MappedRows {
+    right: ReservedVec<usize>,
+    parents: Option<ReservedVec<usize>>,
+}
+
+impl MappedRows {
+    pub(super) fn frame<'a>(
+        &'a self,
+        parent: &'a Frame<'a>,
+        context: &NativeExecutionContext<'_>,
+        needed: impl Fn(usize) -> bool,
+    ) -> Result<Option<Frame<'a>>> {
+        if self.right.values.is_empty() {
+            return Ok(None);
+        }
+        let frame = match &self.parents {
+            Some(rows) => Frame::select(
+                Some(parent),
+                &rows.values,
+                Some(&self.right.values),
+                context,
+                needed,
+            )?,
+            None => Frame::append(parent, &self.right.values)?,
+        };
+        Ok(Some(frame))
+    }
 }
 
 impl BoundStage {
@@ -22,7 +53,7 @@ impl BoundStage {
         parent: &Frame<'_>,
         dimensions: &[Source],
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<ReservedVec<usize>>> {
+    ) -> Result<Option<MappedRows>> {
         let [key] = &self.keys.values[..] else {
             return Ok(None);
         };
@@ -58,7 +89,7 @@ impl BoundStage {
             if !map.visits.claim(positions.len(), rows.max(512)) {
                 return Ok(None);
             }
-            let Some(bound) = self.join.map_complete_keys(owner, rows, context)? else {
+            let Some(bound) = self.join.map_dimension_keys(owner, rows, context)? else {
                 return Ok(None);
             };
             #[cfg(all(test, debug_assertions))]
@@ -76,20 +107,51 @@ impl BoundStage {
         else {
             return Ok(None);
         };
-        for chunk in positions.chunks(1024) {
-            context.check_cancelled()?;
-            for &position in chunk {
-                let &row = mapped
-                    .values
-                    .get(position)
-                    .ok_or_else(|| failed("match source ordinal exceeds its native column"))?;
-                right.values.push(row as usize);
+        let mut parents = None;
+        let outside = || failed("match source ordinal exceeds its native column");
+        match mapped {
+            DimensionMap::Complete(rows) => {
+                for chunk in positions.chunks(1024) {
+                    context.check_cancelled()?;
+                    for &position in chunk {
+                        right
+                            .values
+                            .push(*rows.values.get(position).ok_or_else(outside)? as usize);
+                    }
+                }
+            }
+            DimensionMap::Selective(rows) => {
+                for (i, &position) in positions.iter().enumerate() {
+                    if i.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    let &row = rows.values.get(position).ok_or_else(outside)?;
+                    if row == DimensionMap::ABSENT {
+                        // Even a selective map can have an all-hit page.
+                        // Admit the parent selection only at the first miss.
+                        if parents.is_none() {
+                            let Some(mut kept) =
+                                ReservedVec::try_with_capacity(context.memory(), positions.len())?
+                            else {
+                                return Ok(None);
+                            };
+                            kept.values.extend(0..i);
+                            parents = Some(kept);
+                        }
+                        continue;
+                    }
+                    if let Some(kept) = &mut parents {
+                        kept.values.push(i);
+                    }
+                    right.values.push(row as usize);
+                }
             }
         }
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.join_mapped_probe_rows += right.values.len() as u64;
+            counts.join_mapped_absent_rows += (positions.len() - right.values.len()) as u64;
         });
-        Ok(Some(right))
+        Ok(Some(MappedRows { right, parents }))
     }
 }

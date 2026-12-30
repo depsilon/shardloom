@@ -473,13 +473,28 @@ impl Reduction {
                 )
             }
         };
+        let needed = |source| {
+            // A field from an earlier source remains addressable only
+            // for a later key or the terminal reduction. Newly bound
+            // and unproved fields always keep their original checks.
+            let from_source = |origin: &Origin| origin.source == source;
+            self.groups.values.iter().any(from_source)
+                || self.measures.required.values.iter().any(from_source)
+                || rest
+                    .iter()
+                    .any(|next| next.keys.values.iter().any(from_source))
+                || validation.iter().any(|field| {
+                    from_source(field) && !parent.is_some_and(|proof| proof.covers(field))
+                })
+        };
         if let Some(parent) = parent_frame
             && parent.len() <= batch_rows
-            && let Some(right) =
+            && let Some(mapped) =
                 stage.mapped_rows(keys, parent, &self.dimensions.values, context)?
         {
-            let frame = Frame::append(parent, &right.values)?;
-            accept(frame, None)?;
+            if let Some(frame) = mapped.frame(parent, context, needed)? {
+                accept(frame, None)?;
+            }
             return context.check_cancelled();
         }
         stage
@@ -489,20 +504,7 @@ impl Reduction {
                     BuildRows::Borrowed(rows) => (rows, None),
                     BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
                 };
-                let frame = Frame::select(parent_frame, parents, right, context, |source| {
-                    // A field from an earlier source remains addressable only
-                    // for a later key or the terminal reduction. Newly bound
-                    // and unproved fields always keep their original checks.
-                    let from_source = |origin: &Origin| origin.source == source;
-                    self.groups.values.iter().any(from_source)
-                        || self.measures.required.values.iter().any(from_source)
-                        || rest
-                            .iter()
-                            .any(|next| next.keys.values.iter().any(from_source))
-                        || validation.iter().any(|field| {
-                            from_source(field) && !parent.is_some_and(|proof| proof.covers(field))
-                        })
-                })?;
+                let frame = Frame::select(parent_frame, parents, right, context, needed)?;
                 accept(frame, nullable)
             })
     }
