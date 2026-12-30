@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
+// Modified by ShardLoom on 2026-12-30 to inline single-consumer array decoding.
 
 use std::ops::BitAnd;
 use std::ops::Range;
@@ -24,7 +25,6 @@ use vortex_expr::BoundExpression;
 use vortex_mask::Mask;
 use vortex_session::VortexSession;
 
-use crate::layouts::SharedArrayFuture;
 use crate::layouts::flat::FlatLayout;
 use crate::reader::LayoutReader;
 use crate::reader::RowSplits;
@@ -66,38 +66,30 @@ impl FlatReader {
         }
     }
 
-    /// Register the segment request and return a future that would resolve into the deserialised array.
-    fn array_future(&self) -> SharedArrayFuture {
+    /// Register the request immediately so live consumers can share the segment.
+    /// The decode has exactly one consumer and lives inside that consumer's future.
+    fn array_future(
+        &self,
+    ) -> impl Future<Output = VortexResult<ArrayRef>> + Send + 'static + use<> {
         let row_count = usize::try_from(self.inner.layout.row_count())
             .vortex_expect("row count must fit in usize");
-
-        // We create the segment_fut here to ensure we give the segment reader visibility into
-        // how to prioritize this segment, even if the `array` future has already been initialized.
-        // This is gross... see the function's TODO for a maybe better solution?
         let segment_fut = self.segment_source.request(self.inner.layout.segment_id());
-
         let inner = Arc::clone(&self.inner);
         async move {
             let segment = segment_fut.await?;
             let layout = &inner.layout;
             let parts = if let Some(array_tree) = layout.array_tree() {
-                // Use the pre-stored flatbuffer from layout metadata combined with segment buffers.
                 SerializedArray::from_flatbuffer_and_segment(array_tree.clone(), segment)?
             } else {
-                // Parse the flatbuffer from the segment itself.
                 SerializedArray::try_from(segment)?
             };
-            parts
-                .decode(
-                    layout.dtype(),
-                    row_count,
-                    layout.array_ctx(),
-                    &inner.session,
-                )
-                .map_err(Arc::new)
+            parts.decode(
+                layout.dtype(),
+                row_count,
+                layout.array_ctx(),
+                &inner.session,
+            )
         }
-        .boxed()
-        .shared()
     }
 }
 
@@ -153,7 +145,7 @@ impl LayoutReader for FlatReader {
             // TODO(ngates): if the mask density is low enough, or if the mask is dense within a range
             //  (as often happens with zone map pruning), then we could slice/filter the array prior
             //  to evaluating the expression.
-            let mut array = array.clone().await?;
+            let mut array = array.await?;
             let mask = mask.await?;
 
             // Slice the array based on the row mask.
@@ -216,7 +208,7 @@ impl LayoutReader for FlatReader {
                 return Canonical::try_empty(expr.dtype()).map(IntoArray::into_array);
             }
 
-            let mut array = array.clone().await?;
+            let mut array = array.await?;
 
             // Slice the array based on the row mask.
             if row_range.start > 0 || row_range.end < array.len() {

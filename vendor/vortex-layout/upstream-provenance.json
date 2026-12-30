@@ -155,11 +155,12 @@
     "src/layout.rs": "38e5e8e5ed774bd748de55040ab8a72fd0de7b463ae78f0d3edc36272645a549",
     "src/layouts/chunked/mod.rs": "d370bc8e3012a970431a84ff5c9b280040c8c8aa9f10fe29220837eb003f955e",
     "src/layouts/chunked/plugin.rs": "81565d71d9ae1c662c860494d2479c62b041424dec05cd3f001305da9ad053fe",
-    "src/layouts/chunked/reader.rs": "84597f979d852f5859680fec20ce27637dd72bd39afe51489080bbd404d0ebce",
+    "src/layouts/chunked/reader.rs": "3cad7a182331357874e96f48dc8511cc77e3a597238bfabaa0c2795e532bf342",
     "src/layouts/chunked/writer.rs": "b5a2bc8cf3a151df258f5f173cf03591c18c97ffa48da175cbd4cff5657ae399",
     "src/layouts/dict/reader.rs": "ba2e35a70f4c02d520a383b667c14421a213e33781be64ae7a3c8d659ac74acf",
     "src/layouts/dict/writer.rs": "d71fc8de7859b18e29eb776d3a96b734688f567db40a65f27f6bd06e39d6060f",
     "src/layouts/file_stats.rs": "506c41496558be31df7332007fc027c1ba46f7f2251f64394abc06b71a766d7c",
+    "src/layouts/flat/reader.rs": "ae611c7959ac54b7d25d78d002d7b7d845d31fec615949b6396332e37d3f5ae1",
     "src/layouts/flat/writer.rs": "1bc50336adbc76855042cb3e45887622d9f341a0ca49290a7cf400f05c355e54",
     "src/layouts/repartition.rs": "43a3f21c437036eec588152a822b4c3b56055930e65fe53409050f1f784ecba3",
     "src/layouts/struct_/mod.rs": "a4ae2291ed58f5e95d8e317bba42307891a0a81b1d3751ae410d7fb4b5cc54f1",
@@ -183,7 +184,7 @@
   "added_files_sha256": {
     ".gitignore": "9e7e5b8470baad143c828fe1f9e34ad2d856cf515e63ab8654a9eff82c591ce1",
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "README.shardloom.md": "169fbb3a1f8b72fda807a6387db541168b2bd2945d4b22ff35134a3709c0b405",
+    "README.shardloom.md": "e2f86b3ac5769857a5782a8c5004b20df3e4407decd9cbdde72227bb65867a7f",
     "goldenfiles/bloom_filter_sbbf_xxhash3_64.metadata": "2e22fd435060cd5d3cf5e3ef39f79e198b35bd2c4af31974db36601b3a2f4c91",
     "goldenfiles/indexed.metadata": "790bb23fb33aa6cbd6f45a4c0e926fd47ee72bc628d834999e9ff45e1ae47dda",
     "src/layouts/file_stats_tests.rs": "82152d381f1432c64400c16fedf5e1397ef7e1f8fa77c4c55cb5c7bfdbb6db93",
@@ -191,7 +192,7 @@
   },
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "169fbb3a1f8b72fda807a6387db541168b2bd2945d4b22ff35134a3709c0b405"
+    "sha256": "e2f86b3ac5769857a5782a8c5004b20df3e4407decd9cbdde72227bb65867a7f"
   },
   "omitted_files": {
     "Cargo.lock": "Workspace and standalone checked lockfiles own resolution"

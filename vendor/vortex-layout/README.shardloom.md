@@ -1,5 +1,13 @@
 # ShardLoom native layout patches
 
+The December 30 change in `src/layouts/chunked/reader.rs` forwards a
+single covered child without a second queue. Combining multiple children
+still preserves physical order. `src/layouts/flat/reader.rs` registers each
+request when building the evaluation and puts its single-use decode inside
+the consumer future. An unavailable segment can still fail a selected
+projection. A failing or empty mask precedes that read, and dropping the
+projection never polls it. Neither reader caches a decoded array.
+
 The December 30 change in `src/scan/repeated_scan.rs` and `src/scan/tasks`
 reuses the static predicate groups of one prepared scan when an executor
 requests a single split. Each such split uses the original order and never

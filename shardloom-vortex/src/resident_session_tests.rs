@@ -80,6 +80,41 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn unpolled_file_requests_share_one_operation_owner() {
+    use super::read_observer::ReadObservationLimits;
+    use vortex::layout::segments::SegmentId;
+
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let (source, observer) = session
+        .prepare_observed_file(&fixture.input(), ReadObservationLimits::default())
+        .unwrap();
+    let opened = observer.snapshot().unwrap();
+    let identity = source.0.identity.as_ref().unwrap();
+    let owners = Arc::strong_count(identity);
+    source
+        .with_native_execution(|file, _native, _runtime| {
+            let segments = file.segment_source();
+            let before = Arc::strong_count(identity);
+            // A wide projection may be registered before its mask resolves.
+            // Neither the physical read nor one identity per column is needed yet.
+            let pending = (0..32)
+                .map(|_| segments.request(SegmentId::from(0)))
+                .collect::<Vec<_>>();
+            assert_eq!(Arc::strong_count(identity), before);
+            drop(pending);
+            assert_eq!(Arc::strong_count(identity), before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(Arc::strong_count(identity), owners);
+    assert_eq!(
+        observer.snapshot().unwrap().completed_read_calls,
+        opened.completed_read_calls
+    );
+}
+
+#[test]
 fn admitted_file_segments_share_live_requests_without_caching_completed_answers() {
     use super::read_observer::ReadObservationLimits;
     use vortex::layout::segments::SegmentId;
