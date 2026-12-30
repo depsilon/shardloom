@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** Check whether later stages can reuse validation
-from their exact parent matches. Preserve errors on discarded rows, gather
-only coordinates still needed by a consumer, and check nullable tails,
-duplicates and the final memory release. Compare the next scheduled IPC
-pass with both [bound filter terms](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md) and the preceding build.
+**Current task — joins and repeated reads.** Test whether a grouped join can feed one
+checked integer expression to its existing aggregate without constructing
+a result column for every match. Preserve the order of arithmetic errors
+and group insertion. Then check smaller build domains and repeated input
+ownership. [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md) are the retained reference.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -479,6 +479,10 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Pack exact membership and ordinal counts](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md).
       All 444 results agreed. At stride 19 the 257-key directory
       shrank from 1,232 to 768 bytes. Keep the density guard.
+    - [x] [Carry checks through exact parent frames](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
+      Seven initial matches now need seven probe-value checks instead
+      of thirteen. Keep the original error and match order. Discard
+      only coordinates that have no later consumer.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
@@ -532,7 +536,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

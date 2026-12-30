@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 inherited match checks on December 30
+
+- [x] [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
+  A checked frame can lend validation to its own descendants.
+  The gather checks all parent ordinals, even if no previous source is
+  retained. All 444 answers and 240 independent multi-stage and grouped
+  join controls passed. The 111 Parquet workflows fell from 4.428131 to
+  4.406987 s. IPC returned near the earlier reference, with 47 of 111
+  calls faster than that build. The single-pass figures do not establish
+  a causal link between the IPC change and the join logic.
+
 #### Item 20 bound filter terms on December 30
 
 - [x] [Bound filter terms](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md).
