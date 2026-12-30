@@ -23,6 +23,13 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 sliced group keys on December 30
+
+- [x] [Sliced group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-key-slices/README.md).
+  All 444 answers matched. The direct Vortex control grouped 25,298
+  rows with the same match and validation counts as the other inputs.
+  The complete Parquet workflow rose by 19.569 ms. Drop this trial.
+
 #### Item 20 carried group keys on December 30
 
 - [x] [Carried group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/README.md).

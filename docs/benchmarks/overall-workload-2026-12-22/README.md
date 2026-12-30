@@ -130,6 +130,7 @@ decision and links to its own parent and measurements.
 | [Typed temporal scans](shared-typed-temporal-scans/README.md) | Shared integer match domains | 4.230018 | 4.630555 | Retain |
 | [Exact source integer aggregates](shared-exact-source-integer-aggregates/README.md) | Typed temporal scans | 4.215122 | 4.609008 | Retain |
 | [Carried group keys](shared-carried-group-keys/README.md) | Exact source integer aggregates | 4.199605 | 4.589339 | Retain |
+| [Sliced group keys](shared-carried-key-slices/README.md) | Carried group keys | 4.210307 | 4.608908 | Drop |
 
 ### CPU and parallelism
 
