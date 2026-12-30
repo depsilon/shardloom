@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — stage mixed-schema reads without skipping required validation.**
+**Current task — reduce proved integer dictionary pages before expansion.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -342,10 +342,11 @@ timing decision or carryover. The four-input reference is
       [G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md)
       dropped [whole-page transfers](architectural-performance-review-2026-12-30.md#positions-and-winners) between adjacent joins.
       Final ranking still needs proof that the keys determine the payload.
-    - [ ] **7. Use proved reader capabilities.** Apply [shared field demand](architectural-performance-review-2026-12-30.md#reader-evidence)
-      to mixed Parquet validation, integer dictionaries, partial residence,
-      ORC ranked streams and sparse IPC. Require indexed files for page-range
-      work. Distinguish fewer selected rows from fewer physical bytes.
+    - [ ] **7. Use proved reader capabilities.** [G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md)
+      dropped mixed Parquet staging. Proceed to [physical integer dictionaries](architectural-performance-review-2026-12-30.md#reader-evidence),
+      indexed pages on indexed fixtures, partial residence, ORC ranked
+      streams and sparse IPC. Skip further Vortex-only work at the
+      maintainer's request. Keep direct Vortex in shared verification.
     - [ ] **8. Separate deployment throughput (P3).** Qualify [fixed-budget reads and bounded fanout](architectural-performance-review-2026-12-30.md#deployment-evidence)
       only with a representative service or ETL workload. Document any
       unmet prerequisite and defer it. Keep prepared reuse, spill and remote
@@ -356,10 +357,10 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Separate selection keys, required value checks and
-    safe late payloads. Preserve first errors, generation, original
-    positions and cancellation. Measure both skipped payload work and
-    physical reads, including all-selected and tight-grant controls.
+  - **Next outcome.** After exact metadata declines, carry integer codes
+    and null counts into the shared reducer. Verify plain-page transitions,
+    invalid codes, late errors, cancellation and tight grants. Distinguish
+    avoided value expansion from skipped compressed reads.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -384,7 +385,7 @@ only once. Retain and drop apply to the named mechanism.
 | Priority | Initiative | Step | Current decision and remaining work |
 | --- | --- | --- | --- |
 | P0 | Direct grouped calculated reduction | 2 | **Partial.** G219 handles eligible signed products. Check other checked expressions only where a temporary column still reaches the grouped consumer. |
-| P0 | Vortex scan-state reuse | 3 | **Partial.** G220 shares static predicate decomposition. Keep dynamic versions and per-page masks private. Establish repeated context or pruning costs before extending the lifetime. G221 and G222 dropped. |
+| P0 | Vortex scan-state reuse | 3 | **Retained within scope.** G220 shares static predicate decomposition. G221 and G222 dropped. No further Vortex-only work. |
 | P0 | Shared aggregate completion and HAVING | 5 | **Dropped within scope.** G224 gathered fewer keys. G225 removed a detail pass and reduced peak grants. Both lost on the complete workflow. |
 | P0 | Foreign-key preaggregation | 2, 5 | **Partial.** G219 accumulates by matched dimension row. Moving work before the probe still needs evidence of repeated keys, complete uniqueness, checked arithmetic and bounded per-worker state. |
 | P1 | Shared join-build restrictions | 4 | **Retained within scope.** G223 shares sealed preparation and proved restrictions across ordinary rows and position consumers. Preserve deferred checks, residuals and outer tails. |
@@ -392,13 +393,13 @@ only once. Retain and drop apply to the named mechanism.
 | P1 | Selective dimension mappings | 4 | **Retained within scope.** G223 distinguishes an exact miss from an unproved lookup for sealed, unique, unrestricted inner keys. |
 | P1 | Decimal block generalization | 6 | **Dropped within scope.** G226 reduced updates on runs and sparse returns. Shuffled unique keys required an update for each live row. Preserve wide cancellation and first error. |
 | P1 | Small-domain fused grouping | 6 | **Dropped within scope.** G227 dropped bounded integer subtotals. G228 dropped compatible conditional measures. Keep the original projection for other expressions. |
-| P1 | Vortex sparse projection | 3, 7 | **Needs evidence.** Measure leaf reads on sparse and empty masks. Prove first-error order, filter-column sharing and dense overlap before delaying work. |
-| P1 | Mixed-schema late materialization | 7 | **Active.** Separate filter fields, mandatory validation and safe late payloads. Check rejected rows containing invalid values and earlier failures in a completed batch. |
-| P2 | Integer dictionary-aware Parquet reduction | 7 | **Open.** Prove the encoding of referenced pages and handle plain pages, NULLs, invalid codes and checked prefixes. |
+| P1 | Vortex sparse projection | 3, 7 | **Skipped by maintainer direction.** No further Vortex-only trials. Keep direct Vortex in the shared correctness cohort. |
+| P1 | Mixed-schema late materialization | 7 | **Dropped.** G230 decoded 1,976,227 late rows from 11,106,620 candidates on four separate scans with unchanged compressed bytes. The Parquet workflow rose by 56.535 ms. |
+| P2 | Integer dictionary-aware Parquet reduction | 7 | **Active.** All 8,320 wide measure pages used dictionary indices. Of 1,487 integer chunks, 161 mixed plain and dictionary data. Check mixed pages, invalid codes, nulls and checked prefixes. |
 | P2 | Physical page-aware Parquet selection | 7 | **Requires indexed inputs.** The 17 frozen files lack the indexes. Verify dictionary ranges, fragmented masks and corrupt metadata on separate fixtures. |
 | P2 | Partial resident column reuse | 7 | **Open.** Measure per-field coverage, eviction and retained bytes under the existing grant. Reject a changed generation. |
 | P2 | ORC ranked payload capability | 7 | **Needs evidence.** Establish stream-level extents and skipped payload work. Compare sparse IPC and dense winners. The stripe-only approach remains dropped. |
-| P2 | Cross-stage resource admission | All | **Ongoing.** G229 passed credit and handoff controls but lost on the full workflow. Check decoder and staged payload overlap, dense selections, denial and refunds. CPU studies remain paused. |
+| P2 | Cross-stage resource admission | All | **Ongoing.** G230 tested decoder, validation and late payload overlap under tight grants. Check encoded buffers, abandoned scans and grants returned on errors. CPU studies remain paused. |
 | P2 | Intermediate position representation | 6 | **Dropped within scope.** G227 dropped narrower reservations. G229 dropped whole-page transfer. The mapped consumer still requires ordinals. Ranked customer payloads lack a dependency proof. |
 | P3 | Concurrent fixed-budget execution | 8 | **Needs a service workload.** Compare repeated requests and prepared contexts at equal total memory and worker budgets. Keep remote operations separate. |
 | P3 | Bounded multi-sink fanout | 8 | **Needs an ETL workload.** Test shared batches against completed replay with a slow sink, spill, cancellation, failed publication and readback. |

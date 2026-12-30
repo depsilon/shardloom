@@ -3609,35 +3609,6 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     self.assertEqual(table.to_pylist(), wanted)
                     self.assertEqual(table.schema, tables[0].schema)
 
-    def test_checked_payloads_preserve_filtered_boundaries_on_all_five_surfaces(self):
-        from decimal import Decimal
-        import pyarrow.parquet as parquet
-        import shardloom as sl
-
-        pa, expr = self.pa, self.native.Expression
-        rows = 3 * 8705
-        keys = [(i * 7919) % rows for i in range(rows)]
-        prices = [None if i % 7 == 0 else Decimal(i - 9000).scaleb(-2) for i in range(rows)]
-        notes = [f"line-{i}-" + "x" * (i % 97) for i in range(rows)]
-        source = pa.table({"latitude": pa.array(keys, type=pa.int64()),
-                           "charge": pa.array(prices, type=pa.decimal128(12, 2)),
-                           "note": notes})
-        with tempfile.TemporaryDirectory() as directory, sl.context(
-                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
-            path = Path(directory) / "mixed.parquet"
-            parquet.write_table(source, path, row_group_size=8705, use_dictionary=False)
-            for bound in (0, 27, rows):
-                with self.subTest(bound=bound):
-                    frame = ctx.read_parquet(path).filter(sl.col("latitude") < bound)
-                    relation = self.native.Relation.scan(str(path)).filter(
-                        expr.column("latitude") < expr.literal(bound))
-                    statement = f"SELECT * FROM '{path}' WHERE latitude < {bound}"
-                    selected = pa.array([i for i, key in enumerate(keys) if key < bound], type=pa.int64())
-                    expected = source.take(selected)
-                    for table in self.all_surfaces(frame, relation, statement):
-                        self.assertEqual(table.to_pydict(), expected.to_pydict())
-                        self.assertEqual(table.schema.field("charge").type, pa.decimal128(12, 2))
-
     def test_nullable_projection_filter_preserves_rows_on_every_surface(self):
         import shardloom as sl
         native, session, pa = self.native, self.session, self.pa

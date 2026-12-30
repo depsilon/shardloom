@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 mixed Parquet validation on December 30
+
+- [x] [Step 7, G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md).
+  Drop staged validation with late payload reads. Four independent
+  Parquet scans decoded 1,976,227 payload rows from 11,106,620
+  candidate rows. Compressed bytes were unchanged. Both builds passed
+  256 generated controls. All 444 scored answers matched. The complete
+  Parquet workflow rose by 56.535 ms. The engine total across four
+  inputs rose by 87.927 ms. Removed the change and kept G223. CPU studies remain paused.
+
 #### Item 20 checked join handoff on December 30
 
 - [x] [Step 6, G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md).

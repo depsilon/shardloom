@@ -34,6 +34,11 @@ records the loss against G223. The runtime change was removed.
 fields on exact identity selections. The [four-input comparison](shared-join-output-handoff/comparison.md)
 records the Parquet loss against G223. The runtime change was removed.
 
+[G230, mixed field validation](shared-mixed-field-validation/README.md) checked required fields
+before selecting late payloads. The [comparison](shared-mixed-field-validation/comparison.md)
+records the complete Parquet decision against G223 and the work on
+independent sources. The runtime change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -190,6 +195,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Small integer groups](shared-small-integer-groups/README.md) | Sealed join preparation | 3.939186 | 4.344100 | Drop |
 | [Conditional group measures](shared-conditional-group-measures/README.md) | Sealed join preparation | 3.974862 | 4.373634 | Drop |
 | [Checked join handoff](shared-join-output-handoff/README.md) | Sealed join preparation | 3.964848 | 4.367397 | Drop |
+| [Mixed field validation](shared-mixed-field-validation/README.md) | Sealed join preparation | 3.994222 | 4.398198 | Drop |
 
 ### CPU and parallelism
 

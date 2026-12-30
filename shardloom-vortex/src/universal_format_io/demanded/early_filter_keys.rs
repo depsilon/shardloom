@@ -32,9 +32,6 @@ pub(in crate::universal_format_io::demanded) struct StagedKeyStream {
     slots: Vec<ColumnSlot>,
     projected_names: Vec<String>,
     pub(in crate::universal_format_io::demanded) filter_satisfaction: SourceFilterSatisfaction,
-    // Keep the successful decoder small. Only the exceptional path must
-    // preserve a failure while the consumer drains the validated prefix.
-    pub(super) pending_error: Option<Box<shardloom_core::ShardLoomError>>,
 }
 
 struct Window<'a> {
@@ -128,7 +125,6 @@ impl StagedKeyStream {
             slots,
             projected_names,
             filter_satisfaction,
-            pending_error: None,
         }
     }
 
@@ -137,9 +133,6 @@ impl StagedKeyStream {
             return Err(failed(
                 "payload ended before all staged key rows were consumed",
             ));
-        }
-        if let Some(error) = &self.pending_error {
-            return Err((**error).clone());
         }
         Ok(())
     }

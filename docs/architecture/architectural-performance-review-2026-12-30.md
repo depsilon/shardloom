@@ -209,9 +209,10 @@ lose sharing between live requests for the same segment.
 reduced per-leaf ownership and queueing, and
 [G222](../benchmarks/overall-workload-2026-12-22/shared-aligned-file-probes/README.md)
 removed eleven chunk crossings on a controlled filtered join. Both
-lost on the complete reader cohort and were dropped. Revisit projection
-only with evidence of avoidable leaf reads on sparse masks and a proof
-that the same first error and dense overlap survive.
+lost on the complete reader cohort and were dropped. On December 30 the
+maintainer skipped further Vortex-only work, including the proposed
+leaf-read diagnostic. No performance decision was made for that idea.
+Shared changes still require direct Vortex verification.
 
 ## Sealed builds
 
@@ -319,18 +320,22 @@ the implementation and retain the negative controls in the trial commit.
 
 ## Reader evidence
 
-- [Early filtering](../../shardloom-vortex/src/universal_format_io/demanded/early_filter.rs)
-  needs separate key, mandatory-validation and infallible late payload
-  sets. Test a rejected row with a malformed decimal or strict float
-  alongside wide infallible fields. Keep the original first error.
+- [G230, mixed validation](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md) separated keys, mandatory checks
+  and safe late payloads. Four separate scans needed 1,976,227 late
+  rows from 11,106,620 candidate rows without saving compressed bytes.
+  The controls preserved invalid discarded values, prefix errors,
+  cancellation and tight grants. All 444 scored results matched.
+  The complete Parquet workflow rose by 56.535 ms. Drop G230.
 - All 17 Parquet input digests matched the [G216 inventory](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/paired_resources.json).
   Across 118 row groups and 1,709 chunks, no footer reported a column
   or offset index. Require separate indexed fixtures for page selection,
   with dictionary ranges, corrupt metadata, fragmented masks and nested
-  controls. Of 1,487 physical INT32/INT64 chunks, 1,399 have a dictionary
-  page. This does not establish that every data page uses it. Prefer
-  exact metadata, then test referenced frequencies with mixed plain pages,
-  invalid IDs, definition levels, all-NULL inputs and checked prefixes.
+  controls. Reading the flat integer data-page headers separated 1,238
+  dictionary-only, 161 mixed and 88 plain chunks. All 8,320 data pages
+  for the 32 wide measures used RLE dictionary codes. An [Arrow type hint](../../vendor/parquet/src/arrow/array_reader/primitive_array.rs)
+  repacks decoded integers. Consume original codes ahead of expansion
+  only after exact metadata declines. Check definition levels, mixed
+  pages, invalid IDs, all-NULL inputs and checked prefixes.
 - [Chrysalis coverage](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs)
   already reuses eligible complete regions. Price fields separately for
   one local generation. A dense 250,000 × 32 × 8-byte projection is 64 MB
