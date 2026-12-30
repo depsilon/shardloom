@@ -16,6 +16,9 @@ mod chain_tests;
 #[path = "local_primitive_relational_join_scalar_fold_tests.rs"]
 mod scalar_fold_tests;
 
+#[path = "local_primitive_relational_join_group_product_tests.rs"]
+mod group_product_tests;
+
 fn sources(amount: ArrayRef) -> [Fixture; 2] {
     // The second range introduces a new key and cancels the first range's
     // large integer. An f64 conversion during the merge would lose one.

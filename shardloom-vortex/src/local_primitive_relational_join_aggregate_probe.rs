@@ -7,6 +7,7 @@ use super::{
 };
 use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
+    native_relational_aggregate::ProductDomain,
     native_relational_batch::Batch,
     native_relational_join::{BuildRows, NullableBuild},
     native_relational_matches::{Checked, Frame, Input, ProbeRows, RepeatVisits},
@@ -19,6 +20,7 @@ mod page;
 mod dimension;
 
 pub(super) struct Reduction {
+    pub(super) products: Option<std::sync::Arc<ProductDomain>>,
     pub(super) page: Option<page::Page>,
     pub(super) dimensions: ReservedVec<Source>,
     pub(super) groups: ReservedVec<Origin>,
@@ -48,7 +50,7 @@ impl Execution {
         stages: ReservedVec<Stage<'p>>,
         joins: ReservedVec<Join<'p>>,
         (fact, input): (&Node, &Node),
-        reduction: Option<Reduction>,
+        mut reduction: Option<Reduction>,
         count_partial: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
@@ -71,6 +73,9 @@ impl Execution {
                 mapping: dimension::Mapping::default(),
             });
             producer = stage.node;
+        }
+        if let Some(reduction) = &mut reduction {
+            reduction.products = reduction.product_domain(&shared.values, context)?;
         }
         Ok(Self {
             position_plan: true,
@@ -162,6 +167,7 @@ impl Execution {
         } else {
             array
         };
+        aggregate.complete_products(context)?;
         if self.position_plan {
             work.merge(NativeJoinAggregateWork {
                 source_batches_declined: 1,
@@ -222,6 +228,7 @@ impl Execution {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<()> {
+        aggregate.complete_products(context)?;
         self.finish_values(context, batch_rows, &mut |array| {
             aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
         })
@@ -284,6 +291,31 @@ fn record_matches(
 }
 
 impl Reduction {
+    /// Subsequent keys depend only on previous unique builds. By induction
+    /// one first-build row determines every terminal group field. Missing
+    /// matches have already been removed by the original joins.
+    fn product_domain(
+        &self,
+        stages: &[BoundStage],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<std::sync::Arc<ProductDomain>>> {
+        if self.page.is_some()
+            || self.measures.calculations.values.len() != 1
+            || self.groups.values.is_empty()
+            || self.groups.values.iter().any(|key| key.source == 0)
+            || !stages
+                .iter()
+                .all(|stage| stage.join.unique_inner_positions())
+            || stages
+                .iter()
+                .skip(1)
+                .any(|stage| stage.keys.values.iter().any(|key| key.source == 0))
+        {
+            return Ok(None);
+        }
+        ProductDomain::bind(&self.measures, stages[0].join.right_table().rows(), context)
+    }
+
     /// A representation decline returns the original probe to its completed
     /// join without starting another scan or preparing any key twice.
     fn consume(
@@ -413,6 +445,19 @@ impl Reduction {
                     batch_rows,
                 )
             } else if terminal {
+                if let Some(domain) = &self.products
+                    && aggregate.try_group_products(
+                        domain,
+                        frame.source_rows(1)?,
+                        &input,
+                        &self.measures,
+                        &self.dtype,
+                        context,
+                        batch_rows,
+                    )?
+                {
+                    return Ok(());
+                }
                 aggregate.consume_matches(&input, &self.measures, &self.dtype, context, batch_rows)
             } else {
                 self.matches(

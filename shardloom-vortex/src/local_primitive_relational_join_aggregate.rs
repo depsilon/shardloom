@@ -361,6 +361,7 @@ impl<'a> Plan<'a> {
         let (input, try_workers) =
             self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
         let reduction = Reduction {
+            products: None,
             page: None,
             dimensions,
             groups: self.groups,

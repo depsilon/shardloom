@@ -480,25 +480,46 @@ impl<'a> RowSet<'a> {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<()> {
-        self.index.ensure_building()?;
-        if batch_rows == 0 {
-            return Err(failed("set output batch rows must be positive"));
-        }
         let Some(first) = mapping.iter().position(|&group| group == usize::MAX) else {
             return Ok(());
         };
-        let mut selected = OrderedSelection::admitted(source.len(), context)?;
-        for (row, group) in mapping.iter_mut().enumerate().skip(first) {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
+        self.resolve_first_rows(&source, context, batch_rows, |resolve| {
+            for (row, group) in mapping.iter_mut().enumerate().skip(first) {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                if *group == usize::MAX {
+                    *group = resolve(row)?;
+                }
             }
-            if *group == usize::MAX {
-                *group = self
-                    .intern_row(&source, row, &mut selected, None, None, context)?
-                    .ok_or_else(|| failed("null-equal group has no ordinal"))?;
-            }
+            Ok(())
+        })
+    }
+
+    /// Resolve only previously unseen coordinates, in first-encounter
+    /// order. A caller's local coordinate is never a group identity.
+    pub(super) fn resolve_first_rows(
+        &mut self,
+        source: &impl Rows,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        visit: impl FnOnce(&mut dyn FnMut(usize) -> Result<usize>) -> Result<()>,
+    ) -> Result<()> {
+        self.index.ensure_building()?;
+        if batch_rows == 0 || !self.nulls_equal {
+            return Err(failed(
+                "group resolution requires a positive page and null-equal keys",
+            ));
         }
-        self.publish_selected_rows(&source, &selected.finish(), context, batch_rows, None)?;
+        let mut selected = OrderedSelection::admitted(source.len(), context)?;
+        if !matches!(self.index, Index::Hash { .. }) {
+            self.index.prepare(&self.table, None, context)?;
+        }
+        visit(&mut |row| {
+            self.intern_row(source, row, &mut selected, None, None, context)?
+                .ok_or_else(|| failed("null-equal group has no ordinal"))
+        })?;
+        self.publish_selected_rows(source, &selected.finish(), context, batch_rows, None)?;
         Ok(())
     }
 

@@ -139,6 +139,7 @@ impl Execution {
         }
         self.position_plan = true;
         self.reduction = Some(Reduction {
+            products: None,
             dimensions,
             groups,
             measures,
