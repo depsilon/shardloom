@@ -288,12 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md)
-passed the Parquet decision. The gain came from skewed fanout on
-one input. Check which other consumers reach the same reducer.
-Next, derive a necessary condition on one source when the other
-source has only a range test. Verify actual indexed keys and keep
-the full pair condition. Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** The [branch domain check](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md) reduced
+indexed keys on three inputs. Verify which source representations reach
+the sealed join reduction and push additional proven restrictions
+through safe filters. Keep the full predicate and first error.
+Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -463,6 +462,9 @@ here with the measurement or correctness failure that prompted it.
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
       keys, NULLs, unmatched tails and late errors.
+    - [x] [Branch domains before joins](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
+      Use a complete disjunction of equalities even when the other input
+      has only ranges. Retain branch correlation at the pair check.
     - [ ] Carry field demand and safe key restrictions ahead of a costly
       build. Compare the number of keys indexed with the number needed.
       Check independent wildcard, explicit projection and hidden fields.
@@ -488,8 +490,7 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md).
       Learn multiplicity and exact integer subtotals while consuming
       a complete bucket. Keep the pair walk for unproven products.
-    - [ ] Compare
-      traversal directions for existence probes on sealed inputs. Preserve
+    - [ ] Compare traversal directions for existence probes on sealed inputs. Preserve
       multiplicity, duplicate order, NULL semantics and floating update order.
   - **ShardLoom technique review** — combine source demand and retained
     positions under one memory owner. Keep worker publication ordered and
@@ -500,7 +501,7 @@ here with the measurement or correctness failure that prompted it.
 
 - [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**

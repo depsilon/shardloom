@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 branch domains before joins on December 30
+
+- [x] [Branch domains before joins](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
+  A complete set of typed alternatives can restrict one validated
+  join input before indexing. The other input needs no equality list.
+  Three inputs indexed 5,880 of 166,000 keys on the mixed-range control.
+  Direct Vortex kept the original count. All 444 answers passed and the
+  111 Parquet workflows saved 96.021 ms. Retain.
+
 #### Item 20 exact duplicate join contributions on December 30
 
 - [x] [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md).

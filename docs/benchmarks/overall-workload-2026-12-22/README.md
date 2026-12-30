@@ -1,7 +1,7 @@
 # Overall workload, December 22
 
-The [Exact duplicate join contributions](shared-duplicate-join-contributions/README.md) build is the
-current four-input reference. The [timing table](shared-duplicate-join-contributions/timings.md)
+The [Branch domains before joins](shared-branch-join-domains/README.md) build is the
+current four-input reference. The [timing table](shared-branch-join-domains/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
@@ -136,6 +136,7 @@ decision and links to its own parent and measurements.
 | [Composed decimal arithmetic](shared-composed-decimal-arithmetic/README.md) | Carried group keys | 4.267236 | 4.669129 | Drop |
 | [Integer groups across match frames](shared-matched-integer-pairs/README.md) | Carried group keys | 4.191155 | 4.586783 | Retain |
 | [Exact duplicate join contributions](shared-duplicate-join-contributions/README.md) | Integer groups across match frames | 4.180687 | 4.581720 | Retain |
+| [Branch domains before joins](shared-branch-join-domains/README.md) | Exact duplicate join contributions | 4.082498 | 4.485699 | Retain |
 
 ### CPU and parallelism
 
