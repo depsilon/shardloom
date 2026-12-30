@@ -26,6 +26,10 @@ records the loss against G223. The runtime change was removed.
 keys for compatible signed measures. The [four-input comparison](shared-small-integer-groups/comparison.md)
 records the loss against G223. The runtime change was removed.
 
+[G228, conditional group measures](shared-conditional-group-measures/README.md) used one
+predicate across compatible contributions. The [four-input comparison](shared-conditional-group-measures/comparison.md)
+records the loss against G223. The runtime change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -180,6 +184,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Completed sum reuse](shared-completed-sum-reuse/README.md) | Sealed join preparation | 4.051059 | 4.466345 | Drop |
 | [Touched decimal groups](shared-touched-decimal-groups/README.md) | Sealed join preparation | 3.994989 | 4.397163 | Drop |
 | [Small integer groups](shared-small-integer-groups/README.md) | Sealed join preparation | 3.939186 | 4.344100 | Drop |
+| [Conditional group measures](shared-conditional-group-measures/README.md) | Sealed join preparation | 3.974862 | 4.373634 | Drop |
 
 ### CPU and parallelism
 

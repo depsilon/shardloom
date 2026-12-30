@@ -609,13 +609,6 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     for actual in self.all_surfaces(frame, typed, sql, report_check=check):
                         self.assertEqual(actual.to_pylist(), expected)
 
-    def test_grouped_conditional_measures_across_all_inputs_and_surfaces(self):
-        try:
-            from .native_group_dictionary_cases import check_grouped_conditionals
-        except ImportError:
-            from native_group_dictionary_cases import check_grouped_conditionals
-        check_grouped_conditionals(self)
-
     def test_ordered_group_ranges_across_all_inputs_and_surfaces(self):
         if __package__:
             from .native_group_dictionary_cases import check_ordered_ranges

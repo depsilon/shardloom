@@ -990,50 +990,10 @@ impl Admitted<'_> {
     }
 }
 
-/// An admitted terminal projection has the same consumer whether its
-/// source can be split or only a single borrowed page can be delivered.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_scan_aggregate(
+pub(super) fn run_parallel_aggregate(
     prepared: &PreparedVortexRelational,
     input: &Node,
-    spec: &AggregateProgram,
-    count_partial: bool,
-    domain: Option<&super::group_domain::Filter>,
-    context: &NativeExecutionContext<'_>,
-    metrics: &Metrics<'_>,
-    batch_rows: usize,
-) -> Result<Option<Reduction>> {
-    let (source, projection) = if !count_partial && domain.is_none() {
-        super::transform::AggregateProjection::bind(input, spec)
-    } else {
-        (input, None)
-    };
-    let reduced = run_parallel_aggregate(
-        prepared,
-        source,
-        projection.as_ref(),
-        spec,
-        count_partial,
-        domain,
-        context,
-        metrics,
-        batch_rows,
-    )?;
-    let Some(projection) = projection.filter(|_| reduced.is_none()) else {
-        return Ok(reduced);
-    };
-    let mut state = spec.start(context.memory())?;
-    prepared.run(source, context, metrics, batch_rows, None, &mut |array| {
-        projection.consume(&mut state, &array, context, batch_rows)
-    })?;
-    Ok(Some(Reduction::Single(state)))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_parallel_aggregate(
-    prepared: &PreparedVortexRelational,
-    input: &Node,
-    projection: Option<&Arc<super::transform::AggregateProjection>>,
     spec: &AggregateProgram,
     count_partial: bool,
     domain: Option<&super::group_domain::Filter>,
@@ -1046,7 +1006,7 @@ fn run_parallel_aggregate(
     }
 
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
-        if projection.is_some() || domain.is_some() || !spec.merges_exact_ranges() {
+        if domain.is_some() || !spec.merges_exact_ranges() {
             return Ok(None);
         }
         return super::join_stage::Execution {
@@ -1087,7 +1047,6 @@ fn run_parallel_aggregate(
             0
         };
         let domain = domain.cloned();
-        let projection = projection.cloned();
         return admitted
             .reduce(
                 &chain,
@@ -1098,9 +1057,6 @@ fn run_parallel_aggregate(
                 spec,
                 true,
                 move |state, array, context, batch_rows| {
-                    if let Some(projection) = &projection {
-                        return projection.consume(state, &array, context, batch_rows);
-                    }
                     let Some(array) = super::group_domain::select(domain.as_ref(), array, context)?
                     else {
                         return Ok(());

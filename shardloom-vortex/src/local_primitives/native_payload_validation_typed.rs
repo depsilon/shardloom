@@ -137,10 +137,7 @@ fn packed_storage(storage: &ArrayRef) -> Result<bool> {
 /// small selection cannot hide an arbitrarily large decoder workspace.
 pub(in crate::local_primitives) fn carried_key_extent(column: &ArrayRef) -> Result<Option<usize>> {
     use vortex::array::arrays::{Constant, Extension, extension::ExtensionArrayExt as _};
-    use vortex::encodings::{
-        fastlanes::FoR,
-        zigzag::{ZigZag, ZigZagArraySlotsExt as _},
-    };
+    use vortex::encodings::fastlanes::FoR;
     let mut current = column.clone();
     if let DType::Extension(dtype) = column.dtype() {
         let Some(ext) = column.as_opt::<Extension>() else {
@@ -161,7 +158,7 @@ pub(in crate::local_primitives) fn carried_key_extent(column: &ArrayRef) -> Resu
     let mut filtered = false;
     let mut frame = false;
     let mut extent = current.len();
-    // Allow one filter and one integer transform. A slice must resolve
+    // Each step consumes a distinct filter or frame. A slice must resolve
     // within one owner and cannot change either the type or the extent.
     for _ in 0..3 {
         let Some((leaf, range)) = resident_leaf(&current) else {
@@ -181,31 +178,15 @@ pub(in crate::local_primitives) fn carried_key_extent(column: &ArrayRef) -> Resu
             }
             filtered = true;
             current = view.child().clone();
-        } else if leaf.is::<FoR>() || leaf.is::<ZigZag>() {
+        } else if leaf.is::<FoR>() {
+            let Some(child) = frame_storage(&leaf) else {
+                return Ok(None);
+            };
             if frame {
                 return Ok(None);
             }
             frame = true;
-            if let Some(zigzag) = leaf.as_opt::<ZigZag>() {
-                // Vortex maps each unsigned bit pattern to one signed
-                // value at the same width and forwards validity unchanged.
-                // Prove the child as well, including any packed overlay.
-                let child = zigzag.encoded();
-                let DType::Primitive(p, nullability) = leaf.dtype() else {
-                    return Ok(None);
-                };
-                if !p.is_signed_int()
-                    || child.len() != leaf.len()
-                    || *child.dtype() != DType::Primitive(p.to_unsigned(), *nullability)
-                {
-                    return Ok(None);
-                }
-                current = child.clone();
-            } else if let Some(child) = frame_storage(&leaf) {
-                current = child;
-            } else {
-                return Ok(None);
-            }
+            current = child;
         } else if leaf.is::<Constant>() {
             return Ok(admitted(&leaf, &leaf.validity().map_err(vortex_error)?).then_some(extent));
         } else {

@@ -270,9 +270,14 @@ controls and 444 scored answers matched. Across four inputs, the seven
 bucket queries fell by 229.569 ms and the eight two-key controls rose by 14.159 ms.
 The complete Parquet workflow rose by 2.437 ms. Drop this change.
 
-Test direct conditional contributions separately. Verify where CASE
-materializes and compare with the original projection under NULL predicates,
-unselected invalid values, deferred providers and ordered errors.
+[G228, conditional measures](../benchmarks/overall-workload-2026-12-22/shared-conditional-group-measures/README.md)
+prepared one predicate using the original expression owner. The same
+comparison or its opposite could feed up to two signed contributions.
+Only 11,310 of 4,074,576 projected i64 values remained in 32 generated
+checks. Both builds passed 512 independent answers each. Across the
+four inputs the eight comparison and conversion calls fell by 174.244 ms.
+All 444 scored answers matched. The complete Parquet workflow
+rose by 31.971 ms. Drop this change.
 
 [G226, touched decimal groups](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md)
 kept the existing [dense reducer](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_decimal_blocks.rs)

@@ -49,10 +49,6 @@ mod count_owners;
 #[path = "native_relational_aggregate_count_weights.rs"]
 mod count_weights;
 
-#[path = "native_relational_aggregate_conditional.rs"]
-mod conditional;
-pub(super) use conditional::Conditional;
-
 #[path = "native_relational_aggregate_count_partial.rs"]
 mod count_partial;
 
@@ -1358,7 +1354,13 @@ impl<'a> Aggregate<'a> {
             groups.insert_batch(array.clone(), None, context, batch_rows, None)?;
             return context.check_cancelled();
         }
-        let all_ordinals = self.prepare_ordinals(array, array.dtype(), context, batch_rows)?;
+        self.prepare_compact(array, context)?;
+        let all_ordinals = if let Some(groups) = &mut self.groups {
+            GroupOrdinals::Grouped(groups.intern_batch(array.clone(), context, batch_rows)?)
+        } else {
+            GroupOrdinals::Scalar(array.len())
+        };
+        self.reserve_states(array, context)?;
         self.consume_measures(
             array,
             &all_ordinals,
@@ -1366,25 +1368,6 @@ impl<'a> Aggregate<'a> {
             batch_rows,
             accumulate_distinct_values,
         )
-    }
-
-    /// Keys address the original input. The projected logical dtype can
-    /// describe a directly consumed measure with no materialized column.
-    fn prepare_ordinals(
-        &mut self,
-        array: &ArrayRef,
-        dtype: &DType,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-    ) -> Result<GroupOrdinals<'static>> {
-        self.prepare_compact_dtype(dtype, context)?;
-        let all_ordinals = if let Some(groups) = &mut self.groups {
-            GroupOrdinals::Grouped(groups.intern_batch(array.clone(), context, batch_rows)?)
-        } else {
-            GroupOrdinals::Scalar(array.len())
-        };
-        self.reserve_states_dtype(dtype, context)?;
-        Ok(all_ordinals)
     }
 
     #[allow(clippy::too_many_lines)] // Keep the shared typed measure update loop and its ordering contract together.

@@ -28,52 +28,6 @@ def write_columnar_inputs(test, root, table, *, parquet_group_rows=16384):
         yield suffix, path
 
 
-def check_grouped_conditionals(test):
-    """Opposite comparisons take their own ELSE arm on a NULL predicate."""
-    import shardloom as sl
-
-    pa, native = test.pa, test.native
-    col, lit, call = native.Expression.column, native.Expression.literal, native.Expression.call
-    keys, days, units, totals = [], [], [], {}
-    for i in range(65549):
-        zone = (i * 13) % 17 - 6
-        day = None if i % 11 == 0 else i % 8
-        value = None if i % 7 == 0 else i % 97 - 44
-        keys.append(zone)
-        days.append(day)
-        units.append(value)
-        bucket = totals.setdefault(zone, [0, 0, 0])
-        bucket[0] += 1
-        bucket[1] += (value or 0) if day is not None and day < 5 else 7
-        bucket[2] += (value or 0) if day is not None and day >= 5 else 11
-    wanted = [{"zone": key, "hits": hits, "front": float(front), "back": float(back)}
-              for key, (hits, front, back) in sorted(totals.items())]
-    table = pa.table({"zone": keys, "stamp": days, "amount": units})
-    with tempfile.TemporaryDirectory() as root, sl.context(
-        transport="native", memory_bytes=128 << 20, max_parallelism=4,
-    ) as ctx:
-        for suffix, path in write_columnar_inputs(test, root, table, parquet_group_rows=8191):
-            with test.subTest(layout=suffix):
-                frame = (ctx.read(path).select(
-                    "zone", "case_when(stamp < 5,amount,7) AS early",
-                    "case_when(stamp >= 5,amount,11) AS late")
-                    .group_by("zone").agg(hits="COUNT(*)", front="SUM(early)",
-                                          back="SUM(late)").sort("zone"))
-                relation = (native.Relation.scan(str(path)).project([
-                    ("zone", col("zone")),
-                    ("early", call("case_when", [col("stamp") < lit(5), col("amount"), lit(7)])),
-                    ("late", call("case_when", [col("stamp") >= lit(5), col("amount"), lit(11)])),
-                ]).aggregate(["zone"], [
-                    ("count", None, "hits"), ("sum", "early", "front"), ("sum", "late", "back"),
-                ]).sort([("zone", False, None)]))
-                sql = ("SELECT zone, COUNT(*) AS hits, "
-                       "SUM(CASE WHEN stamp < 5 THEN amount ELSE 7 END) AS front, "
-                       "SUM(CASE WHEN stamp >= 5 THEN amount ELSE 11 END) AS back "
-                       f"FROM '{path}' GROUP BY zone ORDER BY zone")
-                for result in test.all_surfaces(frame, relation, sql):
-                    test.assertEqual(result.to_pylist(), wanted)
-
-
 def check_ordered_ranges(test):
     """A split key, a late local reversal and a returning key keep every contribution."""
     import shardloom as sl

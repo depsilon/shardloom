@@ -5,8 +5,9 @@
 use super::super::super::BoundExpressions;
 use super::super::{
     AggregateSpec, DType, ExpressionKind, Function, Measures, NativeExecutionContext,
-    NativeJoinAggregateWork, Node, NodeKind, Nullability, Origin, Program, ReservedVec, Result,
-    Source, bind, failed, measure_bind::Inputs, position, position_dtype, record_work,
+    NativeJoinAggregateWork, Node, NodeKind, Nullability, Origin, PipelineKind, Program,
+    ReservedVec, Result, Source, bind, failed, measure_bind::Inputs, position, position_dtype,
+    record_work,
 };
 use super::{Execution, Reduction};
 use crate::local_primitives::{
@@ -25,6 +26,17 @@ pub(in super::super) struct Page {
 
 fn decimal(dtype: &DType) -> bool {
     matches!(dtype, DType::Decimal(d, _) if crate::native_payload_schema::admitted_decimal(*d))
+}
+
+fn projection(node: &Node) -> (&Node, Option<&BoundExpressions>) {
+    match &node.kind {
+        NodeKind::Project { input, expressions } => (input, Some(expressions)),
+        NodeKind::Pipeline { input, stages } if stages.len() == 1 => match &stages[0].kind {
+            PipelineKind::Project(expressions) => (input, Some(expressions)),
+            _ => (node, None),
+        },
+        _ => (node, None),
+    }
 }
 
 fn supports_measures(spec: &AggregateSpec) -> bool {
@@ -58,11 +70,7 @@ impl Execution {
         if !supports_measures(spec) {
             return Ok(());
         }
-        let (source, expressions) = node
-            .terminal_projection()
-            .map_or((node, None), |(source, projection)| {
-                (source, Some(projection))
-            });
+        let (source, expressions) = projection(node);
         if !matches!(source.kind, NodeKind::Join { .. }) {
             return Ok(());
         }

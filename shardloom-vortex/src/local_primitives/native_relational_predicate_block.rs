@@ -444,43 +444,6 @@ impl Recipe {
         )
     }
 
-    /// A single compiled integer comparison can lend truth and falsity
-    /// together. UNKNOWN belongs to neither, even when a second consumer
-    /// asks for the opposite comparison.
-    pub(in crate::local_primitives) fn signed_comparison(
-        &self,
-    ) -> Option<(&str, ComparisonOp, i64)> {
-        let [
-            Instruction::CompareLiteral {
-                column: 0,
-                op,
-                literal: LiteralValue::Signed(value),
-            },
-        ] = &self.instructions[..self.instruction_count]
-        else {
-            return None;
-        };
-        let column = self.columns[0].as_ref()?;
-        (column.kind == ColumnKind::SignedInt).then_some((&column.name, *op, *value))
-    }
-
-    /// Prepare predicate inputs at the normal projection boundary, before
-    /// evaluating any grouping key. Consumers borrow the prepared values
-    /// through this page and never need a separate Boolean column.
-    pub(in crate::local_primitives) fn bind_truth(
-        &self,
-        input: &ArrayRef,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<impl Fn(usize, usize) -> Result<(u64, u64)> + '_> {
-        context.check_cancelled()?;
-        let owners = self.prepare_owners(input, context)?;
-        let policy = context.float_policy();
-        Ok(move |start, end| {
-            let word = self.block(&owners, start, end, policy)?;
-            Ok((word.yes, word.no))
-        })
-    }
-
     /// WHERE and CASE WHEN consume only true bits. Projected expressions retain
     /// both truth words through `evaluate`. The session allocator owns the packed credit.
     pub(in crate::local_primitives) fn evaluate_mask(

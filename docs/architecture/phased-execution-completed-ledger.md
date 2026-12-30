@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 conditional group measures on December 30
+
+- [x] [Step 6, G228](../benchmarks/overall-workload-2026-12-22/shared-conditional-group-measures/README.md).
+  Drop direct conditional contributions to grouped state. The shared
+  expression owner bound one comparison before group insertion. On 32
+  generated checks, 11,310 of 4,074,576 projected integer values remained.
+  All 512 independent checks per build and 444 scored answers matched.
+  The complete Parquet workflow rose by 31.971 ms. The four-input engine
+  total fell by 165.226 ms. Removed the trial and kept G223. No CPU study ran.
+
 #### Item 20 bounded integer measures on December 30
 
 - [x] [Step 6, G227](../benchmarks/overall-workload-2026-12-22/shared-small-integer-groups/README.md).
