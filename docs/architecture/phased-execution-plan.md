@@ -288,11 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — joins and repeated reads.** The [probe selection trial](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md) cut fanout
-work on three inputs but missed the Parquet gate. Next, test whether
-a bound can pass earlier row comparisons without hiding errors, then
-check repeated lookups between sealed dimensions. Keep the original
-validation and input order. Sections 4 and 5 apply throughout.
+**Current task — joins and repeated reads.** The [late bound trial](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md) reduced
+rows on all four inputs but missed the Parquet gate. Test whether
+later joins can reuse exact matches from an earlier dimension.
+Check missing and duplicate keys, hidden fields, late errors and
+concurrent publication. Sections 4 and 5 apply throughout.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -465,6 +465,9 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Branch domains before joins](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
       Use a complete disjunction of equalities even when the other input
       has only ranges. Retain branch correlation at the pair check.
+    - [x] [Bounds across row comparisons](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md). Drop.
+      All 96 late-bound controls delivered fewer rows. Q12 improved
+      on each input. The complete Parquet workflow still rose.
     - [ ] Carry field demand and safe key restrictions ahead of a costly
       build. Compare the number of keys indexed with the number needed.
       Check independent wildcard, explicit projection and hidden fields.

@@ -23,6 +23,14 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounds across row comparisons on December 30
+
+- [x] [Bounds across row comparisons](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md).
+  Drop after the Parquet workflows rose by 3.637 ms. All 444 answers
+  and 192 independent controls agreed. Q12 used 100.496 ms less engine
+  time across four inputs. The control still indexed 1,220,000 keys.
+  Revisit only with a different mechanism and a matching control.
+
 #### Item 20 repeated probe measures on December 30
 
 - [x] [Repeated probe measures](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md).

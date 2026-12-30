@@ -138,6 +138,7 @@ decision and links to its own parent and measurements.
 | [Exact duplicate join contributions](shared-duplicate-join-contributions/README.md) | Integer groups across match frames | 4.180687 | 4.581720 | Retain |
 | [Branch domains before joins](shared-branch-join-domains/README.md) | Exact duplicate join contributions | 4.082498 | 4.485699 | Retain |
 | [Repeated probe measures](shared-repeated-probe-measures/README.md) | Branch domains before joins | 4.116278 | 4.517125 | Drop |
+| [Bounds across row comparisons](shared-crossed-source-filters/README.md) | Branch domains before joins | 4.089096 | 4.489335 | Drop |
 
 ### CPU and parallelism
 
