@@ -146,6 +146,65 @@ fn integer_pages_keep_aliases_nulls_exact_prefixes_and_checked_payload_evidence(
 }
 
 #[test]
+fn integer_pages_count_and_extrema_do_not_require_a_sum() {
+    use parquet::file::properties::WriterVersion;
+
+    for (version, dictionary, stats) in [
+        (WriterVersion::PARQUET_1_0, true, EnabledStatistics::None),
+        (WriterVersion::PARQUET_2_0, true, EnabledStatistics::None),
+        (WriterVersion::PARQUET_1_0, false, EnabledStatistics::None),
+        (WriterVersion::PARQUET_1_0, true, EnabledStatistics::Chunk),
+    ] {
+        let fixture = ParquetFixture::with_properties(
+            signed_input(),
+            WriterProperties::builder()
+                .set_max_row_group_row_count(Some(4))
+                .set_writer_version(version)
+                .set_dictionary_enabled(dictionary)
+                .set_statistics_enabled(stats)
+                .build(),
+        );
+        for bounds in [false, true] {
+            let mut measures = vec![
+                measure("count", None, "rows"),
+                measure("count", Some("value"), "valid"),
+            ];
+            let expected = if bounds {
+                measures.push(measure("min", Some("value"), "lo"));
+                measures.push(measure("max", Some("value"), "hi"));
+                json!({"rows":12,"valid":6,"lo":-3,"hi":6})
+            } else {
+                json!({"rows":12,"valid":6})
+            };
+            let input = project(fixture.scan(&["n"], None), &[("n", "value")]);
+            let prepared = fixture.prepare(&aggregate(input, measures));
+            let before = prepared.snapshot().memory.reserved_bytes;
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), [expected]);
+            let report = result.execution.input.as_ref().unwrap();
+            // Exact footer statistics win. Otherwise the dictionary path must
+            // validate actual codes and definition levels without dense batches.
+            let metadata = stats == EnabledStatistics::Chunk;
+            assert_work(
+                &result,
+                if metadata { 0 } else { 3 },
+                if metadata { 0 } else { 12 },
+            );
+            assert_eq!(
+                report.payload_batches == 0,
+                metadata || dictionary,
+                "{version:?} bounds={bounds} stats={stats:?}"
+            );
+            drop(result);
+            prepared.session.memory().reclaim_optional_memory();
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
+}
+
+#[test]
 fn integer_pages_reject_a_bad_final_chunk_before_emitting_any_total() {
     let fixture = ParquetFixture::with_batch(signed_input(), EnabledStatistics::None);
     fixture.corrupt_chunk(2, 1);

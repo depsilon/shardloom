@@ -3486,6 +3486,20 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 with self.subTest(version=version):
                     for result in self.all_surfaces(frame, typed, sql, checks, file_binding=(path, "parquet")):
                         self.assertEqual(result.to_pylist(), expected)
+                # Without SUM or AVG, neither counts nor referenced extrema
+                # need expansion when the footer has no statistics.
+                measures_only = ("COUNT(*) AS rows", "COUNT(amount) AS hits",
+                                 "MIN(units) AS lo", "MAX(units) AS hi")
+                frame = sl.read_parquet(path, client=client).agg(*measures_only)
+                typed = self.native.Relation.scan(str(path)).aggregate([], [
+                    ("count", None, "rows"), ("count", "amount", "hits"),
+                    ("min", "units", "lo"), ("max", "units", "hi")])
+                sql = f"SELECT {', '.join(measures_only)} FROM '{path}'"
+                with self.subTest(version=version, extrema=True):
+                    for result in self.all_surfaces(frame, typed, sql, checks, file_binding=(path, "parquet")):
+                        self.assertEqual(result.to_pylist(), [
+                            {"rows": len(wide), "hits": 10255, "lo": -2, "hi": 3}
+                        ])
 
     def test_numeric_writer_design_survives_reopen_dense_and_selected_reads(self):
         from decimal import Decimal

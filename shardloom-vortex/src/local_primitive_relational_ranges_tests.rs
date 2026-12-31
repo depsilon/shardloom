@@ -424,6 +424,65 @@ fn one_ordered_cursor_has_one_pending_batch_and_drains_on_each_exit() {
     }
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_ordered_cursor_keeps_three_physical_owners_while_the_sink_is_stalled() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |context| {
+            let Some(plan) = Budget::pipeline(&session, 65_536, 8192, 64 << 10, context)? else {
+                assert_eq!(context.compute_lanes(), 1);
+                return Ok(());
+            };
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            let (attempted, pending) = mpsc::channel();
+            let result = plan.run(
+                &session,
+                context,
+                move |_, worker, send| {
+                    // Capture the worker's own live reservation separately.
+                    // Its executor metadata depends on the build target.
+                    let worker_base = worker.memory().snapshot().reserved_bytes;
+                    for i in 0..4 {
+                        let owner = worker.memory().reserve(4096)?;
+                        attempted.send(i).unwrap();
+                        send((i, owner, worker_base))?;
+                    }
+                    Ok(())
+                },
+                Some(&mut |(row, _owner, worker_base)| {
+                    assert_eq!(row, 0);
+                    assert!(worker_base >= before + TASK_RESERVATION_BYTES);
+                    // The second batch fits. The third is held by the sender.
+                    // Wait inside delivery without releasing the first owner.
+                    for i in 0..3 {
+                        assert_eq!(
+                            pending
+                                .recv_timeout(std::time::Duration::from_secs(5))
+                                .unwrap(),
+                            i
+                        );
+                    }
+                    assert_eq!(memory.snapshot().reserved_bytes, worker_base + 3 * 4096);
+                    Err(failed("stalled receiver stopped"))
+                }),
+                |()| panic!("never merge a rejected range"),
+            );
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("stalled receiver stopped")
+            );
+            assert_eq!(pending.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn reader_credit_and_request_credit_limit_different_parts_of_the_same_grant() {
     let session = ResidentVortexSession::new(64 << 20, 10).unwrap();

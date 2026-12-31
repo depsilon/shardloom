@@ -110,6 +110,76 @@ fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_orde
 }
 
 #[test]
+fn signed_probe_lookahead_validates_late_hidden_values_only_at_publication() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let keys = (0..1792i64)
+        .map(|i| Some(((i * 113) % 1792) * 1_000_003 - 7171))
+        .collect::<Vec<_>>();
+    let mut spec = signed_spec(Kind::Inner);
+    spec.fields.push((
+        "price".into(),
+        DType::Primitive(PType::F64, Nullability::NonNullable),
+    ));
+    spec.columns.push((Side::Left, "price".into()));
+    spec.retained = Some(vec![true, true, false]);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut join = Join::new(&spec, context.memory())?;
+            join.build(signed_input(&keys, 0, 0), context, 128)?;
+            join.finish_build(None, context)?;
+            let before = memory.snapshot().reserved_bytes;
+            for (early_stop, selected) in [(true, true), (false, true), (false, false)] {
+                let mut probe = keys[..643].to_vec();
+                if !selected {
+                    probe[516] = None;
+                }
+                let input = signed_input(&probe, 0, 0);
+                let array = StructArray::new(
+                    FieldNames::from(["key", "id", "price"]),
+                    vec![
+                        logical_field_from_native_array(&input, "key")?,
+                        logical_field_from_native_array(&input, "id")?,
+                        PrimitiveArray::from_iter(
+                            (0..643).map(|i| if i == 516 { f64::NAN } else { 7.0 }),
+                        )
+                        .into_array(),
+                    ],
+                    643,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                let mut delivered = 0;
+                let work = Session::start();
+                let result = join.consume_shared(array, context, 128, &mut |page| {
+                    delivered += page.len();
+                    if early_stop && delivered == 512 {
+                        return Err(failed("consumer stopped before the bad value"));
+                    }
+                    Ok(())
+                });
+                assert_eq!(work.finish().join_interleaved_rows, 579);
+                if selected {
+                    let message = if early_stop {
+                        "consumer stopped before the bad value"
+                    } else {
+                        "finite declared dtype"
+                    };
+                    assert!(result.unwrap_err().to_string().contains(message));
+                    assert_eq!(delivered, 512);
+                } else {
+                    assert_eq!(result?, 642);
+                    assert_eq!(delivered, 642);
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn signed_probe_lookahead_never_replaces_the_existing_short_direct_or_outer_paths() {
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let memory = session.memory().clone();

@@ -157,11 +157,9 @@ fn source_totals<'a>(
         super::add(&metrics.metadata_integer_rows, rows)?;
         rows
     } else {
-        // No reader can supply just a subset of the proof. A declined
-        // metadata attempt may already have filled a constant column.
-        if !columns.values.iter().any(|column| column.needs_sum) {
-            return Ok(None);
-        }
+        // A declined footer may already have filled a constant column.
+        // The page reader replaces all facts together, including counts
+        // and referenced extrema when no measure requests a sum.
         let mut completed = None;
         input.with_execution(&mut |execution| {
             completed = execution.consume_integer_pages(index, &mut columns.values, context)?;
