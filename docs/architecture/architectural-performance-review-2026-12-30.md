@@ -975,6 +975,56 @@ behavior, correctness fixes and conditional experiments.
     and the stop for maintainer review. No broader rollout, new queue,
     profiling, rival run or support claim follows from this pass.
 
+### Remaining decisions
+
+G244 exercised the first provider paths. The December 31 follow-up on
+[PR #2019](https://github.com/depsilon/shardloom/pull/2019) keeps those
+controls and reopens decisions that still depended on all-or-nothing
+resource thresholds or did not use the available work evidence.
+
+| Missing decision | Existing caller and extension | Verification |
+| --- | --- | --- |
+| What can this source supply and how much independent work exists? | Use the held projection, extent and reader workspace in range admission. Keep unknown sizes unknown. Bind the overlap choice before starting workers. Leave source demand, completed observations, physical boundaries and the compute pool intact. | Same work on multiple providers, capability decline within a provider, narrow and wide work, denial, cancellation, recovery and live owners. |
+| Which columns benefit when only some dictionaries fit? | Extend the shared numeric probe on values already held by the writer. Lower the objective with the provider's translated schema and actual interner grants. Preserve native compression decisions for unsupported layouts. | Verify physical leaf encodings, allocation counts, single production, schema and independent readback under full, partial and denied grants. |
+| Does the consumer need a second outstanding batch? | Use the existing credit ledger and observe FIFO demand only on explicitly admitted file delivery. Keep the original fixed memory partition, alias owners and final validation. | Check immediate, delayed and changing demand, error order, cancellation, short tails, aliases and final drain. |
+
+These are separate from changing row-group boundaries, shared probe
+batches, unconditional prefetch and increasing queue depth. Preserve the
+ordinary paths when there is no evidence or grant. Complete writer and
+streaming checks without timing. Run the unchanged analytical population
+once after the remaining work and stop for review. A single integrated
+comparison cannot attribute elapsed time to any one of these decisions.
+
+#### Writer admission after G244
+
+The original grant treated all dictionary candidates as a unit. On
+two separate six-leaf controls at 3 MiB this left zero dictionaries.
+The [writer](../../shardloom-vortex/src/local_primitive_columnar_compat_design.rs)
+now subtracts the first conversion and footer requirement from available
+credit and keeps the existing one-eighth cap. If every candidate fits,
+the provider keeps its ordinary policy. Otherwise, consider flat integer
+and decimal leaves with a repeated domain in schema order. The shared
+probe compares up to 16 exact values, including high bits, and requires
+at least 128 valid rows in each half. With at most four bits per code,
+the prefix can support a compact dictionary without assuming how often
+any future data will be read. Distributions can change after binding.
+
+Reserve the optional index list before storing any preferences. Charge
+each selected interner to the same writer owner at 96 KiB. Concurrent
+denial leaves the writer on plain encoding for those candidates.
+Byte separation keeps its separate INT64, schema and diversity checks.
+The native Vortex probe accepts all canonical decimal widths through
+128 bits for the existing proof that a dictionary cannot win. No new
+provider, codec or second read is involved.
+
+The [persisted controls](../../shardloom-vortex/src/local_primitive_columnar_compat_design_tests.rs)
+now observe two dictionary leaves on each 3 MiB input. A second control
+with zero, one, two, three and five available slots selected zero, one,
+two, two and five interners. Checks cover high bits, hash collisions,
+slices, NULLs, nested leaves, a distribution shift, physical column
+metadata and final release. Keep the admission change for review.
+No elapsed storage cost or change to existing input files follows.
+
 ### Series 3 evidence
 
 For G244 the [December 31 decision](phased-execution-plan.md#series-3--physical-representation-and-throughput)

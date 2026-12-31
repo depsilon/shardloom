@@ -30,6 +30,22 @@ pub(super) fn canonical_metadata(
     })
 }
 
+/// Admission must leave the same conversion envelope available at encoder
+/// selection and when an actual Arrow batch is about to be created.
+pub(super) fn required_bytes(
+    buffered: u64,
+    conversion: u64,
+    metadata: u64,
+    overhead: u64,
+) -> Result<u64> {
+    buffered
+        .checked_add(conversion)
+        .and_then(|bytes| bytes.checked_mul(8))
+        .and_then(|bytes| bytes.checked_add(metadata))
+        .and_then(|bytes| bytes.checked_add(overhead))
+        .ok_or_else(|| error("writer admission overflow"))
+}
+
 pub(super) struct ConversionWindow<'a> {
     export: &'a PreparedCompatibilityExport,
     initial: u64,
@@ -60,13 +76,7 @@ impl<'a> ConversionWindow<'a> {
     }
 
     pub(super) fn required(&self, buffered: u64, conversion: u64, metadata: u64) -> Result<u64> {
-        buffered
-            .checked_add(conversion)
-            .and_then(|bytes| bytes.checked_mul(8))
-            .and_then(|bytes| bytes.checked_add(metadata))
-            .and_then(|bytes| bytes.checked_add(self.overhead))
-            .map(|bytes| bytes.max(self.initial))
-            .ok_or_else(|| error("writer admission overflow"))
+        Ok(required_bytes(buffered, conversion, metadata, self.overhead)?.max(self.initial))
     }
 
     #[allow(clippy::too_many_arguments)] // All inputs identify the one retained writer envelope.

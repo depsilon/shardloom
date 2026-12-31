@@ -113,7 +113,7 @@ impl PreparedCompatibilityExport {
             .reserve(sizing::canonical_metadata(&self.plan.dtype, execution)?)?;
         let (validated, validated_bytes) =
             admitted_canonical(array, &self.plan.dtype, ctx, &limits, execution.memory())?;
-        writer.bind(self, Some(&validated), owner, work)?;
+        writer.bind(self, Some((&validated, validated_bytes)), owner, work)?;
         let window = sizing::ConversionWindow::new(self, writer, array.len(), execution)?;
         let mut width = validated_bytes.div_ceil(array.len() as u64).max(1);
         let mut start = 0;

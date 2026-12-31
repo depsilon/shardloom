@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20, Series 3, is awaiting review.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20, Series 3, is active.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | **[Series 3](#series-3--physical-representation-and-throughput) awaits maintainer review.** Preserve G244 and its verified comparison. | Review the complete workflow and individual decisions before resuming. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Complete [Series 3](#series-3--physical-representation-and-throughput) on [PR #2019](https://github.com/depsilon/shardloom/pull/2019). | Check the remaining decisions and run the final build once on four inputs. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -299,11 +299,14 @@ was the retained parent for both comparisons.
 
 ##### Series 3 — physical representation and throughput
 
-**Stopped for maintainer review.** The [G244 comparison](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
+**Reopened after review.** The [G244 comparison](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
 verified 111 statements on each of four inputs. The ordinary Parquet
 verdict was `drop`. G223 remains the accepted performance reference.
 Keep the implementation, the untimed writer and delivery checks and all
-prior observations. Further optimization and measurements await review.
+prior observations. The maintainer authorized one further four-input
+comparison after the remaining implementation and checks. See the
+[remaining decisions](architectural-performance-review-2026-12-30.md#remaining-decisions)
+for the production callers, tradeoffs and checks.
 
 The resubmitted brief requires eligible providers to inherit the same
 decisions. An implementation, exercised production paths, and evidence
@@ -313,9 +316,9 @@ and [decision record](architectural-performance-review-2026-12-30.md#provider-in
 before declaring completion. Preserve correctness, deterministic errors,
 live grants and ownership even when the workflow takes longer.
 
-- [x] **Make physical execution decisions once for every eligible provider.**
+- [ ] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
-    - [x] **1. Bind capabilities (§§1–3, 16).** Trace each bound reader,
+    - [ ] **1. Bind capabilities (§§1–3, 16).** Trace each bound reader,
       native representation, consuming operator and writer. Replace
       format tests above the provider boundary with permissions based
       on the held layout, projection, selection and lifetime. Compare
@@ -331,7 +334,7 @@ live grants and ownership even when the workflow takes longer.
       and ordered real probes. Reconcile the 8/16/32 controls, strategy
       declines and all nine join cases. Cover skew, partial batches,
       collisions, late errors, NULLs and cancellation with no reprobes.
-    - [x] **4. Share admission and movement (§5).** Separate transferable
+    - [ ] **4. Share admission and movement (§5).** Separate transferable
       or retained buffers from mandatory copies. Account exact backing
       through the last alias. Unify legal lane, region, pending owner and
       overlap choices. Keep decoder continuations and kernel rows separate.
@@ -342,11 +345,11 @@ live grants and ownership even when the workflow takes longer.
     - [x] **6. Bind writer objectives (§§7–8).** Reconcile native and
       compatibility lowering, first batch, empty result, physical leaves,
       file and page estimates, actual leases, staging and reporting.
-    - [x] **7. Verify managed output (§8).** Use separate new fixtures
+    - [ ] **7. Verify managed output (§8).** Use separate new fixtures
       for Snappy INT64 decimal choices, adverse data and an independent
       reader. Verify complete write, reopen, full and selective work
       without timers. The maintainer excluded lifecycle timing.
-    - [x] **8. Verify bounded delivery (§9).** Tie eligibility to held
+    - [ ] **8. Verify bounded delivery (§9).** Tie eligibility to held
       exact output and consumer capacity. Exercise memory, files, streams
       and refusals, short batches, cancellation, deadlines, alias lifetime,
       final validation and full delivery through acknowledgment.
@@ -354,7 +357,7 @@ live grants and ownership even when the workflow takes longer.
       instructions to G243 with the same build flags and numerical
       controls. Distinguish arithmetic exposure from end-to-end effect.
       Keep optional SIMD and specialization conditional on new evidence.
-    - [x] **10. Prove inheritance and acceptance (§§11–16).** Record
+    - [ ] **10. Prove inheritance and acceptance (§§11–16).** Record
       exposure bounds, alternatives, controls and individual dispositions.
       Check all five entry points, cross-format equivalence, denial, failure
       recovery, ownership and the standard Rust and installed package gates.

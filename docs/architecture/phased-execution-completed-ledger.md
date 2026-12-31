@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Select dictionaries within the writer grant
+
+[PR #2019](https://github.com/depsilon/shardloom/pull/2019) reuses the
+[bounded numeric probe and existing writer leases](architectural-performance-review-2026-12-30.md#writer-admission-after-g244).
+Two pressure fixtures reproduced the prior all-or-nothing decision.
+Both reopened with two dictionary leaves after the change. Native
+provider probes checked the wider exact decimal domain. The focused
+release-feature checks passed Clippy and 54 tests. The separate writer
+timing test stayed ignored by request. No analytical verdict follows.
+
 #### Item 20 shared execution across providers on December 31
 
 - [x] Complete the [ten checks](phased-execution-plan.md#series-3--physical-representation-and-throughput)

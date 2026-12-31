@@ -187,7 +187,7 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                     &prepared.limits,
                     execution.memory(),
                 )?;
-                writer.bind(&prepared, Some(&measured), &mut owner, &mut work)?;
+                writer.bind(&prepared, Some((&measured, bytes)), &mut owner, &mut work)?;
                 drop(measured);
                 let window = sizing::ConversionWindow::new(&prepared, &writer, ROWS, execution)?;
                 let cost =

@@ -362,7 +362,24 @@ fn decimal_probe_preserves_provider_dictionary_choice_and_borrows_only_proven_va
         DecimalArray::from_option_iter((0..4096_i64).map(|n| (n % 5 != 0).then_some(n)), dtype)
             .into_array();
     let wide = DecimalArray::from_iter(0..4096_i128, DecimalDType::new(30, 3)).into_array();
-    for (sample, omitted) in [(high, true), (low, false), (sparse, false), (wide, false)] {
+    let repeated_wide = DecimalArray::from_iter(
+        (0..4096_i128).map(|n| (1_i128 << 76) + n % 11),
+        DecimalDType::new(30, 3),
+    )
+    .into_array();
+    let wide_shift = DecimalArray::from_iter(
+        (0..4096_i128).map(|n| (1_i128 << 76) + n),
+        DecimalDType::new(30, 3),
+    )
+    .into_array();
+    for (sample, omitted) in [
+        (high, true),
+        (low, false),
+        (sparse, false),
+        (wide, true),
+        (wide_shift, true),
+        (repeated_wide, false),
+    ] {
         assert_eq!(excludes_numeric_dictionary(&sample).unwrap(), omitted);
         let expected = original.compress(&sample, &mut ctx).unwrap();
         let actual = candidate.compress_chunk(&sample, &mut ctx).unwrap();

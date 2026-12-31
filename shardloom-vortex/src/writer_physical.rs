@@ -10,7 +10,6 @@ use vortex::array::{
     dtype::DecimalType,
     validity::Validity,
 };
-#[cfg(feature = "vortex-write")]
 use vortex::array::{arrays::Primitive, match_each_integer_ptype};
 use vortex::error::VortexResult;
 
@@ -35,7 +34,14 @@ pub(crate) enum Objective {
     /// More than half the supplied values are distinct in the probe.
     #[cfg(feature = "vortex-write")]
     AvoidDictionary,
-    /// The same evidence holds across the prefix and its component
+    /// A dense prefix fits in a small, exactly observed dictionary.
+    #[cfg(all(
+        feature = "universal-format-io",
+        feature = "vortex-local-primitives",
+        unix
+    ))]
+    PreferDictionary,
+    /// More than half are distinct across the prefix and its component
     /// windows. At least two high bytes are cheap sign extension.
     #[cfg(all(
         feature = "universal-format-io",
@@ -92,49 +98,108 @@ pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
     feature = "vortex-local-primitives",
     unix
 ))]
-fn separated(values: &[i64], origin: usize, validity: &Validity) -> bool {
+/// The first batch can only suggest an encoding. For repetition keep exact
+/// values (at most four bits per code), never an upper bound inferred from
+/// occupied hash buckets. A large domain can still justify byte separation.
+fn first_batch<T: Copy + Hash + Into<i128>>(
+    values: &[T],
+    origin: usize,
+    validity: &Validity,
+    decimal: bool,
+) -> Objective {
     use crate::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
     use vortex::array::arrays::{Bool, bool::BoolArrayExt as _};
     let rows = values.len().min(MAX_PROFILE_SAMPLE_ROWS);
     if rows < 512 || matches!(validity, Validity::AllInvalid) {
-        return false;
+        return Objective::Existing;
     }
     let mask = match validity {
         Validity::Array(array) => {
             let Some(bits) = array.as_opt::<Bool>().filter(|_| array.is_host()) else {
-                return false;
+                return Objective::Existing;
             };
             Some(bits.to_bit_buffer())
         }
         _ => None,
     };
+    let mut small = [0_i128; 16];
+    let mut distinct = 0;
+    let mut separate = decimal;
     let mut total = Occupancy::new();
     let mut valid = 0;
-    for (window, slice) in values[..rows].chunks(rows.div_ceil(2)).enumerate() {
+    let half = rows.div_ceil(2);
+    for (window, slice) in values[..rows].chunks(half).enumerate() {
         let mut local = Occupancy::new();
         let mut count = 0;
         for (i, &value) in slice.iter().enumerate() {
-            let row = origin + window * rows.div_ceil(2) + i;
+            let row = origin + window * half + i;
             if mask.as_ref().is_some_and(|mask| !mask.value(row)) {
                 continue;
             }
-            if value.unsigned_abs() >= 1_u64 << 48 {
-                return false;
+            let coefficient = value.into();
+            if distinct <= small.len() && !small[..distinct].contains(&coefficient) {
+                if let Some(slot) = small.get_mut(distinct) {
+                    *slot = coefficient;
+                }
+                distinct += 1;
             }
-            total.observe(value);
-            local.observe(value);
+            separate &= coefficient.unsigned_abs() < 1_u128 << 48;
+            if separate {
+                total.observe(value);
+                local.observe(value);
+            } else if distinct > small.len() {
+                return Objective::Existing;
+            }
             count += 1;
         }
-        if count < 128 || local.distinct <= count / 2 {
-            return false;
+        if count < 128 {
+            return Objective::Existing;
         }
+        separate &= local.distinct > count / 2;
         valid += count;
     }
-    total.distinct > valid / 2
+    if distinct <= small.len() {
+        Objective::PreferDictionary
+    } else if separate && total.distinct > valid / 2 {
+        Objective::SeparateBytes
+    } else {
+        Objective::Existing
+    }
 }
 
-/// Ask the held representation only. A slice borrows its own exact extent.
-/// Visiting a private width as another physical type is never permitted.
+fn decide<T: Copy + Hash + Into<i128>>(
+    values: &[T],
+    range: std::ops::Range<usize>,
+    leaf: &ArrayRef,
+    scope: Scope,
+) -> VortexResult<Objective> {
+    let validity = leaf.validity()?;
+    match scope {
+        #[cfg(all(
+            feature = "universal-format-io",
+            feature = "vortex-local-primitives",
+            unix
+        ))]
+        Scope::FirstBatch => {
+            let origin = range.start;
+            let separable = leaf.is::<Decimal>() && std::mem::size_of::<T>() == 8;
+            Ok(first_batch(&values[range], origin, &validity, separable))
+        }
+        #[cfg(feature = "vortex-write")]
+        Scope::CompleteProbe => {
+            if matches!(validity, Validity::AllValid | Validity::NonNullable)
+                && more_than_half_distinct(&values[range])
+            {
+                Ok(Objective::AvoidDictionary)
+            } else {
+                Ok(Objective::Existing)
+            }
+        }
+    }
+}
+
+/// Borrow the exact held range at its physical width. Never expand an
+/// encoded array or narrow a coefficient to select a writer strategy.
 pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<Objective> {
     if !chunk.is_host() {
         return Ok(Objective::Existing);
@@ -143,48 +208,22 @@ pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<
         || (chunk, 0..chunk.len()),
         |slice| (slice.child(), slice.slice_range().clone()),
     );
-    if let Some(decimal) = leaf.as_opt::<Decimal>()
-        && decimal.values_type() == DecimalType::I64
-    {
-        let values = decimal.buffer::<i64>();
-        let values = &values[range.clone()];
-        match scope {
-            #[cfg(all(
-                feature = "universal-format-io",
-                feature = "vortex-local-primitives",
-                unix
-            ))]
-            Scope::FirstBatch => {
-                if separated(values, range.start, &leaf.validity()?) {
-                    return Ok(Objective::SeparateBytes);
-                }
-            }
-            #[cfg(feature = "vortex-write")]
-            Scope::CompleteProbe => {
-                if matches!(
-                    chunk.validity()?,
-                    Validity::AllValid | Validity::NonNullable
-                ) && more_than_half_distinct(values)
-                {
-                    return Ok(Objective::AvoidDictionary);
-                }
-            }
-        }
-        return Ok(Objective::Existing);
-    }
-    #[cfg(feature = "vortex-write")]
-    if scope == Scope::CompleteProbe
-        && let Some(array) = leaf.as_opt::<Primitive>()
+    if let Some(array) = leaf.as_opt::<Primitive>()
         && array.data().ptype().is_int()
-        && matches!(
-            chunk.validity()?,
-            Validity::AllValid | Validity::NonNullable
-        )
-        && match_each_integer_ptype!(array.data().ptype(), |P| {
-            more_than_half_distinct(&array.as_slice::<P>()[range])
-        })
     {
-        return Ok(Objective::AvoidDictionary);
+        return match_each_integer_ptype!(array.data().ptype(), |P| {
+            decide(array.as_slice::<P>(), range, leaf, scope)
+        });
     }
-    Ok(Objective::Existing)
+    let Some(decimal) = leaf.as_opt::<Decimal>() else {
+        return Ok(Objective::Existing);
+    };
+    match decimal.values_type() {
+        DecimalType::I8 => decide(&decimal.buffer::<i8>(), range, leaf, scope),
+        DecimalType::I16 => decide(&decimal.buffer::<i16>(), range, leaf, scope),
+        DecimalType::I32 => decide(&decimal.buffer::<i32>(), range, leaf, scope),
+        DecimalType::I64 => decide(&decimal.buffer::<i64>(), range, leaf, scope),
+        DecimalType::I128 => decide(&decimal.buffer::<i128>(), range, leaf, scope),
+        DecimalType::I256 => Ok(Objective::Existing),
+    }
 }
