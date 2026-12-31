@@ -191,7 +191,7 @@ class NativePackageTests(unittest.TestCase):
             self.assertEqual(cwd, self.root)
             self.assertTrue(check)
             (output / "output-window-tests.json").write_text(json.dumps(
-                {"status": "passed", "tests": 13, "failures": 0, "errors": 0, "skipped": 0}))
+                {"status": "passed", "tests": 14, "failures": 0, "errors": 0, "skipped": 0}))
 
         with self.fixture_patches(), patch.object(package, "prove", side_effect=prove_mock), \
                 patch.object(package, "observation_command", return_value=["fake-observation-runner"]), \
@@ -245,7 +245,7 @@ class NativePackageTests(unittest.TestCase):
         def run_mock(command: list[str], *, cwd: Path, stdout: object, stderr: object,
                      check: bool, timeout: int) -> None:
             (output / "output-window-tests.json").write_text(json.dumps(
-                observation or {"status": "passed", "tests": 13, "failures": 0,
+                observation or {"status": "passed", "tests": 14, "failures": 0,
                                 "errors": 0, "skipped": 0}))
 
         with self.fixture_patches(), patch.object(package, "prove", side_effect=prove_mock), \
@@ -332,12 +332,12 @@ class NativePackageTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "canonical wheel"):
                 self.run_consumer(prove_result=proof)
         invalid_observations = [
-            {"status": "failed", "tests": 13, "failures": 1, "errors": 0, "skipped": 0},
-            {"status": "passed", "tests": 12, "failures": 0, "errors": 0, "skipped": 0},
-            {"status": "passed", "tests": 13, "failures": 0, "errors": 0, "skipped": 1},
-            {"status": "passed", "tests": 13, "failures": 1, "errors": 0, "skipped": 0},
-            {"status": "passed", "tests": 13, "failures": 0, "errors": 1, "skipped": 0},
-            {"status": "passed", "tests": 13.0, "failures": 0, "errors": 0, "skipped": 0},
+            {"status": "failed", "tests": 14, "failures": 1, "errors": 0, "skipped": 0},
+            {"status": "passed", "tests": 13, "failures": 0, "errors": 0, "skipped": 0},
+            {"status": "passed", "tests": 14, "failures": 0, "errors": 0, "skipped": 1},
+            {"status": "passed", "tests": 14, "failures": 1, "errors": 0, "skipped": 0},
+            {"status": "passed", "tests": 14, "failures": 0, "errors": 1, "skipped": 0},
+            {"status": "passed", "tests": 14.0, "failures": 0, "errors": 0, "skipped": 0},
         ]
         for result in invalid_observations:
             with self.subTest(observation=result), self.fixture_patches(), \
@@ -372,7 +372,7 @@ class NativePackageTests(unittest.TestCase):
             "observation_extension_sha256": "observation-linux" if expected_os == "Linux" else "observation-mac",
             "architecture": "x86_64" if expected_os == "Linux" else "arm64",
             "binding_tests": {"status": "passed", "tests": 5, "failures": 0, "errors": 0, "skipped": 0},
-            "observation_tests": {"status": "passed", "tests": 13, "failures": 0, "errors": 0, "skipped": 0},
+            "observation_tests": {"status": "passed", "tests": 14, "failures": 0, "errors": 0, "skipped": 0},
         }
 
     def write_reports(self, reports: Path) -> dict[str, dict]:
@@ -446,7 +446,7 @@ class NativePackageTests(unittest.TestCase):
             ("binding-missing", "binding_tests", lambda row: row.pop("failures")),
             ("binding-missing-skips", "binding_tests", lambda row: row.pop("skipped")),
             ("observation-bool", "observation_tests", lambda row: row.update(errors=False)),
-            ("observation-float", "observation_tests", lambda row: row.update(tests=13.0)),
+            ("observation-float", "observation_tests", lambda row: row.update(tests=14.0)),
             ("binding-failed", "binding_tests", lambda row: row.update(status="failed")),
             ("binding-failures", "binding_tests", lambda row: row.update(failures=1)),
             ("binding-errors", "binding_tests", lambda row: row.update(errors=1)),
@@ -456,7 +456,7 @@ class NativePackageTests(unittest.TestCase):
             ("observation-failures", "observation_tests", lambda row: row.update(failures=1)),
             ("observation-errors", "observation_tests", lambda row: row.update(errors=1)),
             ("observation-skipped", "observation_tests", lambda row: row.update(skipped=1)),
-            ("observation-short", "observation_tests", lambda row: row.update(tests=12)),
+            ("observation-short", "observation_tests", lambda row: row.update(tests=13)),
         ]
         for label, key, mutate_test in mutations:
             with self.subTest(label=label):

@@ -15,6 +15,8 @@ from ci_build_artifact import ROOT, build, command_output, identity, sha, verify
 from prove_native_python_wheel import complete_test_coverage, prove, validate_installed_transform
 from release_report_utils import workspace_package_version
 
+OUTPUT_WINDOW_TESTS = 14
+
 
 def build_package(output: Path, cli_bundle: Path | None, *, root: Path = ROOT) -> dict:
     if output.exists() or output.is_symlink():
@@ -54,13 +56,14 @@ def build_package(output: Path, cli_bundle: Path | None, *, root: Path = ROOT) -
 def observation_command(root: Path, library: Path, output: Path) -> list[str]:
     code = """
 import json, os, pathlib, sys, unittest
-root, library, report = map(pathlib.Path, sys.argv[1:])
+root, library, report = map(pathlib.Path, sys.argv[1:4])
 sys.path[:0] = [str(root / 'scripts'), str(root / 'python/src')]
 os.environ.update(SHARDLOOM_NATIVE_TEST_LIBRARY=str(library), SHARDLOOM_REQUIRE_NATIVE_PYTHON='1',
                   SHARDLOOM_REQUIRE_OUTPUT_WINDOW_OBSERVATION='1')
 suite = unittest.defaultTestLoader.discover(str(root / 'python/tests'), pattern='test_native_output_window_observation.py')
-expected = suite.countTestCases()
-assert expected == 13
+expected = int(sys.argv[4])
+if suite.countTestCases() != expected:
+    raise SystemExit('unexpected output-window test count')
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 passed = result.wasSuccessful() and result.testsRun == expected and not result.skipped
 report.write_text(json.dumps({'status': 'passed' if passed else 'failed', 'tests': result.testsRun,
@@ -68,7 +71,7 @@ report.write_text(json.dumps({'status': 'passed' if passed else 'failed', 'tests
 raise SystemExit(0 if passed else 1)
 """
     return [str(output / "proof/venv/bin/python"), "-I", "-c", code, str(root), str(library),
-            str(output / "output-window-tests.json")]
+            str(output / "output-window-tests.json"), str(OUTPUT_WINDOW_TESTS)]
 
 
 def check_transform(row: dict, package_version: str) -> None:
@@ -123,7 +126,7 @@ def test_package(package: Path, output: Path, wheelhouse: Path, *, root: Path = 
     with (output / "output-window-tests.log").open("xb") as stream:
         subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=600)
     diagnostics = json.loads((output / "output-window-tests.json").read_text())
-    if not complete_test_coverage(diagnostics, expected=13):
+    if not complete_test_coverage(diagnostics, expected=OUTPUT_WINDOW_TESTS):
         raise ValueError("observation feature coverage incomplete")
     result = {"status": "passed", "python": sys.version, "wheel_sha256": sha(wheels[0]),
               **product, "package_manifest_sha256": sha(package / "manifest.json"),
@@ -148,7 +151,7 @@ def aggregate(reports: Path, *, root: Path = ROOT) -> dict:
                 or (row["os"], row["python_version"]) != expected[lane]):
             raise ValueError("native package proof has stale revision or wrong platform/interpreter")
         if (not complete_test_coverage(row.get("binding_tests"))
-                or not complete_test_coverage(row.get("observation_tests"), expected=13)):
+                or not complete_test_coverage(row.get("observation_tests"), expected=OUTPUT_WINDOW_TESTS)):
             raise ValueError("native package test coverage failed or was skipped")
     linux = [rows[f"native-python-wheel-py{version}_ubuntu"] for version in ("310", "313")]
     for key in ("wheel_sha256", "package_manifest_sha256", "cli_sha256", "ordinary_extension_sha256",
