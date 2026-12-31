@@ -40,6 +40,7 @@ mod coverage_tests;
 mod decisions;
 mod early_filter;
 mod generic;
+pub(crate) use generic::decoder::ExactPayload;
 mod independent;
 mod integer_metadata;
 pub(crate) mod integer_pages;
@@ -646,11 +647,15 @@ impl ColumnarReader {
             }
             None
         } else if self.import_reader.is_some() {
-            if let Some((owned, first)) = self.next_import(context)? {
+            if let Some(generic::Decoded {
+                batch: owned,
+                first,
+                ownership,
+            }) = self.next_import(context)?
+            {
                 let (batch, owner) = owned.into_parts();
                 let source = ResidentMemorySource::from_local_arrow_with_ownership(
-                    session, batch, context,
-                    crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
+                    session, batch, context, ownership,
                 )?;
                 drop(owner);
                 Some(OwnedSourceBatch::contiguous(source, first))
@@ -679,11 +684,11 @@ impl ColumnarReader {
     fn next_import(
         &mut self,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<(super::owned_batch::OwnedBatch, u64)>> {
+    ) -> Result<Option<generic::Decoded>> {
         self.import_reader
             .as_mut()
             .ok_or_else(|| failed("source has no import reader"))?
-            .next(&self.prepared, &self.metrics, context)
+            .next_query(&self.prepared, &self.metrics, context)
     }
 
     pub(crate) fn report(&self) -> Result<ColumnarReadReport> {

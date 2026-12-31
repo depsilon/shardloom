@@ -752,9 +752,10 @@ The maintainer also supplied 360 independent Linux observations on a
 shared PyArrow loop. Overlap helped compressed output on three inputs,
 lost on others and hurt uncompressed IPC by up to 35.9%. These numbers
 motivate producer and consumer controls. They cannot select by provider
-name or predict a ShardLoom result. For storage, show measured write
-and reopen cost and the number of reads needed to break even when
-read savings exist. Never assume a future read count.
+name or predict a ShardLoom result. For storage, the December 31 maintainer
+direction limits this pass to untimed write, reopen and read checks.
+Read savings and break-even remain unmeasured. The same restriction
+applies to delivery through final acknowledgment.
 
 For every decision record reached callers, declines, boundaries of
 the eligible population, work removed and added, grants, physical
@@ -827,6 +828,45 @@ In the supplied trials, a 57.6% integer kernel gain narrowed to 3.0% on
 a 32-column scan. A 19.9% isolated multiply gain became a 4.6% loss on
 a dense scan. Check the ordinary release instructions first. Keep
 signed checked arithmetic, overflow, cancellation and public precision.
+
+### Provider inheritance
+
+G243 establishes a starting point. The live callers above still have
+different permissions. In independent renamed controls, all 88 plans
+used native operators, but only eleven of the 22 cases delivered equal
+scan populations across all four inputs. The ORC route copied 4,362,253,723
+bytes into native intake. Owner transfer, selection and work admission
+must be verified separately. These counts do not measure elapsed cost.
+
+| Boundary | Proposed change and proof required |
+| --- | --- |
+| Decoder to resident source | A decoder that reserves each exact buffer in the active pool may lend that buffer under its existing lease. Preserve structural credit through the last array or slice. A batch-wide credit, unverified custom capacity, synthetic column or shortened view cannot provide this proof. Use a complete projected batch and a retained eight-byte slice as opposing controls. |
+| Source demand to range execution | Separate evidence for key-first physical reads from ordinary validated selection. Use held region boundaries, covered bytes, ownership and operator requirements to choose admitted work. Keep fixed frames, cancellation, ordered release and ordinary sequential execution. Validate with a single region, short and skewed regions, partial grants and obstructed consumers. |
+| Encoded values to aggregate | Prefer Vortex constant, dictionary, run-end and primitive owners. Borrow physical codes at the approved decoder boundary only while their dictionary and scratch are charged. Check mixed input and referenced entries against ordinary execution. G243's four wide Parquet requests took 248.886 ms out of 4,556.643 ms. Doubling every part of those requests would give at most 1.028× overall. |
+| Sealed build to join | Exercise the existing exact probe with real, ordered hits, collision chains and ineligible populations. The combined join and TPC-H workflow is an upper bound of 51.9% of G243 Parquet. Only one of the nine separate join controls used interleaving. Never apply that broad fraction to this kernel. |
+| Profile to writer | Follow the actual sample and physical leaf through native and compatibility planning, reservation, staging, publication and reopen. Account for distribution changes and for a cheap reader. A new layout needs its own complete cost comparison. |
+| Bound source to consumer | Verify the producer can prove complete fixed-width output on this generation. Follow every credit through acknowledgment and every backing buffer through final release. Compare both expensive and inexpensive consumers. |
+| Release binary to decision | Reconcile compiler output, arithmetic checks and applicable complete workflows. Keep optional acceleration conditional. No worker profiling or resumed unrelated trials. |
+
+**Decoder ownership.** A private, unchanged flat batch can report its
+exact allocation multiple for this read. The ordinary intake still
+validates the complete Arrow data. It can keep a buffer only if the
+decoder used the receiving pool, its full capacity including padding
+fits the copy budget, and it has no offset or alignment problem. The
+existing payload lease follows that buffer. The native structural lease
+is attached separately. IPC reads establish the proof anew on each
+frame. A stored frame, prefix, synthetic field, table remap, stream,
+unverified type or opaque public buffer keeps ordinary admission.
+
+On the 64-row ORC control, copying fell from 512 bytes to zero. A final
+eight-byte slice retained exactly 512 payload bytes plus structural
+credit. The mixed ORC control retained nine independent allocations
+including nullable text, decimal and Boolean buffers. A final slice of
+its integer child kept only 776 payload bytes. The IPC control alternates
+compressed, stored and compressed input. Only compressed allocations
+received this proof. Complete release, cancellation, pressure and reuse
+are checked in [retained.rs](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/retained.rs)
+and [ipc_transfer_tests.rs](../../shardloom-vortex/src/universal_format_io/demanded/ipc_transfer_tests.rs).
 
 ### Series 3 evidence
 

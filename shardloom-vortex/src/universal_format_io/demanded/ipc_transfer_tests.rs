@@ -17,6 +17,72 @@ fn demand(max_rows: Option<u64>) -> SourceDemand {
 }
 
 #[test]
+fn native_owned_ipc_lease_checks_each_frame_and_charges_full_padding() {
+    let source = |count| {
+        RecordBatch::try_from_iter([
+            (
+                "n",
+                Arc::new(Int64Array::from_iter_values(0..count)) as ArrayRef,
+            ),
+            (
+                "unused",
+                Arc::new(Int64Array::from_iter_values(0..count)) as ArrayRef,
+            ),
+        ])
+        .unwrap()
+    };
+    // The writer cannot profitably compress a single eight-byte value.
+    // Check that even a later eligible batch rebinds its own proof.
+    let input = [source(65), source(1), source(65)];
+    for codec in [CompressionType::LZ4_FRAME, CompressionType::ZSTD] {
+        let fixture = Fixture::new(&encode(&input, false, Some(codec), false));
+        let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+        let pool = session.shared_memory_pool();
+        let token = CancellationToken::default();
+        let (last, metadata) = session
+            .with_native_execution_context(&token, |context| {
+                let local = LocalColumnarSource::admit(&fixture.0, "arrow-ipc", &pool, &token)?;
+                let prepared = local.prepare(&demand(None), &session, &token)?;
+                let mut reader = prepared.open(context)?;
+                let mut held = None;
+                for expected in [65, 1, 65] {
+                    let source = reader.next_native(&session, context)?.unwrap();
+                    assert_eq!(source.row_count(), expected);
+                    let field = source.batch_array(context)?.slots()[1]
+                        .as_ref()
+                        .unwrap()
+                        .clone();
+                    let buffers = field.buffers();
+                    let values = buffers[0].as_slice().as_chunks::<8>().0;
+                    assert_eq!(values.len(), expected);
+                    for (number, bytes) in values.iter().enumerate() {
+                        assert_eq!(i64::from_ne_bytes(*bytes), i64::try_from(number).unwrap());
+                    }
+                    if expected == 1 {
+                        assert_eq!(source.intake_columnar_buffer_bytes_copied(), 8);
+                        assert_eq!(source.intake_columnar_allocation_bytes_transferred(), 0);
+                    } else {
+                        assert_eq!(source.intake_columnar_buffer_bytes_copied(), 0);
+                        assert_eq!(source.intake_columnar_buffer_bytes_transferred(), 520);
+                        assert_eq!(source.intake_columnar_allocation_bytes_transferred(), 576);
+                        held = Some((buffers[0].slice(512..520), source.batch_release_witness()?));
+                    }
+                }
+                assert!(reader.next_native(&session, context)?.is_none());
+                Ok(held.unwrap())
+            })
+            .unwrap();
+        drop((fixture, session));
+        assert_eq!(i64::from_ne_bytes(last.as_slice().try_into().unwrap()), 64);
+        let live = pool.snapshot().reserved_bytes - metadata.upgrade().unwrap().bytes();
+        assert_eq!(live, 576 + memory::reservation_metadata() as u64);
+        drop(last);
+        assert!(metadata.upgrade().is_none());
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn native_owned_ipc_private_query_handoff_retains_only_proved_allocations() {
     let input = RecordBatch::try_from_iter([
         (
@@ -29,8 +95,8 @@ fn native_owned_ipc_private_query_handoff_retains_only_proved_allocations() {
         ),
     ])
     .unwrap();
-    // The complete IPC message, stream and compressed files retain their
-    // existing byte owners. Only a detached, uncompressed file range is unique.
+    // A full private projection can lend exact decompression buffers.
+    // Streams and shortened compressed blocks still use the compact copy.
     for (stream, compression, limit, transfer) in [
         (false, None, None, true),
         // A zero-offset prefix can retain all 512 bytes if the copy
@@ -38,8 +104,10 @@ fn native_owned_ipc_private_query_handoff_retains_only_proved_allocations() {
         (false, None, Some(32), true),
         (false, None, Some(31), false),
         (false, None, Some(2), false),
-        (false, Some(CompressionType::LZ4_FRAME), None, false),
-        (false, Some(CompressionType::ZSTD), None, false),
+        (false, Some(CompressionType::LZ4_FRAME), None, true),
+        (false, Some(CompressionType::ZSTD), None, true),
+        (false, Some(CompressionType::ZSTD), Some(32), false),
+        (true, Some(CompressionType::ZSTD), None, false),
         (true, None, None, false),
     ] {
         let fixture = Fixture::new(&encode(
@@ -109,7 +177,7 @@ fn native_owned_ipc_transfer_preserves_the_same_address_only_for_a_unique_buffer
             for shared in [false, true] {
                 let mut reader = prepared.open(context)?;
                 // Inspect the exact Arrow buffer at the existing private handoff.
-                let (batch, _) = reader.next_import(context)?.unwrap();
+                let batch = reader.next_import(context)?.unwrap().batch;
                 let array = batch
                     .column(0)
                     .as_any()

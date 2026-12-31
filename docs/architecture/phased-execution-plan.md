@@ -288,79 +288,84 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Series 3, universal physical execution.** The December 31
+**Current task — Series 3, universal physical execution.** The December 31
 implementation brief replaces the earlier order under item 20 and
 [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
 [Series 2](#series-2--work-between-analytical-operators) is dropped.
-Older checklists supply evidence only. The retained runtime starts at
-[G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
-The [reuse map](architectural-performance-review-2026-12-30.md#universal-execution-contract)
-identifies where each decision belongs and which controls distinguish it
-from an earlier loss.
+The [G243 implementation and comparison](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
+cover the first integration. That pass recorded a loss. Keep the build
+and measurements. [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
+is still the last accepted performance reference.
 
 ##### Series 3 — physical representation and throughput
 
-**Series 3 is complete and awaiting maintainer review.** The [integrated comparison](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
-contains 444 verified observations. Keep G223 as the last accepted
-reference. Stop here until the maintainer chooses the next work.
+The resubmitted brief requires eligible providers to inherit the same
+decisions. An implementation, exercised production paths, and evidence
+for each affected workflow are separate requirements. Check each against
+the [reuse map](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+and [decision record](architectural-performance-review-2026-12-30.md#provider-inheritance)
+before declaring completion. Preserve correctness, deterministic errors,
+live grants and ownership even when the workflow takes longer.
 
-**Maintainer decision, December 31.** Finish the complete overhaul before
-timing. Keep every correctness, ownership, budget and independence gate.
-Use untimed controls for individual mechanisms. Run one serialized timing
-pass on the integrated build, retain its changes for review even if slower,
-and stop after reporting. Keep G223 as the last accepted comparison until
-review. The earlier per-change timing and automatic drop rules do not
-apply within this series.
-
-- [x] **Make physical execution decisions once for every eligible provider.**
+- [ ] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
-    - [x] **1. Map shared decisions to production owners.** Separate semantic
-      demand, physical capabilities, live grants and completed observations.
-      Bind choices at plan, operator, region or batch boundaries.
-    - [x] **2. Consume original integer codes.** Start after exact metadata
-      and before expansion. Share checked totals across native and transient
-      blocks. Handle runs, packed codes, NULLs and plain transitions. Protect
-      repeated input reuse, independent reads and the complete cursor.
-    - [x] **3. Overlap independent hash lookups.** Establish exposure and hit
-      rates for sealed general indexes. Compare a bounded rolling group of
-      8, 16 and 32 against ordinary probes. Preserve specialized indexes,
-      exact collisions, first errors and encounter order.
-    - [x] **4. Admit work across operators.** Use existing independent regions,
-      transfer permissions, resource leases and consumer costs to choose
-      direct, ordered, assisted or independent work. Test pending depth,
-      reader and operator sizing separately. Do not resume worker studies.
-    - [x] **5. Repair and qualify column evidence.** Reproduce the Decimal128
-      defect first. Observe coefficients and distinguish missing, sampled
-      and saturated evidence. Check unsupported and dictionary inputs.
-    - [x] **6. Share physical design across writers.** Bind supported objectives
-      from existing evidence. Use one plan for physical leaves, credit,
-      construction and reporting. Keep the first charged batch exactly once.
-    - [x] **7. Lower the first selective encoding.** Compare INT64 decimal
-      byte-stream splitting with existing Snappy output on new fixtures.
-      Verify encoding, size, write, reopen, dense and filtered reads, exact
-      round trips and breaks in the sampled distribution.
-    - [x] **8. Extend explicit bounded streaming.** Accept proved file projections
-      with variable batches, exact completion, a held generation and a real
-      consumer. Preserve both FIFO credits, final validation, cancellation
-      and backing lifetimes. Compare fast, slow and compressed consumers.
-    - [x] **9. Inspect release instructions in context.** Check actual arm64
-      output and the surrounding operation. Require new evidence for any
-      arithmetic specialization and preserve exact checked semantics.
-    - [x] **10. Extend demonstrated capabilities.** Recheck favorable and
-      adverse distributions, provider declines and all public surfaces.
-      Extend only mechanisms with a production consumer and evidence.
-  - **ShardLoom technique review:** FileKernel and Chrysalis share one
-    Vortex-native execution path across SQL, Python/DataFrames, typed plans,
-    embedded workflows and CLI. Adapters supply and lower legal operations.
-    PulseWeave, capillary units, adaptive sizing and the existing live
-    grants govern admission and completion. Require `fallback_attempted=false`,
+    - [ ] **1. Bind capabilities (§§1–3, 16).** Trace each bound reader,
+      native representation, consuming operator and writer. Replace
+      format tests above the provider boundary with permissions based
+      on the held layout, projection, selection and lifetime. Compare
+      identical capabilities with different providers and prove decline
+      within one format. Never grant permission from completed observations.
+    - [ ] **2. Share encoded integers (§4).** Keep G243 metadata, original
+      codes, mixed pages and the existing aggregate finalizer. Verify
+      extent, levels, direct lookup, repeated runs, scratch, decode and
+      retention counts. Exercise independent native encoded arrays and
+      invalid, selected, plain and pressure controls. Evaluate frequency
+      state only with evidence of enough repeated work.
+    - [ ] **3. Verify high-hit probes (§6).** Preserve sealed-index admission
+      and ordered real probes. Reconcile the 8/16/32 controls, strategy
+      declines and all nine join cases. Cover skew, partial batches,
+      collisions, late errors, NULLs and cancellation with no reprobes.
+    - [ ] **4. Share admission and movement (§5).** Separate transferable
+      or retained buffers from mandatory copies. Account exact backing
+      through the last alias. Unify legal lane, region, pending owner and
+      overlap choices. Keep decoder continuations and kernel rows separate.
+      Verify ordered progress, assistance, denial, errors and reuse.
+    - [ ] **5. Qualify profiles (§7).** Verify real decimal coefficients,
+      dictionaries, saturation, unsupported values and changes in distribution.
+      Use observations only for objectives with real consumers.
+    - [ ] **6. Bind writer objectives (§§7–8).** Reconcile native and
+      compatibility lowering, first batch, empty result, physical leaves,
+      file and page estimates, actual leases, staging and reporting.
+    - [ ] **7. Verify managed output (§8).** Use separate new fixtures
+      for Snappy INT64 decimal choices, adverse data and an independent
+      reader. Verify complete write, reopen, full and selective work
+      without timers. The maintainer excluded lifecycle timing.
+    - [ ] **8. Verify bounded delivery (§9).** Tie eligibility to held
+      exact output and consumer capacity. Exercise memory, files, streams
+      and refusals, short batches, cancellation, deadlines, alias lifetime,
+      final validation and full delivery through acknowledgment.
+    - [ ] **9. Check generated code (§10).** Compare actual optimized
+      instructions to G243 with the same build flags and numerical
+      controls. Distinguish arithmetic exposure from end-to-end effect.
+      Keep optional SIMD and specialization conditional on new evidence.
+    - [ ] **10. Prove inheritance and acceptance (§§11–16).** Record
+      exposure bounds, alternatives, controls and individual dispositions.
+      Check all five entry points, cross-format equivalence, denial, failure
+      recovery, ownership and the standard Rust and installed package gates.
+      Complete the authorized analytical comparison last and stop for review.
+  - **ShardLoom technique review:** FileKernel and Chrysalis use shared
+    Vortex-native operators from SQL, Python/DataFrames, typed requests,
+    embedded workflows and CLI. Metadata-first selection precedes encoded
+    kernels. PulseWeave, capillary work units, adaptive sizing and live
+    grants govern work. Keep adapters limited to physical access and
+    lowering. Require `fallback_attempted=false`,
     `external_engine_invoked=false` and `claim_gate_status=not_claim_grade`.
-  - **Integrated verification and review.** Apply the [111 and 444 checks](#5-worker-settings-and-whole-workload-acceptance)
-    to shared analytical changes. Use the [distinct complete workflows](architectural-performance-review-2026-12-30.md#series-3-evidence)
-    for new output and opt-in streaming. Keep CPU profiling, rival reruns
-    and CSV, TSV and Avro timings paused. Preserve the frozen files, all
-    observations and [individual decisions](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-    No older trial reopens without a new mechanism and separating control.
+  - **Evidence and acceptance.** Preserve every [previous decision](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+    Check writers and delivery without timing under the [workflow boundaries](architectural-performance-review-2026-12-30.md#series-3-evidence).
+    Use one authorized [111 and 444 comparison](#5-worker-settings-and-whole-workload-acceptance)
+    on the final build. Keep the verdict distinct from the instruction to
+    preserve the implementation even if slower. Do not resume CPU or worker
+    studies, competitors, CSV, TSV or Avro timings. No public ranking.
 
 ##### Series 1 — historical decisions
 

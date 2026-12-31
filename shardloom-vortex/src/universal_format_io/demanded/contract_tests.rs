@@ -16,6 +16,7 @@ use std::{fs, path::PathBuf, sync::mpsc};
 use vortex::array::VortexSessionExecute as _;
 
 mod indexed_pages;
+mod retained;
 
 struct ParquetFixture {
     dir: PathBuf,

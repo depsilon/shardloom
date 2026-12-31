@@ -215,6 +215,8 @@ pub(in crate::universal_format_io::demanded) enum Handoff {
     OwnedArrow,
     PrivateParquet,
     PrivateRanges,
+    /// Decoder payload leases already follow every individual buffer.
+    PrivateLeased(super::decoder::ExactPayload),
 }
 
 fn accepts_encoded_utf8_representation(
@@ -240,7 +242,7 @@ impl Handoff {
     fn credits_buffers(self) -> bool {
         matches!(
             self,
-            Self::CreditedArrow | Self::PrivateRanges | Self::OwnedArrow
+            Self::CreditedArrow | Self::PrivateRanges | Self::OwnedArrow | Self::PrivateLeased(_)
         )
     }
 }
@@ -386,7 +388,10 @@ fn deliver(
     credit: MemoryLease,
     handoff: Handoff,
 ) -> Result<OwnedBatch> {
-    let output = if matches!(handoff, Handoff::PrivateParquet | Handoff::PrivateRanges) {
+    let output = if matches!(
+        handoff,
+        Handoff::PrivateParquet | Handoff::PrivateRanges | Handoff::PrivateLeased(_)
+    ) {
         OwnedBatch::with_owner(output, Arc::new(credit))
     } else {
         crate::universal_format_io::text_stream::credited_batch(output, credit)?

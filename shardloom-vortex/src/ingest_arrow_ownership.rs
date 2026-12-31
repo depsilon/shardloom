@@ -2,7 +2,8 @@
 //! validated native copies. A private decoder can transfer a unique standard
 //! allocation only after complete capacity and alignment proof. This includes
 //! Parquet and admitted independent buffers from projected IPC files.
-//! Custom owners' reported capacity never proves retained allocation size.
+//! A private decoder can also supply a full allocation already leased to
+//! the same pool. Custom owners' reported capacity alone proves nothing.
 //! Reader internals and provider allocations bypassing this boundary remain
 //! outside this scope. Admitted buffers own credits for their full lifetime.
 
@@ -25,6 +26,12 @@ pub(crate) enum ArrowOwnershipPolicy {
     ControlledParquet,
     #[cfg(any(all(feature = "vortex-local-primitives", unix), test))]
     ControlledOwnedReader,
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "universal-format-io",
+        unix
+    ))]
+    Leased(crate::universal_format_io::demanded::ExactPayload),
 }
 
 impl ArrowOwnershipPolicy {
@@ -34,6 +41,7 @@ impl ArrowOwnershipPolicy {
 }
 
 struct CopyObservation {
+    leased: Option<std::num::NonZeroUsize>,
     counts: ArrowOwnershipCounts,
     // The values keep every observed region alive until this synchronous batch
     // admission finishes. Addresses alone can be recycled (including temporary
@@ -53,6 +61,7 @@ impl Default for CopyObservation {
     fn default() -> Self {
         Self {
             counts: ArrowOwnershipCounts::default(),
+            leased: None,
             held: Some(std::collections::HashMap::new()),
         }
     }
@@ -212,6 +221,13 @@ pub(crate) fn admit_batch_data_counted(
 ) -> Result<(RecordBatch, ArrowOwnershipCounts)> {
     let mut observation = CopyObservation {
         counts: ArrowOwnershipCounts::default(),
+        #[cfg(feature = "universal-format-io")]
+        leased: match policy {
+            ArrowOwnershipPolicy::Leased(proof) => Some(proof.allocation_multiple()),
+            _ => None,
+        },
+        #[cfg(not(feature = "universal-format-io"))]
+        leased: None,
         held: None,
     };
     let columns = columns
@@ -400,6 +416,19 @@ fn admit_buffer(
         (buffer, ArrowCopyReason::UnknownAlignment)
     } else if alignment.is_some_and(|align| !buffer.as_ptr().addr().is_multiple_of(align)) {
         (buffer, ArrowCopyReason::MisalignedPointer)
+    } else if let Some(multiple) = observation.leased {
+        // These controlled constructors expose the entire decoded length
+        // before Arrow may shorten a child. Include the provider's padding.
+        // Opaque public buffers never enter this branch.
+        let capacity = buffer
+            .capacity()
+            .checked_next_multiple_of(multiple.get())
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| ownership_error("Arrow leased allocation size overflow"))?;
+        if capacity >= buffer.len() as u64 && capacity <= copy_charge {
+            return retain_transfer(buffer, capacity, 0, allocator, observation);
+        }
+        (buffer, ArrowCopyReason::ExcessCapacity)
     } else {
         match buffer.into_mutable() {
             Ok(mutable) => {
@@ -411,24 +440,7 @@ fn admit_buffer(
                 let capacity_u64 = u64::try_from(capacity)
                     .map_err(|_| ownership_error("Arrow standard allocation size overflow"))?;
                 if capacity_u64 <= copy_charge {
-                    let reservation = allocator
-                        .reserve_external(capacity)
-                        .map_err(|error| ownership_error(&error.to_string()))?;
-                    let retained = arrow_buffer::Buffer::from(bytes::Bytes::from_owner(
-                        TransferredArrowOwner {
-                            buffer,
-                            _reservation: reservation,
-                        },
-                    ));
-                    // Retain a clone only after unique ownership has been proved.
-                    // This keeps address identities live without blocking transfer.
-                    observation.observe_region(
-                        &retained,
-                        RegionDisposition::Transferred {
-                            capacity: capacity_u64,
-                        },
-                    )?;
-                    return Ok(retained);
+                    return retain_transfer(buffer, capacity_u64, capacity, allocator, observation);
                 }
                 (buffer, ArrowCopyReason::ExcessCapacity)
             }
@@ -447,6 +459,24 @@ fn admit_buffer(
     } else {
         retained
     })
+}
+
+fn retain_transfer(
+    buffer: arrow_buffer::Buffer,
+    capacity: u64,
+    additional: usize,
+    allocator: &dyn HostAllocator,
+    observation: &mut CopyObservation,
+) -> Result<arrow_buffer::Buffer> {
+    let reservation = allocator
+        .reserve_external(additional)
+        .map_err(|error| ownership_error(&error.to_string()))?;
+    let retained = arrow_buffer::Buffer::from(bytes::Bytes::from_owner(TransferredArrowOwner {
+        buffer,
+        _reservation: reservation,
+    }));
+    observation.observe_region(&retained, RegionDisposition::Transferred { capacity })?;
+    Ok(retained)
 }
 
 // Field order releases allocation storage before the last native credit.

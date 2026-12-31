@@ -264,6 +264,19 @@ pub(super) fn schema_bytes(
     })
 }
 
+/// Keep the decoder's evidence attached to this one delivered batch.
+pub(super) struct Decoded {
+    pub(super) batch: OwnedBatch,
+    pub(super) first: u64,
+    pub(super) ownership: crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy,
+}
+
+impl Decoded {
+    fn ordinary(self) -> (OwnedBatch, u64) {
+        (self.batch, self.first)
+    }
+}
+
 pub(super) struct Reader {
     active: Option<Decoder>,
     binding: schema::Binding,
@@ -335,12 +348,24 @@ impl Reader {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn next(
         &mut self,
         prepared: &PreparedColumnarSource,
         metrics: &Arc<LocalReadMetrics>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(OwnedBatch, u64)>> {
+        Ok(self
+            .next_query(prepared, metrics, context)?
+            .map(Decoded::ordinary))
+    }
+
+    pub(super) fn next_query(
+        &mut self,
+        prepared: &PreparedColumnarSource,
+        metrics: &Arc<LocalReadMetrics>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Decoded>> {
         self.next_with(
             prepared,
             true,
@@ -371,6 +396,7 @@ impl Reader {
             },
             &mut |_| {},
         )
+        .map(|batch| batch.map(Decoded::ordinary))
     }
 
     /// The scheduler hands out contiguous groups. One decoder owns the
@@ -413,7 +439,8 @@ impl Reader {
         cancellation: &CancellationToken,
         open: &mut impl FnMut(Arc<SourceIdentity>) -> Result<OwnedLocalRead>,
         record: &mut impl FnMut(WorkShape),
-    ) -> Result<Option<(OwnedBatch, u64)>> {
+    ) -> Result<Option<Decoded>> {
+        use crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy;
         let source = &prepared.source;
         loop {
             cancellation.check()?;
@@ -458,8 +485,7 @@ impl Reader {
                 if let Some(selected) = selected {
                     active.set_batch_size(usize::try_from(selected.units()).map_err(failed)?)?;
                 }
-                if let Some(batch) = active.next() {
-                    let batch = batch.map_err(decoder::source_error)?;
+                if let Some((batch, payload)) = active.next_physical(memory)? {
                     let actual_rows = batch.num_rows();
                     // A zero-column table batch advances physical positions
                     // without decoding any data pages.
@@ -504,6 +530,21 @@ impl Reader {
                     let target = Arc::clone(&bound.schema);
                     let partitions =
                         &prepared.source.collection.files[self.next_file - 1].partitions;
+                    // Only an untouched physical batch may carry its own allocation
+                    // proof across alignment. In particular a prefix can keep a
+                    // much larger allocation alive, even when its offset is zero.
+                    let handoff = if native_query
+                        && source.table.is_none()
+                        && partitions.is_empty()
+                        && prepared.max_rows.is_none()
+                        && rows == actual_rows
+                        && batch.schema_ref() == &target
+                        && let Some(proof) = payload
+                    {
+                        schema::Handoff::PrivateLeased(proof)
+                    } else {
+                        handoff
+                    };
                     let batch = if let Some(table) = &source.table {
                         let mapping = source.files[self.next_file - 1]
                             .table
@@ -547,7 +588,17 @@ impl Reader {
                     if batch.num_rows() == 0 {
                         continue;
                     }
-                    return Ok(Some((batch.retain(prepared.source.clone()), first)));
+                    let ownership = match handoff {
+                        schema::Handoff::PrivateLeased(proof) => {
+                            ArrowOwnershipPolicy::Leased(proof)
+                        }
+                        _ => ArrowOwnershipPolicy::ControlledOwnedReader,
+                    };
+                    return Ok(Some(Decoded {
+                        batch: batch.retain(prepared.source.clone()),
+                        first,
+                        ownership,
+                    }));
                 }
                 if self
                     .active_region
@@ -704,8 +755,7 @@ impl Reader {
                     let mut builder = orc_rust::ArrowReaderBuilder::new_with_metadata(
                         input,
                         Arc::clone(metadata),
-                    )
-                    .with_decoder_memory(decoder::orc_memory(memory, cancellation));
+                    );
                     // A complete projection uses the provider's identity mask.
                     // Otherwise bind names once, including nested root columns.
                     if projection.len() != file.schema.fields().len() {
@@ -719,12 +769,7 @@ impl Reader {
                         );
                         builder = builder.with_projection(mask);
                     }
-                    Decoder::Orc(
-                        builder
-                            .with_batch_size(super::batch_work::MAX_ROWS)
-                            .try_build()
-                            .map_err(|error| decoder::source_error(error.into()))?,
-                    )
+                    Decoder::orc(builder, memory, cancellation)?
                 }
                 "csv" | "tsv" | "json" | "jsonl" => {
                     let text = file

@@ -567,11 +567,28 @@ impl Reader {
         matches!(self.batch_read, BatchRead::PrivateRanges)
     }
 
+    /// The controlled decoder builds each decompressed buffer in a
+    /// separately charged 64-byte-rounded allocation. Whole messages,
+    /// uncompressed frames and dictionaries cannot confer that permission.
+    pub(super) fn next_physical(
+        &mut self,
+        memory: &LiveMemoryPool,
+    ) -> Result<Option<(OwnedBatch, bool)>> {
+        let same_pool = self.memory.owns_same_pool(memory);
+        Ok(self
+            .next_frame(&mut Directory::Rows)?
+            .map(|(batch, decoded)| (batch, same_pool && decoded)))
+    }
+
     pub(super) fn next(&mut self) -> Result<Option<OwnedBatch>> {
         self.next_with_directory(&mut Directory::Rows)
     }
 
     fn next_with_directory(&mut self, directory: &mut Directory<'_>) -> Result<Option<OwnedBatch>> {
+        Ok(self.next_frame(directory)?.map(|(batch, _)| batch))
+    }
+
+    fn next_frame(&mut self, directory: &mut Directory<'_>) -> Result<Option<(OwnedBatch, bool)>> {
         if self.decoder.is_none() || self.end_batch == Some(self.batch) {
             return Ok(None);
         }
@@ -588,6 +605,7 @@ impl Reader {
         boundary: u64,
         directory: &mut Directory<'_>,
         ranges: &mut Option<MemoryLease>,
+        decoded: &mut bool,
     ) -> Result<OwnedRecordBatch> {
         let decoder = self
             .decoder
@@ -626,11 +644,19 @@ impl Reader {
                     // Compression framing can produce temporary wire inputs.
                     // Their credits must end with the individual buffers.
                     if let Some(credit) = ranges.as_mut().filter(|_| !framed) {
-                        private_range(&self.input, start, bytes, credit)
+                        *decoded = false;
+                        private_range(&self.input, start, bytes, credit).map_err(memory::external)
                     } else {
-                        wire(&self.input, start, bytes, &self.memory)
+                        let input = wire(&self.input, start, bytes, &self.memory)
+                            .map_err(memory::external)?;
+                        // A -1 prefix passes a slice of the wire input through.
+                        // Invalid framing is diagnosed by the ordinary decoder.
+                        *decoded &= framed
+                            && input
+                                .first_chunk::<8>()
+                                .is_some_and(|size| i64::from_le_bytes(*size) >= 0);
+                        Ok(input)
                     }
-                    .map_err(memory::external)
                 })
             }
         }
@@ -638,7 +664,7 @@ impl Reader {
         .ok_or_else(|| failed("IPC record batch index contains a non-batch message"))
     }
 
-    fn read_next(&mut self, directory: &mut Directory<'_>) -> Result<Option<OwnedBatch>> {
+    fn read_next(&mut self, directory: &mut Directory<'_>) -> Result<Option<(OwnedBatch, bool)>> {
         loop {
             self.cancellation.check()?;
             let mut ranges = self
@@ -649,6 +675,7 @@ impl Reader {
                 .decoder
                 .as_mut()
                 .ok_or_else(|| failed("IPC decoder owner missing"))?;
+            let mut decoded = false;
             let output = match &self.metadata.layout {
                 Layout::File {
                     dictionaries,
@@ -667,7 +694,14 @@ impl Reader {
                     let Some(block) = batches.get(self.batch) else {
                         return Ok(None);
                     };
-                    let output = self.read_file_batch(block, *boundary, directory, &mut ranges)?;
+                    decoded = ranges.is_some() && self.metadata.supports_metadata_count();
+                    let output = self.read_file_batch(
+                        block,
+                        *boundary,
+                        directory,
+                        &mut ranges,
+                        &mut decoded,
+                    )?;
                     self.batch += 1;
                     output
                 }
@@ -709,7 +743,7 @@ impl Reader {
                 Some(credit) if credit.bytes() != 0 => Arc::new((owner, credit)),
                 _ => owner,
             };
-            return Ok(Some(OwnedBatch::with_owner(batch, owner)));
+            return Ok(Some((OwnedBatch::with_owner(batch, owner), decoded)));
         }
     }
 }
