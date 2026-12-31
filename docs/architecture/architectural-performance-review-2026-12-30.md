@@ -481,6 +481,12 @@ materializations and simultaneous bytes. Include duplicate suffixes,
 NULL gaps, renamed aliases, changed equality order, nonunique parents,
 skew and a late invalid build. Check misses against complete coverage.
 
+[Drop G233](../benchmarks/overall-workload-2026-12-22/shared-parent-suffix-lookup/README.md). A separate join reused 261,393 parent
+positions. A single sealed directory also served the source filter.
+All 192 independent answers agreed. The Parquet decision increased by
+56.987 ms even though Q09 engine time fell by 5.988 ms on that input.
+The data still crossed the same joined output boundaries.
+
 ### 2. Determined group fields
 
 [Completed ranking](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md)

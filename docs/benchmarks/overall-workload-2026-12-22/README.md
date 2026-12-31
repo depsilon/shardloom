@@ -47,6 +47,11 @@ and the complete Parquet decision against G223. The change was removed.
 completed fields while reading the rest. Its [comparison](shared-mixed-column-coverage/comparison.md)
 records all 444 results against G223. The change was removed.
 
+[G233, parent ordinal suffix lookup](shared-parent-suffix-lookup/README.md) tested sharing one
+sealed pair directory with the scan. The narrower lookup helped Q09
+on Parquet, but the full workflow increased. G223 remains the reference.
+[All 444 comparisons](shared-parent-suffix-lookup/comparison.md) use G223 as the parent.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -206,6 +211,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Mixed field validation](shared-mixed-field-validation/README.md) | Sealed join preparation | 3.994222 | 4.398198 | Drop |
 | [Integer dictionary totals](shared-integer-code-totals/README.md) | Sealed join preparation | 4.007541 | 4.534707 | Drop |
 | [Mixed column coverage](shared-mixed-column-coverage/README.md) | Sealed join preparation | 4.493514 | 5.188904 | Drop |
+| [Parent ordinal suffix lookup](shared-parent-suffix-lookup/README.md) | Sealed join preparation | 3.998038 | 4.398650 | Drop |
 
 ### CPU and parallelism
 

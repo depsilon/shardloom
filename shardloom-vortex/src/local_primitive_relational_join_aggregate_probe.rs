@@ -213,23 +213,6 @@ impl Execution {
             return consume(array);
         };
         stage.before.apply(array, context, &mut |array| {
-            let array = if let Some((next, tail)) = rest.split_first()
-                && next.before.is_empty()
-            {
-                let Some(input) = stage.join.try_adjacent(
-                    &next.join,
-                    array,
-                    context,
-                    batch_rows,
-                    &mut |array| Self::ordinary(tail, array, context, batch_rows, consume),
-                )?
-                else {
-                    return Ok(());
-                };
-                input
-            } else {
-                array
-            };
             stage
                 .join
                 .consume_shared(array, context, batch_rows, &mut |array| {

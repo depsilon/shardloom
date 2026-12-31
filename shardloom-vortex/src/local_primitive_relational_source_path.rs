@@ -211,10 +211,6 @@ struct Membership {
 }
 
 impl WorkerSteps {
-    pub(super) fn is_empty(&self) -> bool {
-        self.local.is_empty() && self.membership.is_none()
-    }
-
     fn push(&mut self, step: Step<'_>) {
         let (fields, kind) = match step {
             Step::ProjectionKernel(_) => return,

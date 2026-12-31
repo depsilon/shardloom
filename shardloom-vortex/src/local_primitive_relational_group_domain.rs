@@ -14,7 +14,6 @@ use super::{
     native_relational_join::Spec,
     native_relational_probe_filter::{ProbeRuntimeFilter, apply_membership_mask},
 };
-use crate::local_primitives::native_relational_index::Prefix;
 use crate::{
     local_primitives::{logical_field_from_native_array, native_payload},
     relational_query::{VortexRelationalJoinKind as Kind, VortexRelationalSide as Side},
@@ -454,35 +453,6 @@ pub(super) struct Filter {
 }
 
 impl Filter {
-    /// Only a checked, selective equality from the adjacent sealed join
-    /// can supply prefix identity. Projected payload membership cannot.
-    pub(super) fn prefix(&self, left: &Node, right: &Node, spec: &Spec) -> Option<Prefix> {
-        let [target] = self.probe.probe_columns.as_slice() else {
-            return None;
-        };
-        if !self.join
-            || spec.kind != Kind::Inner
-            || spec.left_keys.len() != 2
-            || spec.right_keys.len() != 2
-            || spec.right_keys[0] == spec.right_keys[1]
-            || spec.condition.is_some()
-            || spec.asof.is_some()
-            || spec.domains.is_some()
-        {
-            return None;
-        }
-        let signed = |node: &Node, name: &str| {
-            matches!(column(node, name), Some(DType::Primitive(PType::I64, _)))
-        };
-        if !spec.left_keys.iter().all(|name| signed(left, name))
-            || !spec.right_keys.iter().all(|name| signed(right, name))
-        {
-            return None;
-        }
-        let index = spec.right_keys.iter().position(|name| name == target)?;
-        Prefix::bind(self.probe.membership.as_deref()?, index)
-    }
-
     pub(super) fn for_join(&self) -> bool {
         self.join
     }

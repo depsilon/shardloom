@@ -47,7 +47,6 @@ pub(crate) enum ProbeMembership {
     Bloom(ProbeBloomFilter),
     Ordinals(Ordinals),
     Runs(Arc<Runs>),
-    Suffixes(Box<super::Suffixes>),
     /// A second key from a completed table. The interval maps values to
     /// bits only. Neither its endpoints nor the bits identify build rows.
     Covered {
@@ -78,8 +77,7 @@ pub(in super::super) enum JoinKeys {
 #[derive(Default)]
 pub(super) struct State {
     sealed: bool,
-    /// Unique keys stored in encounter order with no omitted build rows.
-    pub(super) identity_rows: usize,
+    pub(super) consecutive_rows: usize,
     filter: Option<Arc<ProbeMembership>>,
     directory: Directory,
     work: NativeJoinWork,
@@ -112,35 +110,6 @@ struct Hot {
 }
 
 impl RowIndex {
-    pub(in super::super) fn suffixes(&self) -> Option<&super::Suffixes> {
-        match self.adaptive.filter.as_deref() {
-            Some(ProbeMembership::Suffixes(index)) => Some(index),
-            _ => None,
-        }
-    }
-
-    /// The scan borrows this same sealed directory when both key fields
-    /// originate in its input. It needs no second pair index or Bloom bits.
-    pub(in super::super) fn seal_suffixes(&mut self, index: super::Suffixes) -> Result<()> {
-        self.ensure_building()?;
-        if self.unique_rows() != 0 || index.len() == 0 {
-            return Err(failed());
-        }
-        let rows = index.len();
-        let mut work = NativeJoinWork::default();
-        work.runtime_filter.considered = 1;
-        work.runtime_filter.build_keys = rows as u64;
-        work.runtime_filter.admitted = 1;
-        self.adaptive = State {
-            sealed: true,
-            identity_rows: rows,
-            filter: Some(Arc::new(ProbeMembership::Suffixes(Box::new(index)))),
-            work,
-            ..Default::default()
-        };
-        Ok(())
-    }
-
     pub(in super::super) fn admit_build_slots(
         &mut self,
         key: &super::super::native_relational_keys::KeyColumn,
@@ -332,7 +301,7 @@ impl RowIndex {
             {
                 return Err(failed());
             }
-            state.identity_rows = rows;
+            state.consecutive_rows = rows;
             work.runtime_filter.consecutive_builds = 1;
             rows
         } else {

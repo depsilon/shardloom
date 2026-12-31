@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 parent ordinal suffix lookup on December 30
+
+- [x] [Series 2 item 1, G233](../benchmarks/overall-workload-2026-12-22/shared-parent-suffix-lookup/README.md).
+  A sealed unique parent and ordered suffixes replaced the composite
+  index. The first implementation lost a scan filter on 12 grouped
+  controls. Sharing the directory restored the filter. All 192 separate
+  cases matched. Q09 saved 5.988 ms of Parquet engine time.
+  The 111 Parquet workflows rose by 56.987 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 mixed column coverage on December 30
 
 - [x] [Step 7, G232](../benchmarks/overall-workload-2026-12-22/shared-mixed-column-coverage/README.md).

@@ -3,8 +3,8 @@
 use super::{
     native_capacity::ReservedVec,
     native_relational_batch::{Batch, Table},
-    native_relational_index::{Ordinals, ProbeBloomFilter, ProbeMembership, RowIndex, Suffixes},
-    native_relational_keys::{Cell, KeyView},
+    native_relational_index::{Ordinals, ProbeBloomFilter, ProbeMembership, RowIndex},
+    native_relational_keys::Cell,
     native_relational_matches::IntegerKey,
     vortex_error,
 };
@@ -105,13 +105,6 @@ impl ProbeRuntimeFilter {
         let fields = dtype.as_struct_fields_opt()?;
         let field = |name: &String| fields.try_field(name).ok().flatten();
         let admitted = match membership {
-            ProbeMembership::Suffixes(_) => {
-                self.probe_columns.len() == 2
-                    && self
-                        .probe_columns
-                        .iter()
-                        .all(|name| matches!(field(name), Some(DType::Primitive(PType::I64, _))))
-            }
             ProbeMembership::Bloom(_) => {
                 !self.probe_columns.is_empty()
                     && self.probe_columns.iter().all(|name| {
@@ -366,20 +359,12 @@ pub(crate) struct SourceFilterSatisfaction {
 enum ProbeTest<'a> {
     Hash(&'a Batch, &'a ProbeBloomFilter),
     Signed(IntegerKey<'a>, &'a ProbeMembership),
-    Pair(IntegerKey<'a>, IntegerKey<'a>, &'a Suffixes),
 }
 
 impl<'a> ProbeTest<'a> {
     fn bind(batch: &'a Batch, membership: &'a ProbeMembership) -> Result<Option<Self>> {
         Ok(match membership {
             ProbeMembership::Bloom(bloom) => Some(Self::Hash(batch, bloom)),
-            ProbeMembership::Suffixes(index) => {
-                let signed =
-                    |i| IntegerKey::from_view(KeyView::Direct(batch.key(i)?), batch.array.len());
-                signed(0)?
-                    .zip(signed(1)?)
-                    .map(|(a, b)| Self::Pair(a, b, index))
-            }
             ProbeMembership::Ordinals(_)
             | ProbeMembership::Runs(_)
             | ProbeMembership::Covered { .. } => {
@@ -393,10 +378,6 @@ impl<'a> ProbeTest<'a> {
             Self::Hash(batch, bloom) => Ok(batch
                 .hash(row, false)?
                 .is_some_and(|hash| bloom.contains(hash))),
-            Self::Pair(first, second, index) => Ok(first
-                .value(row)
-                .zip(second.value(row))
-                .is_some_and(|(a, b)| index.contains_pair(a, b))),
             Self::Signed(key, membership) => {
                 Ok(key.value(row).is_some_and(|value| match membership {
                     ProbeMembership::Ordinals(order) => order.entry(value).is_some(),
@@ -404,8 +385,8 @@ impl<'a> ProbeTest<'a> {
                     ProbeMembership::Covered { range, bits } => {
                         range.entry(value).is_some_and(|i| bits.value(i))
                     }
-                    ProbeMembership::Bloom(_) | ProbeMembership::Suffixes(_) => {
-                        unreachable!("single-column signed membership requires ordered keys")
+                    ProbeMembership::Bloom(_) => {
+                        unreachable!("signed membership requires ordered keys")
                     }
                 }))
             }
@@ -489,7 +470,7 @@ pub(crate) fn apply_membership_mask(
             continue;
         };
         #[cfg(all(test, debug_assertions))]
-        if matches!(test, ProbeTest::Signed(..) | ProbeTest::Pair(..)) {
+        if matches!(test, ProbeTest::Signed(..)) {
             super::native_relational_observation::record(|counts| {
                 counts.source_ordinal_membership_rows += len as u64;
             });

@@ -420,14 +420,7 @@ impl Join<'_> {
         for start in (0..left.len()).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = start.saturating_add(batch_rows).min(left.len());
-            self.consume_equijoin(
-                left,
-                start..end,
-                context,
-                integer,
-                super::probe::Coordinates::from_probe_only(probe_only),
-                &mut visit,
-            )?;
+            self.consume_equijoin(left, start..end, context, integer, probe_only, &mut visit)?;
             visit(MatchEvent::End)?;
         }
         context.check_cancelled()

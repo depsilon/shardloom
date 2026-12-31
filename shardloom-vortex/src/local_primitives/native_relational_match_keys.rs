@@ -57,11 +57,6 @@ impl ProbeRows for BoundKeys<'_> {
     fn first_key(&self) -> Result<KeyView<'_>> {
         self.first.ok_or_else(|| failed("probe key is absent"))
     }
-
-    fn second_key(&self) -> Result<KeyView<'_>> {
-        self.second
-            .ok_or_else(|| failed("second probe key is absent"))
-    }
 }
 
 impl Rows for BoundKeys<'_> {
