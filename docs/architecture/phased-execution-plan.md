@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20, Series 3, awaits maintainer review.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20, Series 3B, is in progress.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Review [Series 3](#series-3--physical-representation-and-throughput) in [#2019](https://github.com/depsilon/shardloom/pull/2019) and [#2020](https://github.com/depsilon/shardloom/pull/2020). | The authorized comparison is complete. Stop here for review. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Harden [Series 3](#series-3--physical-representation-and-throughput) after [#2019](https://github.com/depsilon/shardloom/pull/2019) and [#2020](https://github.com/depsilon/shardloom/pull/2020). | Verify the [Series 3B contracts](architectural-performance-review-2026-12-30.md#series-3b) without timing. Preserve G245. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |

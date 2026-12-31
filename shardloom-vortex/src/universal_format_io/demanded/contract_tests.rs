@@ -226,11 +226,10 @@ fn fragmented_filter_storage_follows_source_rows_and_releases_before_reuse() {
                 ctx.local_source_reader(Arc::clone(file.identity), Arc::clone(&reader.metrics))?,
             ));
             let reserved = memory.snapshot().reserved_bytes;
-            let columns = prepared.input_columns(group).unwrap();
-            let plan = reader
-                .filter_plan(group.rows, columns, ctx.float_policy())
+            let selection = reader
+                .admit_selection(parquet_decoder::ProjectedChunks, group, ctx)?
                 .expect("infallible payload with a predicate-only key");
-            let staged = reader.stage_keys(group, plan, &session, ctx)?;
+            let (_, _, staged) = selection.read_keys(&mut reader, &session, ctx)?;
             assert_eq!(staged.positions.count(), (GROUP / 2) as u64);
             let kept = memory.snapshot().reserved_bytes - reserved;
             // Bound the live group mask plus the small list of key windows.

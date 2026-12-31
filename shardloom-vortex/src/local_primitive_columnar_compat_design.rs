@@ -15,7 +15,6 @@ use parquet::{
 };
 use shardloom_exec::live_memory::MemoryLease;
 use std::sync::Arc;
-use vortex::array::arrays::{Struct, struct_::StructArrayExt as _};
 
 // Pinned provider's interner starts with 4096 entries, irrespective of page target.
 const INTERNER: u64 = 96 * 1024;
@@ -104,9 +103,11 @@ fn objective(
         });
     }
     #[cfg(not(feature = "vortex-write"))]
-    let _ = (export, root);
+    let _ = export;
     match first {
-        Some(values) => numeric_objective(values, Scope::FirstBatch).map_err(vortex_error),
+        Some(batch) => {
+            numeric_objective(batch, Scope::FirstBatch { field: root }).map_err(vortex_error)
+        }
         None => Ok(Objective::Existing),
     }
 }
@@ -123,9 +124,7 @@ fn encoders(
     overhead: &mut u64,
     work: &mut CompatibilityWork,
 ) -> Result<WriterProperties> {
-    let (first, first_bytes) = first.map_or((None, 0), |(batch, bytes)| {
-        (batch.as_opt::<Struct>(), bytes)
-    });
+    let (first, first_bytes) = first.map_or((None, 0), |(batch, bytes)| (Some(batch), bytes));
     let mut candidates = 0_u64;
     let mut separated = 0_u64;
     let slots = dictionary_slots(owner, *overhead, schema, first_bytes)?;
@@ -160,10 +159,7 @@ fn encoders(
                 || (can_prefer
                     && (dtype.is_integer() || matches!(dtype, DataType::Decimal128(..)))))
         {
-            let values = first
-                .as_ref()
-                .and_then(|batch| batch.unmasked_field_opt(root));
-            match objective(export, root, values)? {
+            match objective(export, root, first)? {
                 Objective::SeparateBytes if can_split => {
                     let path = column.path();
                     properties = properties

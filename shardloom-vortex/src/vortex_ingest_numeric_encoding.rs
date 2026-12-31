@@ -221,7 +221,7 @@ pub(crate) struct NumericCompression {
     ordinary: BtrBlocksCompressor,
     without_dictionary: Option<BtrBlocksCompressor>,
     #[cfg(test)]
-    omission: Option<Arc<std::sync::atomic::AtomicBool>>,
+    omission: Option<Arc<crate::writer_physical::observation::Witness>>,
 }
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -249,6 +249,12 @@ impl NumericCompression {
         if let Some(compressor) = &self.without_dictionary
             && match complete {
                 Some((rows, objective)) if rows == chunk.len() => {
+                    #[cfg(test)]
+                    if let Some(witness) = &self.omission {
+                        witness
+                            .reused
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     objective == crate::writer_physical::Objective::AvoidDictionary
                 }
                 _ => excludes_numeric_dictionary(chunk)?,
@@ -256,7 +262,9 @@ impl NumericCompression {
         {
             #[cfg(test)]
             if let Some(witness) = &self.omission {
-                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+                witness
+                    .omitted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             return compressor.compress(chunk, ctx);
         }
@@ -273,7 +281,9 @@ pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPl
         if known_dictionary_rules && excludes_numeric_dictionary(chunk)? {
             #[cfg(test)]
             if let Some(witness) = &omission {
-                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+                witness
+                    .omitted
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(chunk.clone())
         } else {

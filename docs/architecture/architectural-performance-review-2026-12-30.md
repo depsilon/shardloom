@@ -1325,6 +1325,23 @@ slices, NULLs, nested leaves, a distribution shift, physical column
 metadata and final release. Keep the admission change for review.
 No elapsed storage cost or change to existing input files follows.
 
+### Series 3B
+
+The December 31 architectural review reopens the following implementation
+and verification questions. G245 remains the last comparison. Use independent,
+untimed controls. The existing Series 3 results below describe the reviewed
+revision.
+
+| Boundary | Existing owner and narrow change | Acceptance control |
+| --- | --- | --- |
+| Staged selection | `ColumnarReader` and the reader budget must fund all retained windows, positions, decoder and output owners before the first key read. | Two compressed million-row groups, tight and ample grants, cancellation and reuse. |
+| Observation interval | `writer_physical` must split the actual prefix at its midpoint, including a short final fragment. | Compare direct and replay evidence across 511–1,025 rows and interner limits. |
+| Fanout | Have prepared destinations request observations from the existing replay owner. | Matching native and compatibility requests, no request and denied credit. |
+| Explicit preparation | Bind physical ingestion operations and handoff proofs at the reader. Keep completion and publication in the existing ingest stream. | Addressable regions, sequential inputs, transfer and copy, stable source through publication. |
+| Projected reads | Bind physical readers and costs behind `projected_read` before the shared filter and completion path. | A second adapter must start at preflight. Its test capabilities cannot change production IPC. |
+| Mixed providers | Distinguish both populations in the existing entry-point fixtures. | Missing, duplicated and exchanged sources must be observable. |
+| Interfaces | Trace the typed consumer through the workspace and classify remaining format checks. | Verify existing supported behavior and document source changes and unsupported operations. |
+
 ### Architectural acceptance
 
 The [final build](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md)

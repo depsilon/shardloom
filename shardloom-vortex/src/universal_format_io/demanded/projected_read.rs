@@ -19,8 +19,8 @@ pub(super) struct PricedProjection<'a> {
 }
 
 enum Directory {
-    Held,
-    Indexed,
+    Chunks,
+    Messages,
 }
 
 pub(super) struct ReadBound {
@@ -29,31 +29,24 @@ pub(super) struct ReadBound {
 }
 
 impl PreparedColumnarSource {
-    pub(super) fn input_columns(
-        &self,
-        group: SourceGroup,
-    ) -> Option<super::early_filter::InputColumns<'_>> {
-        let projection = self.evidence().key_first()?;
-        let file = self.source.parquet_file(group.file);
-        Some(super::early_filter::InputColumns {
-            logical: &self.source.schema,
-            projection,
-            physical: file.metadata.schema(),
-            decoded: file.encoded_metadata.unwrap_or(file.metadata).schema(),
-            partitions: file.partitions,
-        })
-    }
-
     pub(super) fn priced_projection(&self) -> Option<PricedProjection<'_>> {
         let (directory, count, payload) = match self.evidence().independent_regions()? {
             IndependentRegions::Held(groups) if self.source.direct_chunks() => (
-                Directory::Held,
+                Directory::Chunks,
                 groups.len(),
                 PayloadAccess::SelectedRows(groups),
             ),
-            IndependentRegions::Indexed(n) => (Directory::Indexed, n, PayloadAccess::Regions),
+            IndependentRegions::Indexed(n)
+                if self
+                    .source
+                    .files
+                    .iter()
+                    .all(super::generic::File::has_count_directory) =>
+            {
+                (Directory::Messages, n, PayloadAccess::Regions)
+            }
             // Region totals alone cannot price separate projections.
-            IndependentRegions::Held(_) => return None,
+            IndependentRegions::Held(_) | IndependentRegions::Indexed(_) => return None,
         };
         Some(PricedProjection {
             source: self,
@@ -109,15 +102,17 @@ impl PreparedColumnarSource {
 impl PricedProjection<'_> {
     pub(super) fn directory(&self) -> Option<BatchDirectory> {
         match self.directory {
-            Directory::Held => None,
-            Directory::Indexed => Some(BatchDirectory::messages(self.count)),
+            Directory::Chunks => None,
+            Directory::Messages => Some(BatchDirectory::messages(self.count)),
         }
     }
 
     pub(super) fn bound(&self, context: &NativeExecutionContext<'_>) -> Result<Option<ReadBound>> {
         match self.directory {
-            Directory::Held => Ok(None),
-            Directory::Indexed => ipc::directory_cost(&self.source.source.files, context).map(Some),
+            Directory::Chunks => Ok(None),
+            Directory::Messages => {
+                ipc::directory_cost(&self.source.source.files, context).map(Some)
+            }
         }
     }
 
@@ -129,12 +124,12 @@ impl PricedProjection<'_> {
         directory_bytes: &mut u64,
     ) -> Result<Option<Vec<SourceGroup>>> {
         match self.directory {
-            Directory::Held => {
+            Directory::Chunks => {
                 self.source
                     .chunk_costs(projection, context, &mut group_cost)?;
                 Ok(None)
             }
-            Directory::Indexed => {
+            Directory::Messages => {
                 let width = self.source.source.schema.fields().len();
                 let mut sizes = Vec::new();
                 sizes.try_reserve_exact(width).map_err(failed)?;

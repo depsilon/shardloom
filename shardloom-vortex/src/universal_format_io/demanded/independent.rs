@@ -261,10 +261,26 @@ impl PreparedColumnarSource {
         if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
             return Err(failed("bound input changed its directory or memory owner"));
         }
-        if self.source.chunks.is_some() {
-            super::batch_work::column_chunks(self, context.cancellation())
-        } else {
-            super::orc::range_workspace(self, context.cancellation())
+        use super::generic::HeldFacts;
+        match self
+            .source
+            .files
+            .first()
+            .and_then(super::generic::File::held_facts)
+        {
+            Some(HeldFacts::Chunks(_)) if self.source.chunks.is_some() => {
+                super::batch_work::column_chunks(self, context.cancellation())
+            }
+            Some(HeldFacts::Stripes(_))
+                if self
+                    .source
+                    .files
+                    .iter()
+                    .all(|f| matches!(f.held_facts(), Some(HeldFacts::Stripes(_)))) =>
+            {
+                super::orc::range_workspace(self, context.cancellation())
+            }
+            _ => Ok(u64::MAX.into()),
         }
     }
 

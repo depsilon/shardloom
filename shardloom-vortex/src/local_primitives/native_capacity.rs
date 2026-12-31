@@ -83,7 +83,7 @@ impl<T> ReservedVec<T> {
 
     /// Build one fixed-size part of an already reserved allocation. A
     /// caller splitting a lease must account for the exact element width.
-    pub(super) fn from_admitted(lease: MemoryLease, capacity: usize) -> Result<Self> {
+    pub(crate) fn from_admitted(lease: MemoryLease, capacity: usize) -> Result<Self> {
         if lease.bytes() != bytes::<T>(capacity)? {
             return Err(failed());
         }

@@ -169,7 +169,7 @@ impl PreparedVortexRelational {
                         }
                         let schema = replay::Schema::new(&dtype, context)?;
                         let recorder = RefCell::new(Some(replay::Output::new(
-                            &schema, &dtype, metrics, targets, context,
+                            &schema, &dtype, metrics, writers, context,
                         )?));
                         let (execution, (staged, mut replay)) = self
                             .consume_bound_with_completion(
@@ -192,7 +192,6 @@ impl PreparedVortexRelational {
                                         .take()
                                         .ok_or_else(|| failed("output replay is absent"))?
                                         .stage(
-                                            writers,
                                             &dtype,
                                             metrics,
                                             context,

@@ -557,21 +557,11 @@ impl ColumnarReader {
                 .as_ref()
                 .is_some_and(|cov| cov.acquired.missing.is_empty());
             if !all_covered
-                && let Some(columns) = self.prepared.input_columns(group)
-                && let Some(plan) = self.filter_plan(group.rows, columns, context.float_policy())
+                && let Some(selection) =
+                    self.admit_selection(super::parquet_decoder::ProjectedChunks, group, context)?
             {
                 drop(coverage);
-                let stage1 = self.stage_keys(group, plan, session, context)?;
-                if stage1.positions.count() == 0 {
-                    self.cursor.row_groups_read += 1;
-                    self.payload_columns_skipped_row_groups = self
-                        .payload_columns_skipped_row_groups
-                        .checked_add(1)
-                        .ok_or_else(|| failed("payload skipped row groups overflow"))?;
-                    continue;
-                }
-                self.active = Some(Decoder::open(self, group, Read::Payload(stage1), context)?);
-                self.cursor.row_groups_read += 1;
+                self.active = selection.start(self, session, context)?;
                 continue;
             }
             if hit_fields > 0 {

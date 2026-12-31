@@ -8,11 +8,7 @@ use std::hash::{BuildHasher as _, Hash};
 use vortex::array::arrays::{Decimal, decimal::DecimalArrayExt as _};
 #[cfg(feature = "vortex-write")]
 use vortex::array::validity::Validity;
-use vortex::array::{
-    ArrayRef,
-    arrays::{Slice, slice::SliceArraySlotsExt as _},
-    dtype::DecimalType,
-};
+use vortex::array::{ArrayRef, arrays::Slice, dtype::DecimalType};
 use vortex::array::{arrays::Primitive, match_each_integer_ptype};
 use vortex::error::VortexResult;
 
@@ -28,7 +24,7 @@ pub(crate) enum Scope {
         feature = "vortex-local-primitives",
         unix
     ))]
-    FirstBatch,
+    FirstBatch { field: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,9 +67,14 @@ impl Occupancy {
         }
     }
 
-    fn observe<T: Hash>(&mut self, value: T) {
+    fn bucket<T: Hash>(value: T) -> u16 {
         let [a, b, ..] = rustc_hash::FxBuildHasher.hash_one(value).to_le_bytes();
-        let index = usize::from(u16::from_le_bytes([a, b])) & (BITS - 1);
+        const MASK: u16 = (BITS - 1) as u16;
+        u16::from_le_bytes([a, b]) & MASK
+    }
+
+    fn insert(&mut self, bucket: u16) {
+        let index = usize::from(bucket);
         let word = &mut self.bits[index / 64];
         let bit = 1_u64 << (index % 64);
         self.distinct += usize::from(*word & bit == 0);
@@ -97,7 +98,7 @@ pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
     }
     let mut occupied = Occupancy::new();
     for value in values {
-        occupied.observe(value);
+        occupied.insert(Occupancy::bucket(value));
         if dictionary_objective(values.len(), occupied.distinct) == Objective::AvoidDictionary {
             return true;
         }
@@ -117,7 +118,7 @@ mod prefix;
     unix
 ))]
 #[cfg(feature = "vortex-write")]
-pub(crate) use prefix::{ReplayProfile, ReplaySamples};
+pub(crate) use prefix::{Observation, ReplayProfile, ReplaySamples};
 
 // One dispatch per physical leaf. No owned array or per-value virtual call.
 trait NumericVisitor {
@@ -154,17 +155,9 @@ pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<
             feature = "vortex-local-primitives",
             unix
         ))]
-        Scope::FirstBatch => {
-            if chunk.len() >= 512 {
-                let mut sample = prefix::Sample::new(chunk.len());
-                if visit(chunk, &mut sample)? {
-                    return Ok(sample.facts().objective());
-                }
-            }
-            Ok(Objective::Existing)
-        }
+        Scope::FirstBatch { field } => prefix::first_objective(chunk, field),
         #[cfg(feature = "vortex-write")]
-        Scope::CompleteProbe => Ok(if visit(chunk, &mut CompleteProbe)? {
+        Scope::CompleteProbe => Ok(if visit_range(chunk, 0..chunk.len(), &mut CompleteProbe)? {
             Objective::AvoidDictionary
         } else {
             Objective::Existing
@@ -172,16 +165,34 @@ pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<
     }
 }
 
-/// Borrow the exact held range at its physical width. Never expand an
-/// encoded array or narrow a coefficient to select a writer strategy.
-fn visit(chunk: &ArrayRef, visitor: &mut impl NumericVisitor) -> VortexResult<bool> {
-    if !chunk.is_host() {
-        return Ok(false);
+// A view can wrap the record, its field, or both. Borrow the original
+// owner for this call only, preserving both offsets without allocating.
+fn physical_range(
+    mut array: &ArrayRef,
+    mut range: std::ops::Range<usize>,
+) -> Option<(&ArrayRef, std::ops::Range<usize>)> {
+    for _ in 0..16 {
+        if range.start > range.end || range.end > array.len() || !array.is_host() {
+            return None;
+        }
+        let Some(slice) = array.as_opt::<Slice>() else {
+            return Some((array, range));
+        };
+        let start = slice.slice_range().start;
+        range = start.checked_add(range.start)?..start.checked_add(range.end)?;
+        array = array.slots().first()?.as_ref()?;
     }
-    let (leaf, range) = chunk.as_opt::<Slice>().map_or_else(
-        || (chunk, 0..chunk.len()),
-        |slice| (slice.child(), slice.slice_range().clone()),
-    );
+    None
+}
+
+fn visit_range(
+    chunk: &ArrayRef,
+    range: std::ops::Range<usize>,
+    visitor: &mut impl NumericVisitor,
+) -> VortexResult<bool> {
+    let Some((leaf, range)) = physical_range(chunk, range) else {
+        return Ok(false);
+    };
     if let Some(array) = leaf.as_opt::<Primitive>()
         && array.data().ptype().is_int()
     {
@@ -227,11 +238,17 @@ fn visit(chunk: &ArrayRef, visitor: &mut impl NumericVisitor) -> VortexResult<bo
 pub(crate) mod observation {
     use std::sync::{Arc, atomic::AtomicBool};
 
-    thread_local! {
-        static WITNESS: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    #[derive(Default)]
+    pub(crate) struct Witness {
+        pub(crate) omitted: AtomicBool,
+        pub(crate) reused: AtomicBool,
     }
 
-    pub(crate) fn capture() -> Option<Arc<AtomicBool>> {
+    thread_local! {
+        static WITNESS: std::cell::RefCell<Option<Arc<Witness>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn capture() -> Option<Arc<Witness>> {
         WITNESS.with_borrow(Clone::clone)
     }
 
@@ -241,19 +258,33 @@ pub(crate) mod observation {
         unix
     ))]
     pub(crate) fn require_dictionary_omission<T>(write: impl FnOnce() -> T) -> T {
+        verify_probe(write, false)
+    }
+
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(crate) fn verify_probe<T>(write: impl FnOnce() -> T, reused: bool) -> T {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
                 WITNESS.replace(None);
             }
         }
-        let witness = Arc::new(AtomicBool::new(false));
+        let witness = Arc::new(Witness::default());
         WITNESS.replace(Some(witness.clone()));
         let _reset = Reset;
         let output = write();
         assert!(
-            witness.load(std::sync::atomic::Ordering::Relaxed),
+            witness.omitted.load(std::sync::atomic::Ordering::Relaxed),
             "no eligible numeric writer avoided its dictionary"
+        );
+        assert_eq!(
+            witness.reused.load(std::sync::atomic::Ordering::Relaxed),
+            reused,
+            "unexpected completed observation reuse"
         );
         output
     }

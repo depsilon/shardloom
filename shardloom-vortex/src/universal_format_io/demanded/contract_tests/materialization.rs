@@ -146,37 +146,140 @@ fn key_input() -> (ParquetFixture, PathBuf, Arc<Schema>) {
     (fixture, path, schema)
 }
 
-fn check_selected(
-    mut result: early_filter::Stage1Result,
-    session: &ResidentVortexSession,
-    ctx: &NativeExecutionContext<'_>,
-    output: &Arc<PreparedColumnarSource>,
-) -> Result<()> {
-    let mut selected = result.positions.into_cursor(0, N as u64)?;
-    let first = selected.take(1)?.contiguous_first()?;
-    assert_eq!(first, 4096);
-    // The adapter can address a complete message. Apply the selected
-    // coordinate to its real payload, retaining the owner while converting.
-    let index = output
-        .row_groups
-        .iter()
-        .position(|g| (g.first_row..g.first_row + g.rows).contains(&first))
-        .unwrap();
-    let mut payload = output.open_row_group_range(index..index + 1, None, false, false, ctx)?;
-    let decoded = payload.next_import(ctx)?.unwrap();
-    let offset = usize::try_from(first - decoded.first).unwrap();
-    assert_eq!(offset, 1);
-    let data = ResidentMemorySource::from_arrow_in_context(
-        session,
-        decoded.batch.slice(offset, 1),
-        ctx,
-        true,
-    )?;
-    drop(decoded);
-    assert!(payload.next_import(ctx)?.is_none());
-    assert_eq!(payload.report()?.rows_decoded, 2);
-    let composed = result.staged.compose_batch(&data, 1, session, ctx)?;
-    result.staged.check_complete()?;
+/// Independent projection fixture. Only this adapter owns matching key
+/// readers and a paid directory for the same generation. A production IPC
+/// file by itself still has no key-first operation.
+struct Messages<'a> {
+    keys: &'a Arc<PreparedColumnarSource>,
+    schema: &'a Schema,
+    stop_early: bool,
+    windows: &'a std::cell::Cell<usize>,
+    session: &'a ResidentVortexSession,
+}
+
+impl projected_selection::ProjectedRead for Messages<'_> {
+    type Keys = ColumnarReader;
+    type Payload = ResidentMemorySource;
+
+    fn columns<'a>(
+        &'a self,
+        source: &'a PreparedColumnarSource,
+        group: SourceGroup,
+    ) -> Option<early_filter::InputColumns<'a>> {
+        let directory = source.evidence().exact_groups()?;
+        if !Arc::ptr_eq(&self.keys.source, &source.source)
+            || directory.len() != 4
+            || group.first_row != 0
+            || source.bound_extent()? != group.rows
+        {
+            return None;
+        }
+        Some(early_filter::InputColumns {
+            logical: &source.source.schema,
+            physical: &source.source.schema,
+            decoded: self.schema,
+            projection: &source.projection,
+            partitions: &[],
+        })
+    }
+
+    fn cost(
+        &self,
+        source: &PreparedColumnarSource,
+        group: SourceGroup,
+        roots: &[usize],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<early_filter::ProjectionCost>> {
+        if roots != self.keys.projection && roots != source.projection {
+            return Ok(None);
+        }
+        context.check_cancelled()?;
+        // Fixture-owned bound for the exact file generated above. Its
+        // largest field is seven ASCII bytes plus a four-byte offset.
+        let count = source.row_groups.len() as u64;
+        let max_rows = source.selected_group_rows().max().unwrap();
+        Ok(Some(early_filter::ProjectionCost {
+            cursor: group.rows * 32 + 65536,
+            window: max_rows * 48 + 8192,
+            metadata: 16384,
+            windows: count,
+            max_rows,
+        }))
+    }
+
+    fn keys(
+        &self,
+        _: &mut ColumnarReader,
+        _: SourceGroup,
+        roots: &[usize],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self::Keys> {
+        assert_eq!(roots, self.keys.projection);
+        assert_eq!(self.windows.get(), 0);
+        self.keys.open(context)
+    }
+
+    fn next(
+        &self,
+        keys: &mut Self::Keys,
+        _: &mut batch_work::Sizing,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<(ResidentMemorySource, u64)>> {
+        if self.stop_early && self.windows.get() == 1 {
+            return Ok(None);
+        }
+        let item = keys.next_native_located(session, context)?;
+        if item.is_some() {
+            self.windows.set(self.windows.get() + 1);
+        }
+        Ok(item)
+    }
+
+    fn payload(
+        &self,
+        reader: &mut ColumnarReader,
+        group: SourceGroup,
+        mut result: early_filter::Stage1Result,
+        ctx: &NativeExecutionContext<'_>,
+    ) -> Result<Self::Payload> {
+        let output = &reader.prepared;
+        assert_eq!(result.payload_indices, output.projection);
+        assert_eq!(result.positions.count(), 1);
+        let session = self.session;
+        let mut selected = result.positions.into_cursor(group.first_row, group.rows)?;
+        let first = selected.take(1)?.contiguous_first()?;
+        assert_eq!(first, 4096);
+        // The adapter can address a complete message. Apply the selected
+        // coordinate to its real payload, retaining the owner while converting.
+        let index = output
+            .row_groups
+            .iter()
+            .position(|g| (g.first_row..g.first_row + g.rows).contains(&first))
+            .unwrap();
+        let mut payload = output.open_row_group_range(index..index + 1, None, false, false, ctx)?;
+        let decoded = payload.next_import(ctx)?.unwrap();
+        let offset = usize::try_from(first - decoded.first).unwrap();
+        assert_eq!(offset, 1);
+        let data = ResidentMemorySource::from_arrow_in_context(
+            session,
+            decoded.batch.slice(offset, 1),
+            ctx,
+            true,
+        )?;
+        drop(decoded);
+        assert!(payload.next_import(ctx)?.is_none());
+        assert_eq!(payload.report()?.rows_decoded, 2);
+        let composed = result.staged.compose_batch(&data, 1, session, ctx)?;
+        result.staged.check_complete()?;
+        output
+            .source
+            .validate_generation_controlled(ctx.cancellation())?;
+        Ok(composed)
+    }
+}
+
+fn check_selected(composed: &ResidentMemorySource, ctx: &NativeExecutionContext<'_>) -> Result<()> {
     let field =
         crate::local_primitives::logical_field_from_native_array(composed.batch_array(ctx)?, "v")?;
     let mut exec = ctx.native_session().create_execution_ctx();
@@ -230,41 +333,51 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
             };
             let mut demand =
                 output.open_with_filters(None, Some(matches), false, Arc::from([]), false, ctx)?;
-            // Supply a real independent key cursor to the common policy. The
-            // fixture supplies the exact coordinates. IPC addresses alone
-            // do not grant production predicate pushdown or a row selector.
-            let columns = |decoded| early_filter::InputColumns {
-                logical: &source.schema,
-                physical: &source.schema,
-                decoded,
-                projection: &output.projection,
-                partitions: &[],
+            let windows = std::cell::Cell::new(0);
+            let provider = |schema| Messages {
+                keys: &keys,
+                schema,
+                windows: &windows,
+                stop_early,
+                session: &session,
             };
             let invalid = Schema::empty();
             assert!(
                 demand
-                    .filter_plan(group.rows, columns(&invalid), ctx.float_policy())
+                    .admit_selection(provider(&invalid), group, ctx)?
                     .is_none()
             );
             assert!(
                 demand
-                    .filter_plan(4095, columns(&schema), ctx.float_policy())
+                    .admit_selection(
+                        provider(&schema),
+                        SourceGroup {
+                            rows: 4095,
+                            ..group
+                        },
+                        ctx
+                    )?
                     .is_none()
             );
-            let plan = demand
-                .filter_plan(group.rows, columns(&schema), ctx.float_policy())
+            assert!(
+                demand
+                    .admit_selection(parquet_decoder::ProjectedChunks, group, ctx)?
+                    .is_none()
+            );
+            let snapshot = memory.snapshot();
+            let pressure =
+                memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 32768)?;
+            assert!(
+                demand
+                    .admit_selection(provider(&schema), group, ctx)?
+                    .is_none()
+            );
+            assert_eq!(windows.get(), 0);
+            drop(pressure);
+            let selection = demand
+                .admit_selection(provider(&schema), group, ctx)?
                 .unwrap();
-            assert_eq!(plan.key_indices, [0]);
-            let mut cursor = keys.open(ctx)?;
-            let mut windows = 0;
-            let stage = early_filter::run_stage1(&mut demand, plan, group, &session, ctx, |_| {
-                if stop_early && windows == 1 {
-                    return Ok(None);
-                }
-                let batch = cursor.next_native_located(&session, ctx)?;
-                windows += usize::from(batch.is_some());
-                Ok(batch)
-            });
+            let stage = selection.start(&mut demand, &session, ctx);
             if stop_early {
                 assert!(
                     stage
@@ -273,16 +386,16 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
                         .to_string()
                         .contains("incomplete key window coverage")
                 );
-                assert_eq!(windows, 1);
+                assert_eq!(windows.get(), 1);
                 assert_eq!(demand.key_filter_rows_decoded, 0);
                 return Ok(());
             }
-            let result = stage?;
-            assert!(windows >= 4);
-            assert_eq!(cursor.report()?.rows_decoded, N as u64);
-            assert_eq!(result.payload_indices, [1]);
-            assert_eq!(result.positions.count(), 1);
-            check_selected(result, &session, ctx, &output)
+            let result = stage?.unwrap();
+            assert_eq!(windows.get(), 4);
+            assert_eq!(demand.key_filter_rows_decoded, N as u64);
+            assert_eq!(demand.key_filter_rows_selected, 1);
+            assert_eq!(demand.cursor.row_groups_read, 1);
+            check_selected(&result, ctx)
         })?;
         assert_eq!(
             session.snapshot().reserved_without_source_segment_cache(),

@@ -3,6 +3,9 @@
 
 #[path = "early_filter_binding.rs"]
 mod binding;
+#[path = "early_filter_inventory.rs"]
+mod inventory;
+pub(super) use inventory::{Grant, ProjectionCost};
 #[path = "early_filter_keys.rs"]
 mod keys;
 use keys::KeyBatch;
@@ -40,7 +43,7 @@ enum ColumnSlot {
 
 pub(super) struct EarlyFilterPlan {
     pub(super) key_indices: Vec<usize>,
-    payload_indices: Vec<usize>,
+    pub(super) payload_indices: Vec<usize>,
     retained_keys: Vec<usize>,
     slots: Vec<ColumnSlot>,
     projected_names: Vec<String>,
@@ -150,6 +153,7 @@ fn bind_filter(
 pub(super) fn run_stage1(
     reader: &mut ColumnarReader,
     plan: EarlyFilterPlan,
+    mut grant: Grant,
     source_group: SourceGroup,
     session: &ResidentVortexSession,
     context: &NativeExecutionContext<'_>,
@@ -162,10 +166,16 @@ pub(super) fn run_stage1(
     let allocator = session.native_allocator();
     let mut exec_ctx = context.native_session().create_execution_ctx();
     let mut positions = GroupRows::new(source_group.rows, context)?;
-    let mut retained = ReservedVec::new(context.memory())?;
+    let mut retained = grant.descriptors()?;
     let mut all_filters_satisfied = true;
 
-    while let Some((key_source, first_row)) = next_keys(&mut reader.key_sizing)? {
+    loop {
+        context.check_cancelled()?;
+        grant.begin_window()?;
+        let Some((key_source, first_row)) = next_keys(&mut reader.key_sizing)? else {
+            break;
+        };
+        grant.check_window()?;
         let batch_first = first_row
             .checked_sub(source_group.first_row)
             .and_then(|n| usize::try_from(n).ok())

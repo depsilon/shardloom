@@ -626,10 +626,22 @@ impl<'a> Writer<'a> {
 
 impl PreparedCompatibilityExport {
     #[cfg(feature = "vortex-write")]
-    pub(super) fn bind_replay(&mut self, profile: &Arc<crate::writer_physical::ReplayProfile>) {
+    pub(super) fn observations(&self) -> crate::writer_physical::Observation {
+        use crate::writer_physical::Observation;
         if self.format == VortexLocalPrimitiveRowExportFormat::Parquet {
-            self.plan.replay_profile = Some(Arc::clone(profile));
+            Observation::Prefix
+        } else {
+            Observation::None
         }
+    }
+
+    #[cfg(feature = "vortex-write")]
+    pub(super) fn replay_plan(&mut self, rows: u64) -> &mut native_sink::NativeSinkPlan {
+        // An arbitrary producer first binds its schema, then certifies the
+        // exact number of rows during the only capture of that producer.
+        self.limits.source_rows = self.limits.source_rows.min(rows.max(1));
+        self.limits.output_rows = self.limits.output_rows.min(rows.max(1));
+        &mut self.plan
     }
 
     #[cfg(all(test, feature = "vortex-write"))]

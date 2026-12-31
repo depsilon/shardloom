@@ -47,6 +47,33 @@ impl Sizing {
             .map(Some)
     }
 
+    /// Key retention is priced for a bounded number of windows. The
+    /// physical group supplies complete flat batches up to the final tail.
+    /// Leave the payload and ordinary decoder free to resize independently.
+    pub(super) fn key_window(
+        &self,
+        memory: &LiveMemoryPool,
+        cost: WorkCost,
+        remaining: u64,
+    ) -> Result<Option<WorkShape>> {
+        let rows = remaining.min(MAX_ROWS as u64);
+        if rows == 0 {
+            return Ok(None);
+        }
+        self.0
+            .select(
+                "columnar_decode",
+                memory.snapshot(),
+                cost,
+                WorkLimits {
+                    min_units: rows,
+                    max_units: rows,
+                    max_in_flight: 1,
+                },
+            )
+            .map(Some)
+    }
+
     pub(super) fn complete(&mut self, selected: WorkShape, batch: &RecordBatch) {
         self.0.complete(selected, Self::observed(batch));
     }
