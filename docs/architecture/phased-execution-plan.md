@@ -317,11 +317,11 @@ apply within this series.
       and before expansion. Share checked totals across native and transient
       blocks. Handle runs, packed codes, NULLs and plain transitions. Protect
       repeated input reuse, independent reads and the complete cursor.
-    - [ ] **3. Overlap independent hash lookups.** Establish exposure and hit
+    - [x] **3. Overlap independent hash lookups.** Establish exposure and hit
       rates for sealed general indexes. Compare a bounded rolling group of
       8, 16 and 32 against ordinary probes. Preserve specialized indexes,
       exact collisions, first errors and encounter order.
-    - [ ] **4. Admit work across operators.** Use existing independent regions,
+    - [x] **4. Admit work across operators.** Use existing independent regions,
       transfer permissions, resource leases and consumer costs to choose
       direct, ordered, assisted or independent work. Test pending depth,
       reader and operator sizing separately. Do not resume worker studies.

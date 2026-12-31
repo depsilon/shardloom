@@ -23,6 +23,45 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared lookup and handoff on December 31
+
+- [x] Interleave the dependent bucket loads in a sealed general join index
+  (`e1160f2d5`). The first 64 probes contribute real matches. At least 56
+  must match before the rest of a substantial batch can use lookahead.
+  A stack ring of 16 keeps initial bucket information until its original
+  probe reaches the front. Positions, exact equality, collisions, late
+  errors, NULLs, cancellation and publication stay with the existing owners.
+  This differs from the dropped probe-batch trial, which grouped gathers.
+  The operator declines small indexes, duplicates on the build side,
+  fallible lookahead, residuals, sparse matches and non-inner semantics.
+  Integer directories and summaries keep their own lookup.
+- [x] Verify rings of 8, 16 and 32 against the same ordered results. The
+  middle size bounds scratch without a heap allocation. It is not a
+  measured optimum. The focused join and index checks passed (185 tests).
+  All nine independent query controls agreed. Temporary counters on renamed
+  data found 261,393 hits in 261,393 probes against the 35,540-row filtered
+  composite dimension. Of these, 222,929 used the ring across 601 batches.
+  The other eight controls stayed on existing paths. This limits potential
+  impact across the entire suite. No counters remain in the scored build.
+- [x] Use one admission rule for ordered native file reads, transferable
+  decoder batches and ranked payload reads (`545784432`). The existing
+  channel holds two pending batches unless one permits an additional
+  independent range. Include both the blocked sender and current receiver
+  in the grant. Unlike unconditional rebalancing, a single held region
+  can now transfer ordered batches to a blocking operator without being
+  split. One background task, one pending batch and one receiver share
+  the existing pool. Leave at least half the live grant to the consumer.
+  Keep exact batch assistance separate. Prefixes, replay, spills,
+  insufficient headroom and short inputs decline that single-reader option.
+  Adaptive decoder continuations and operator batch sizing stay independent.
+- [x] Check 193 range, ordered, filtered and ranked controls and feature
+  Clippy. A 98,327-row Parquet group and 131,081-row ORC stripe reached
+  ordered handoff with the same results, requested bytes and read counts
+  as serial execution. Denial at one byte below admission, blocked sends,
+  cancellation, ordered error delivery, pool release and reuse passed.
+  These are development controls. The single integrated timing comparison
+  remains outstanding. Column evidence and physical writer selection follow.
+
 #### Item 20 universal integer execution on December 31
 
 - [x] Implement the [original-code reducer](architectural-performance-review-2026-12-30.md#universal-execution-contract)
