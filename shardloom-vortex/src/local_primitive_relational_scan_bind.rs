@@ -16,6 +16,8 @@ use shardloom_plan::ProjectionRequest;
 use std::collections::{BTreeMap, BTreeSet};
 use vortex::array::dtype::Nullability;
 
+#[path = "local_primitive_relational_filter_terms.rs"]
+mod filter_terms;
 #[path = "local_primitive_relational_join_domains.rs"]
 mod join_domains;
 
@@ -415,6 +417,8 @@ impl Binder<'_> {
         if !domains.is_empty() && spec.kind == JoinKind::Inner && spec.domains.is_none() {
             spec.domains = join_domains::deferred(spec, &domains);
         }
+        let mut left_terms = filter_terms::RowTerms::default();
+        let mut right_terms = filter_terms::RowTerms::default();
         let mut remaining = Vec::new();
         for conjunct in conjuncts {
             let mut referenced = BTreeSet::new();
@@ -431,9 +435,12 @@ impl Binder<'_> {
             if !mapped.remap_columns(&column_map) {
                 return Err(failed("join filter pushdown referenced an unmapped column"));
             }
-            let target = match side {
-                Side::Left => left.as_mut(),
-                Side::Right => right.as_mut(),
+            let (target, terms) = match side {
+                Side::Left => (left.as_mut(), &mut left_terms),
+                Side::Right => (right.as_mut(), &mut right_terms),
+            };
+            let Some(mapped) = terms.defer(self, target, mapped)? else {
+                continue;
             };
             if let Some(unpushed) = self.push_into_join_child(target, mapped, predicate_metadata)? {
                 let Some(restored) = restore_join_output_columns(unpushed, &column_map) else {
@@ -442,6 +449,8 @@ impl Binder<'_> {
                 remaining.push(restored);
             }
         }
+        left_terms.flush(self, left)?;
+        right_terms.flush(self, right)?;
         Ok(conjoin_bound_expressions(remaining))
     }
 
@@ -569,11 +578,7 @@ impl Binder<'_> {
                     else {
                         return Ok(false);
                     };
-                    let filter = native::predicate_to_vortex_expr(
-                        &predicate,
-                        dtype,
-                        native::VortexQueryPrimitiveKind::FilterAndProject,
-                    )?;
+                    let filter = native::typed_scan_filter(&predicate, dtype)?;
                     // Keep existing physical rewrites, while using Vortex's
                     // conjunct extraction and balanced builder. Flat programs
                     // must not create an unbounded recursive AND chain. The

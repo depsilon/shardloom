@@ -498,6 +498,26 @@ fn temporal_ticks(value: &Cell) -> Result<i64> {
     }
 }
 
+/// Validate once at the literal's declared precision and scale. The consumer
+/// decides whether the expression or predicate can align that scale exactly.
+pub(super) fn decimal_literal(scalar: &super::Scalar, dtype: &DType) -> Option<Decimal128Operand> {
+    use vortex::array::scalar::ScalarValue;
+    if scalar.dtype() != dtype {
+        return None;
+    }
+    let value = match (scalar.dtype(), scalar.value()?) {
+        (DType::Decimal(_, _), ScalarValue::Decimal(value)) => value.cast::<i128>()?,
+        (DType::Primitive(p, _), ScalarValue::Primitive(_)) if p.is_signed_int() => {
+            i128::from(scalar.as_primitive().as_::<i64>()?)
+        }
+        (DType::Primitive(p, _), ScalarValue::Primitive(_)) if p.is_unsigned_int() => {
+            i128::from(scalar.as_primitive().as_::<u64>()?)
+        }
+        _ => return None,
+    };
+    decimal_operand(value, dtype).ok()
+}
+
 pub(in crate::local_primitives) fn decimal_operand(
     value: i128,
     dtype: &DType,

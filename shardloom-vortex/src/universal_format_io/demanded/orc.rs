@@ -191,6 +191,51 @@ fn excluded(
     statistics::excluded_by_stats(predicate, &stats)
 }
 
+/// A file total alone cannot prove agreement across physical stripes.
+/// Missing, truncated or contradictory records leave the decoder in charge.
+pub(super) fn integer_facts(
+    metadata: &FileMetadata,
+    field: &arrow_schema::Field,
+    cancellation: &CancellationToken,
+) -> Result<Option<super::IntegerFacts>> {
+    let Some(column) = metadata
+        .root_data_type()
+        .children()
+        .iter()
+        .find(|column| column.name() == field.name())
+    else {
+        return Ok(None);
+    };
+    let index = column.data_type().column_index();
+    let read = |stats: &[ColumnStatistics], rows: u64| {
+        let record = stats.get(index)?;
+        let count = record.number_of_values_opt()?;
+        if record.has_null_opt()? != (count < rows) {
+            return None;
+        }
+        let (range, sum) = match record.type_statistics() {
+            Some(TypeStatistics::Integer { min, max, sum }) => (Some((*min, *max)), *sum),
+            None if count == 0 => (None, None),
+            _ => return None,
+        };
+        super::IntegerFacts::checked(field, rows, count, range, sum)
+    };
+    let Some(footer) = read(metadata.column_file_statistics(), metadata.number_of_rows()) else {
+        return Ok(None);
+    };
+    let mut stripes = super::IntegerFacts::default();
+    for stripe in metadata.stripe_metadatas() {
+        cancellation.check()?;
+        let Some(part) = read(stripe.column_statistics(), stripe.number_of_rows()) else {
+            return Ok(None);
+        };
+        if stripes.merge(part).is_none() {
+            return Ok(None);
+        }
+    }
+    Ok((footer == stripes).then_some(footer))
+}
+
 fn primitive_stats(value: &ColumnStatistics, rows: u64, dtype: &DataType) -> Option<SegmentStats> {
     if !matches!(
         dtype,
@@ -198,6 +243,7 @@ fn primitive_stats(value: &ColumnStatistics, rows: u64, dtype: &DataType) -> Opt
             | DataType::Int8
             | DataType::Int16
             | DataType::Int32
+            | DataType::Date32
             | DataType::Int64
             | DataType::Utf8
             | DataType::LargeUtf8
@@ -239,6 +285,10 @@ fn bounds(value: &ColumnStatistics, dtype: &DataType) -> Option<(StatValue, Stat
             };
             (valid && min <= max).then_some((StatValue::Int64(*min), StatValue::Int64(*max)))
         }
+        (TypeStatistics::Date { min, max }, DataType::Date32) if min <= max => Some((
+            StatValue::Int64(i64::from(*min)),
+            StatValue::Int64(i64::from(*max)),
+        )),
         (TypeStatistics::Bucket { true_count }, DataType::Boolean) => {
             let total = value.number_of_values_opt()?;
             (total > 0 && *true_count <= total).then_some((

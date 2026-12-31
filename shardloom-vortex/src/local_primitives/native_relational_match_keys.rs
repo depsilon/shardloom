@@ -6,7 +6,7 @@ use super::{
     ArrayRef, Batch, DType, Input, IntoArray, KeyView, NativeExecutionContext, Origin, Positions,
     ProbeRows, ReservedVec, Result, Rows, failed, result_batch, vortex_error,
 };
-use crate::local_primitives::native_relational_keys::KeyLookupCache;
+use crate::local_primitives::native_relational_keys::{IntegerGroups, KeyLookupCache};
 use std::hash::Hasher as _;
 use vortex::array::{
     arrays::StructArray, dtype::FieldNames, memory::HostMemorySessionExt as _, validity::Validity,
@@ -106,6 +106,7 @@ impl Rows for BoundKeys<'_> {
     fn key_cache(
         &self,
         context: &NativeExecutionContext<'_>,
+        previous: Option<IntegerGroups>,
     ) -> Result<Option<KeyLookupCache<'_>>> {
         // Only the validated match domain reaches aggregation. Each key may
         // already be selected, or address a different borrowed source.
@@ -114,6 +115,11 @@ impl Rows for BoundKeys<'_> {
         };
         if self.input.keys.len() > 2 {
             return Ok(None);
+        }
+        if let (Some(slots), Some(second)) = (previous, self.second)
+            && let Some(cache) = slots.bind(first, second, context)?
+        {
+            return Ok(Some(cache));
         }
         KeyLookupCache::for_validated_matches(
             first,

@@ -300,9 +300,19 @@ fn one_cursor_hands_off_a_single_stripe_without_more_reads() {
             .collect_jsonl(&CancellationToken::default())
             .unwrap()
     };
+    let expected = {
+        let result = run(4);
+        assert_work(&result, 0, 0);
+        json_rows(&result)
+    };
+    // A complete footer bypasses the cursor. Keep the same stripe and
+    // stripe statistics, but remove the file totals to exercise handoff.
+    fixture.tail_with_columns(Some(rows as u64), true, None);
     let serial = run(1);
     let parallel = run(4);
-    assert_eq!(json_rows(&parallel), json_rows(&serial));
+    assert_work(&parallel, 1, rows as u64);
+    assert_eq!(json_rows(&serial), expected);
+    assert_eq!(json_rows(&parallel), expected);
     let input = parallel.execution.input.as_ref().unwrap();
     let baseline = serial.execution.input.as_ref().unwrap();
     assert_eq!(input.parallel_range_tasks, 0);
@@ -582,10 +592,19 @@ fn reducing_long_stripes_keeps_one_cursor_and_state_per_unit() {
             vec![measure("sum", Some("n"), "total")],
         )
     };
+    let expected = vec![json!({"total": 34_360_131_585.0})];
+    {
+        let result = prepare_lanes(path, plan(), 4, 128 << 20)
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        assert_work(&result, 0, 0);
+    }
+    fixture.tail_with_columns(Some(ROWS as u64), true, None);
     let serial = prepare_lanes(path, plan(), 1, 128 << 20)
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
-    let expected = vec![json!({"total": 34_360_131_585.0})];
+    assert_work(&serial, 2, ROWS as u64);
     assert_eq!(json_rows(&serial), expected);
     let baseline = serial.execution.input.as_ref().unwrap();
     let prepared = prepare_lanes(path, plan(), 4, 128 << 20);

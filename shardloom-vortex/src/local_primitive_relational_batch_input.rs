@@ -618,9 +618,10 @@ pub(super) trait Input {
     /// Complete an eligible owned source without opening its payload reader.
     /// A schema or producer row hint cannot supply this capability.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    fn metadata_count(
+    fn metadata_aggregate(
         &self,
         index: usize,
+        columns: &mut [crate::universal_format_io::demanded::IntegerColumn<'_>],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<u64>>;
 
@@ -1490,12 +1491,13 @@ fn verify_released(
 
 impl Input for Execution<'_, '_> {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    fn metadata_count(
+    fn metadata_aggregate(
         &self,
         index: usize,
+        columns: &mut [crate::universal_format_io::demanded::IntegerColumn<'_>],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<u64>> {
-        self.consume_metadata_count(index, context)
+        self.consume_metadata(index, columns, context)
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]

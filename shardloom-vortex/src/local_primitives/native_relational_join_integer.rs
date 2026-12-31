@@ -145,6 +145,10 @@ impl State {
         }
     }
 
+    pub(super) fn directory(&self) -> Option<&Directory> {
+        self.directory.as_ref()
+    }
+
     pub(super) fn probe<'a>(&'a self, left: &'a impl ProbeRows) -> Result<Option<Probe<'a>>> {
         let Some(directory) = &self.directory else {
             return Ok(None);

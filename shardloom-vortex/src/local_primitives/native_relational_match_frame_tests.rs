@@ -30,6 +30,16 @@ fn direct_join_aggregate_borrows_match_positions_through_sliced_stages() {
             assert!(std::ptr::eq(leaf.source_rows(2)?, added.get(2..4).unwrap()));
             assert_eq!(leaf.source_rows(3)?, &[8, 7]);
             assert!(leaf.source_rows(4).is_err());
+            let tail = [0, 1];
+            assert!(Frame::append(&leaf, &[0]).is_err());
+            let shared = Frame::append(&leaf, &tail)?;
+            assert!(std::ptr::eq(shared.source_rows(4)?, tail.as_slice()));
+            for source in 0..4 {
+                assert!(std::ptr::eq(
+                    shared.source_rows(source)?,
+                    leaf.source_rows(source)?
+                ));
+            }
             assert_eq!(
                 memory.snapshot().reserved_bytes,
                 baseline + pressure.bytes()
@@ -98,6 +108,41 @@ fn direct_join_aggregate_match_frame_refunds_on_denial_and_cancel() {
     assert!(error.to_string().contains("execution cancelled"), "{error}");
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn match_gather_drops_dead_coordinates_but_checks_every_parent_row() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let parent = Frame::extend(None, &[3, 1, 5, 7], Some(&[10, 11, 12, 13]), ctx)?;
+            let ids = [3, 1, 1, 2];
+            let initial = ctx.memory().snapshot().reserved_bytes;
+            let full = Frame::extend(Some(&parent), &ids, Some(&ids), ctx)?;
+            let bytes = ctx.memory().snapshot().reserved_bytes - initial;
+            drop(full);
+            let child = Frame::select(Some(&parent), &ids, Some(&ids), ctx, |source| source == 1)?;
+            assert!(child.source_rows(0).is_err());
+            assert_eq!(child.source_rows(1)?, &[13, 11, 11, 12]);
+            assert_eq!(child.source_rows(2)?, &ids);
+            assert!(ctx.memory().snapshot().reserved_bytes - initial < bytes);
+            let grandchild = Frame::select(Some(&child), &[3, 0], None, ctx, |source| source == 1)?;
+            assert_eq!(grandchild.source_rows(1)?, &[12, 13]);
+            assert!(grandchild.source_rows(0).is_err());
+            drop(grandchild);
+            drop(child);
+            for bad in [&[2, 4, 0][..], &[4], &[0, usize::MAX, 2]] {
+                assert!(Frame::select(Some(&parent), bad, None, ctx, |_| false).is_err());
+            }
+            let empty = Frame::select(Some(&parent), &ids, None, ctx, |_| false)?;
+            assert_eq!(empty.len(), 4);
+            assert!(empty.source_rows(0).is_err() && empty.source_rows(1).is_err());
+            drop(empty);
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, initial);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]

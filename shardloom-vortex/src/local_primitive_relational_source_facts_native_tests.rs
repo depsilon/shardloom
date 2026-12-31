@@ -796,6 +796,183 @@ fn source_facts_native_observations_are_per_call_and_release_all_credits() {
 }
 
 #[test]
+fn typed_scan_temporal_filters_keep_exact_days_including_nulls_and_extremes() {
+    use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
+    use vortex::extension::datetime::{Date, TimeUnit};
+
+    let values = [
+        Some(i32::MIN),
+        None,
+        Some(-1),
+        Some(1),
+        Some(0),
+        Some(i32::MAX),
+        Some(-1),
+    ];
+    let days = ExtensionArray::new(
+        Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+        PrimitiveArray::from_option_iter(values).into_array(),
+    )
+    .into_array();
+    let fixture = payload_fixture(days, false);
+    for (op, expected) in [
+        (ComparisonOp::Eq, vec![2, 6]),
+        (ComparisonOp::NotEq, vec![0, 3, 4, 5]),
+        (ComparisonOp::Lt, vec![0]),
+        (ComparisonOp::LtEq, vec![0, 2, 6]),
+        (ComparisonOp::Gt, vec![3, 4, 5]),
+        (ComparisonOp::GtEq, vec![2, 3, 4, 5, 6]),
+    ] {
+        for literal in [
+            ScalarValue::Date32(-1),
+            ScalarValue::Utf8("1969-12-31".to_owned()),
+        ] {
+            let input = project(
+                fixture.scan(),
+                vec![("row_id", column("row_id")), ("event", column("value"))],
+            );
+            let plan = project(
+                filter(input, "event", op, literal),
+                vec![("row_id", column("row_id"))],
+            );
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            for _ in 0..2 {
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(ids(&result), expected);
+                let cert = &result.execution.native_io_certificate;
+                assert!(cert.is_certified());
+                let [scan] = cert.file_scans.contracts.as_slice() else {
+                    panic!("one bound scan")
+                };
+                assert_eq!(scan.delivered_rows, expected.len() as u64);
+                assert_eq!(scan.pushed_predicate_columns, Some(vec!["value".into()]));
+                assert_eq!(scan.output_columns, Some(vec!["row_id".into()]));
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn typed_scan_temporal_range_proves_each_comparison() {
+    use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
+    use vortex::extension::datetime::{TimeUnit, Timestamp};
+
+    let required = Nullability::NonNullable;
+    let fixture = payload_fixture(
+        ExtensionArray::new(
+            Timestamp::new(TimeUnit::Microseconds, required).erased(),
+            PrimitiveArray::from_iter([i64::MIN, -2, -1, 0, 1, i64::MAX]).into_array(),
+        )
+        .into_array(),
+        false,
+    );
+    let test = |name: &str, op, value| {
+        Expression::new(
+            ExprId::new("test").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(column(name)),
+                op,
+                right: Box::new(literal(value)),
+            },
+        )
+    };
+    let and = |left, right| {
+        Expression::new(
+            ExprId::new("and").unwrap(),
+            ExpressionKind::Binary {
+                left: Box::new(left),
+                op: shardloom_core::BinaryOp::And,
+                right: Box::new(right),
+            },
+        )
+    };
+    let window = and(
+        test(
+            "value",
+            ComparisonOp::GtEq,
+            ScalarValue::TimestampMicros(-2),
+        ),
+        test("value", ComparisonOp::Lt, ScalarValue::TimestampMicros(1)),
+    );
+    let plan = project(
+        VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+            input: fixture.scan(),
+            predicate: and(
+                window,
+                test("row_id", ComparisonOp::NotEq, ScalarValue::Int64(2)),
+            ),
+        })),
+        vec![("row_id", column("row_id"))],
+    );
+    let result = prepare_relational(&plan, policy())
+        .unwrap()
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(ids(&result), [1, 3]);
+    let work = &result.execution.native_io_certificate.file_scans.contracts[0];
+    assert_eq!(work.delivered_rows, 2);
+    assert!(
+        work.pushed_predicate_columns
+            .as_ref()
+            .is_some_and(|columns| columns.iter().any(|name| name == "value")
+                && columns.iter().any(|name| name == "row_id"))
+    );
+}
+
+#[test]
+fn typed_scan_temporal_range_cannot_hide_invalid_values() {
+    use shardloom_core::temporal::{TemporalDType, TemporalKind, TemporalUnit, TemporalValue};
+    use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
+    use vortex::extension::datetime::{Date, Time, TimeUnit};
+    let required = Nullability::NonNullable;
+    // No row should win. A raw ticks comparison would silently throw away
+    // the invalid final input before the typed evaluator observes it.
+    for (extension, kind, invalid, diagnostic) in [
+        (
+            Date::new(TimeUnit::Milliseconds, required).erased(),
+            TemporalKind::Date64,
+            1,
+            "whole epoch day",
+        ),
+        (
+            Time::new(TimeUnit::Microseconds, required).erased(),
+            TemporalKind::Time(TemporalUnit::Microseconds),
+            -1,
+            "time-of-day",
+        ),
+    ] {
+        let fixture = payload_fixture(
+            ExtensionArray::new(
+                extension,
+                PrimitiveArray::from_iter([0_i64, 0, 0, 0, 0, invalid]).into_array(),
+            )
+            .into_array(),
+            false,
+        );
+        let bound = TemporalDType::new(kind).unwrap();
+        let barrier = project(
+            filter(
+                fixture.scan(),
+                "value",
+                ComparisonOp::Gt,
+                ScalarValue::Temporal(TemporalValue::new(86_400_000, bound).unwrap()),
+            ),
+            vec![("row_id", column("row_id"))],
+        );
+        let error = plan_result(&barrier, true).unwrap_err();
+        assert!(error.contains(diagnostic), "{error}");
+        assert_eq!(error, plan_result(&barrier, false).unwrap_err());
+    }
+}
+
+#[test]
 fn source_facts_native_fastlanes_integer_dispatch_preserves_existing_semantics() {
     use vortex::encodings::fastlanes::{BitPacked, FoRData};
     let values = [

@@ -47,9 +47,9 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
 - File/stripe count agreement, required stripe fields, checked tail lengths,
   non-overlapping stripe extents and complete column-statistics indexing are
   validated. Missing file totals remain unavailable for exact-count consumers.
-  Optional null/value-count presence is preserved; absent/incomplete/inverted
-  integer, floating and string bounds and malformed boolean buckets cannot
-  become invented zero bounds. Incomplete statistics remain conservative.
+  The reader preserves optional null and value counts. It discards missing,
+  incomplete or inverted integer, floating, date and string bounds and
+  malformed boolean buckets. A missing date endpoint cannot become day zero.
 - Synchronous metadata parsing accepts a borrowed memory admission callback.
   It admits codec/buffer/protobuf overlap before growth, then retains a separate
   shape estimate for the metadata. Input buffers remain caller-owned, and the

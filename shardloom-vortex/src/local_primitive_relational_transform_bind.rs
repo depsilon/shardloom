@@ -125,9 +125,10 @@ impl Binder<'_> {
                 },
             });
         }
-        if self.push_scan_filter(&mut input, &predicate, predicate_metadata)? {
+        let Some(predicate) = self.bind_scan_filter(&mut input, predicate, predicate_metadata)?
+        else {
             return Ok(*input);
-        }
+        };
         Ok(Node {
             fields: input.fields.clone(),
             kind: NodeKind::Filter {

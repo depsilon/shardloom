@@ -288,14 +288,11 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — grouping and conditional reductions.** The
-[short-page change](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md)
-reduced copies on all four controls. Work through shared predicate
-masks for grouped measures. Preserve lazy branches, NULLs and first
-errors. Keep lookup reads and the remaining ranking work visible.
-Sections 4 and 5 apply throughout.
-Keep reader-specific policy consolidation last. Continue to use shared
-capabilities for every operator change.
+**Current task — joins and repeated reads.** Test whether a grouped join can feed one
+checked integer expression to its existing aggregate without constructing
+a result column for every match. Preserve the order of arithmetic errors
+and group insertion. Then check smaller build domains and repeated input
+ownership. [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md) are the retained reference.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,
@@ -318,20 +315,21 @@ assigns the work and the operator owns its result. Each numbered group
 belongs to item 20 under RFC 0044. Parentheses identify the original
 investigations. PR maintenance proceeds separately.
 
-The rows follow the December 29 priority order. The item and section
-numbers stay fixed so earlier records still refer to the same work.
-Dedicated TPC-H investigation follows Universal I/O. Keep the TPC-H
-statements in every complete run while working on the other families.
+The December 29 intake keeps the existing item numbers. The independent
+Linux measurements rank opportunities on a different build and host.
+Use local disjoint families and the 111-call gate below for decisions.
+The same statements must pass on all four inputs. The original CPU
+receipts remain attached to their own builds.
 
 | Item | Work in priority order | Status and acceptance |
 | --- | --- | --- |
-| 2 | [Join handoff to grouping and ordered prefixes](#2-joins-and-repeated-reads) | Retained. A sealed build serves position and assembled pages with one unmatched tail. |
-| 3 | [Shared reads and membership](#2-joins-and-repeated-reads) | Retained for compatible probes and verified overlapping reads. Check residual reads with each consuming operator. |
-| 4 | [Remaining operator families](#3-remaining-operator-families) | Active. Check grouped measures, DISTINCT, rankings, lookups and scans. |
-| 5 | [CPU scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Overlap useful work under one grant. Preserve the first error and return all credits on early termination. |
-| 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | Verify one execution, last-owner release and readback of every requested output. |
-| After Universal I/O | [TPC-H across shared operators](#tpc-h-across-shared-operators) | Revisit decimal expressions, compatible totals and join fanout using the same operators as ordinary requests. |
-| 7 | [Shared requests after CPU acceptance](#6-shared-requests-after-cpu-acceptance) | One bound plan serves equivalent declarations and public entry points. |
+| 2, 4 | [Direct Vortex and ORC parity](#shared-reader-decisions) | [Selective reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md) complete. Resume with evidence of a distinct cost shared across readers. |
+| 4 | [Compatible measures and expressions](#tpc-h-across-shared-operators) | [Nested decimal trial](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md) complete. Keep the retained literal and wide partial implementations. |
+| 2, 3 | [Join handoff, repeated reads and membership](#2-joins-and-repeated-reads) | Active. Trace repeated groups and measures across validated frames. Check duplicates, residual predicates and outer joins before using multiplicity. |
+| 4 | [Selective and ordered operators](#3-remaining-operator-families) | Look for a second key decode or payload gather after selection. Preserve hidden validation and late winners. |
+| 5 | [Scheduling and memory](#4-cpu-scheduling-and-ordered-output) | Require a new ownership or admission mechanism after the two dropped trials. Exercise grants, cancellation and ordered errors. Profiling remains paused. |
+| 7 | [Shared requests](#6-shared-requests-after-cpu-acceptance) | Verify identity, generation and type checks before eliminating duplicate work. Keep static binding and result delivery parked. |
+| 6 | [Universal I/O through multiple sinks](#5-worker-settings-and-whole-workload-acceptance) | [Checked across five interfaces](phased-execution-completed-ledger.md#item-20-shared-sink-ownership-on-december-29). Preserve one admitted result. |
 | 1 | [Shared reader decisions](#shared-reader-decisions) | Last. Adapters supply evidence and the engine decides how to use it. |
 | Throughout | [Whole-workload acceptance](#5-worker-settings-and-whole-workload-acceptance) | Check answers and timing after each meaningful batch. Resume the separate CPU study only on request. |
 | Closed | [Prepared Vortex techniques](#1-prepared-vortex-techniques-for-shared-execution) | No additional material transfer identified on December 28. |
@@ -456,10 +454,49 @@ here with the measurement or correctness failure that prompted it.
       operation when their rules allow it. Keep every candidate for
       correlated comparisons. Verified overlapping Vortex projections
       reused segments in one call with independent output order.
+    - [x] [Integer groups across match frames](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md).
+      Rebind both operands and keep only the exact group ordinals.
+      Verify changed owners, shifted ranges, SQL NULL, outliers,
+      pressure, cancellation and release. Retain the Parquet gain.
+    - [x] [Complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md).
+      Reuse one credited map for a repeated, fully covered inner
+      lookup. Both star joins improved on every input. A missing
+      or ambiguous match keeps the ordinary probe.
+    - [x] [Compact ordered keys](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md). Drop the general preference.
+      Both ordered layouts were correct. Smaller indexes improved
+      a six-table join but the Parquet workflow rose.
+    - [x] [Ordered probe masks](../benchmarks/overall-workload-2026-12-22/shared-ordered-probe-masks/README.md). Drop.
+      A word at a time preserved earlier selections. The Parquet
+      workflow rose despite the lower four-input engine total.
+    - [x] [Bounded ordered index](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/README.md). Retain the low-memory fix.
+      Admit the index and duplicate offsets in one grant. Keep the
+      original lookup when it fits. Check a one-byte shortfall,
+      cancellation and the last optional owner. Record the timing loss.
+    - [x] [Compute calendar group keys on matched positions](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md).
+      Drop. All inputs processed the groups directly but spent more
+      time on the target joins. Check repeated position and value
+      validation before broadening group eligibility again.
+    - [x] [Pack exact membership and ordinal counts](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md).
+      All 444 results agreed. At stride 19 the 257-key directory
+      shrank from 1,232 to 768 bytes. Keep the density guard.
+    - [x] [Carry checks through exact parent frames](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
+      Seven initial matches now need seven probe-value checks instead
+      of thirteen. Keep the original error and match order. Discard
+      only coordinates that have no later consumer.
     - [ ] Reuse a proven domain across the boundary. Reuse RowIndex for membership,
       Positions for matches and SegmentPositions for locating retained
       rows when their ownership and order apply. Check unordered and duplicate
       keys, NULLs, unmatched tails and late errors.
+    - [x] [Branch domains before joins](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
+      Use a complete disjunction of equalities even when the other input
+      has only ranges. Retain branch correlation at the pair check.
+    - [x] [Bounds across row comparisons](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md). Drop.
+      All 96 late-bound controls delivered fewer rows. Q12 improved
+      on each input. The complete Parquet workflow still rose.
+    - [x] [Bind bounds inside one mixed filter](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md). Both scan
+      and join controls delivered fewer rows in every late-bound case.
+      No filter crossed an earlier operator. Keep the single-pass IPC
+      loss visible in the paired report.
     - [ ] Carry field demand and safe key restrictions ahead of a costly
       build. Compare the number of keys indexed with the number needed.
       Check independent wildcard, explicit projection and hidden fields.
@@ -478,12 +515,17 @@ here with the measurement or correctness failure that prompted it.
       to distinguish actual repeated reads from repeated predicates.
       Require generation, field and offset identity. Include aliases,
       partial coverage, replacement, eviction and last-owner release.
+    - [x] [Repeated probe measures](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md). Drop.
+      All four inputs reached the factored reducer in the separate
+      fixture. The Parquet reference already reached it there.
     - [ ] Keep range-local group and join summaries through the next
       consumer. Measure the size of the filtered group output and the
       receiver's work. Do not gather every key before applying a proven
       row-local condition. Verify cross-range edge contributions and overflow.
-    - [ ] Measure fanout before factoring exact contributions. Compare
-      traversal directions for existence probes on sealed inputs. Preserve
+    - [x] [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md).
+      Learn multiplicity and exact integer subtotals while consuming
+      a complete bucket. Keep the pair walk for unproven products.
+    - [ ] Compare traversal directions for existence probes on sealed inputs. Preserve
       multiplicity, duplicate order, NULL semantics and floating update order.
   - **ShardLoom technique review** — combine source demand and retained
     positions under one memory owner. Keep worker publication ordered and
@@ -492,9 +534,9 @@ here with the measurement or correctness failure that prompted it.
 
 ##### 3. Remaining operator families
 
-- [ ] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
+- [x] **Rank remaining work by lost capacity and cost per answer (7, 8, 10–14).**
   Use the [CPU family table](../benchmarks/overall-workload-2026-12-22/worker-scaling-ordered-witness-marks/README.md#cpu-use-by-family-and-input)
-  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/timings.md#where-to-investigate-first).
+  together with the [matched workflow differences](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/timings.md#where-to-investigate-first).
   Gaps refer to entire requests. A low percentage on a metadata answer
   can be correct. A high percentage accompanied by extra work can be a loss.
   - **Execution checklist**
@@ -556,6 +598,10 @@ here with the measurement or correctness failure that prompted it.
       All 444 answers passed. Q03 and Q10 saved 240.687 ms
       across four inputs. Parquet lost 80.212 ms on the decision.
       Drop the trial and isolate the carried key checks.
+    - [x] [Composed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md).
+      A direct coefficient saved a temporary column. All 80 separate
+      pricing checks agreed, but the corresponding workload subset
+      and the full workflow slowed. Drop the change.
     - [x] [Bound decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-bound-decimal-arithmetic/README.md).
       All 444 answers and 1,332 worker checks passed. The
       four-input engine total fell 377.396 ms. Q03 and Q10 together
@@ -574,36 +620,66 @@ here with the measurement or correctness failure that prompted it.
       Retain the change. All 444 answers passed. Parquet workflows
       improved by 11.919 ms. The separate ORC control copied 781 rows
       down from 10,980. Lookups took 26.522 ms longer across inputs.
-    - [ ] **Residual lookups and filters.** Clustered and scattered
-      selection checks passed. Compare cold and reused reads and count
-      independent probes under the same worker and memory grant. Keep
-      early rejection ahead of conversion without skipping hidden errors.
-    - [ ] **Grouping and DISTINCT.** Measure each worker's state bytes,
-      group remapping, serial union and final ranking. Check sparse and
-      high-cardinality pairs, NULL counts, overlapping keys, skew and
-      aggregate-ranked groups without an admissible key cutoff.
-      For [integer DISTINCT](../benchmarks/overall-workload-2026-12-22/shared-integer-distinct/README.md)
-      count conversion and validation separately. Compare clustered
-      and filtered reads with shared and shifted dictionaries. Match
-      the original error order, validity, coordinates and signed bounds.
-    - [ ] **Top-K.** Keep a single validated bound and credit the winners
-      through final delivery. Check ranks with variable-width payloads,
-      multiple order keys and multiple consumers. Reuse positions in
-      joins, sets or windows only when they avoid a material read.
-      Test both [layouts](../benchmarks/parquet-arrow-2026-12-21/scale-review/vortex-demand.md),
-      late winners, malformed losers, aliases and SQL wildcards.
-    - [ ] **Wide and nullable scans.** Test segment exclusions, masks,
-      runs, validity and direct encoded reductions. Separate source work
-      from the cost of an initial public call.
-    - [ ] **Conditional reductions.** Share predicate results across
-      compatible measures. Preserve lazy branch evaluation, NULLs,
-      exact arithmetic and the order of the first error.
-    - [ ] **Windows.** Lend partition and peer order to compatible frames.
-      Verify ranking, shifts, rolling updates, ties, skew, rewind and spill
-      on broader fixtures than the single workload window.
-    - [ ] **Sets and subqueries.** Share exact membership and repeated
-      sources. Preserve first occurrence, NULLs, later failures, one-shot
-      ownership and every occurrence owed by UNION ALL.
+    - [x] [Grouped keys and masks](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+      Drop the combined change. All 444 answers passed. Grouping
+      improved by 5.2% across inputs. High-cardinality grouping took
+      75.023 ms longer and the Parquet workflow rose by 33.294 ms.
+    - [x] [Composite keys and masks](../benchmarks/overall-workload-2026-12-22/shared-composite-keys-and-masks/README.md).
+      Drop the split trial. All 444 answers matched. Grouping saved
+      190.195 ms of engine time. The 111 Parquet workflows took
+      118.503 ms longer with all single-key controls included.
+    - [x] [Covered filter keys](../benchmarks/overall-workload-2026-12-22/shared-covered-filter-keys/README.md).
+      All 444 answers matched. Lookup and filter engine time fell by
+      21.764 ms across inputs. Drop the change after the full Parquet
+      workflow rose by 12.027 ms.
+    - [x] [Filtered region reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md).
+      Both builds passed 192 additional lookup checks. Clustered ORC
+      payload decoding fell from 133,201 to 191 rows, while bytes
+      read rose slightly. Drop after the complete workflow loss.
+    - [x] **Residual lookups and filters.** Ten public selections
+      matched across both calls, worker settings and four inputs.
+      The resident-key control avoided decoding. The public controls
+      showed no change in source reads. Keep the prior execution path.
+    - [x] **Grouping and DISTINCT.** [Checked together](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+      Verified exact key rankings, aggregate rankings with late winners,
+      nullable and shifted keys, duplicate counts, state size at handoff
+      and integer conversions through final merge. Drop the batch.
+    - [x] [Bounded winner order](../benchmarks/overall-workload-2026-12-22/shared-bounded-winner-order/README.md).
+      All 444 answers matched. Top-K saved 75.812 ms of engine time
+      across the four inputs. Drop the change after the full Parquet
+      workflow rose by 26.973 ms.
+    - [x] **Top-K.** Checked both read layouts, late winners, aliases,
+      wildcards, malformed losers and wide payloads with multiple keys.
+      Independent bounds on one replay kept their original row order.
+      Keep the existing shared prefix and late payload delivery.
+    - [x] [Nullable integer blocks](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md).
+      All 444 answers matched. The 16 wide scans saved 68.553 ms
+      in the engine. Drop the trial after the full Parquet workflow
+      rose by 28.432 ms.
+    - [x] **Wide and nullable scans.** The two builds matched 128 SQL
+      controls each, including first use, repeat calls, segment exclusions,
+      dense and sparse masks, all-null slices and late ranges. Native tests
+      checked run weights and bounded dictionary counts separately.
+    - [x] **Conditional reductions.** [Tested with grouping](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+      Checked matching and complementary predicates, lazy branches,
+      NULL guards, first errors and repeated execution on new batches.
+      Keep the prior evaluator after the combined loss.
+    - [x] [Window boundaries](../benchmarks/overall-workload-2026-12-22/shared-window-boundaries/README.md).
+      All 444 answers matched. The window saved 3.805 ms across
+      four inputs. Drop the change after the full Parquet workflow
+      rose by 106.778 ms.
+    - [x] **Windows.** Verified ranking, shifts, rolling frames, ties,
+      skew, rewind and spill. Both builds passed 80 separate SQL checks.
+      Keep the existing shared ordering and frame evaluation.
+    - [x] [Membership coordinates](../benchmarks/overall-workload-2026-12-22/shared-membership-coordinates/README.md).
+      All 444 answers matched. The set counts saved 5.002 ms across
+      four inputs. Drop the trial after the full Parquet workflow rose
+      by 80.865 ms.
+    - [x] **Sets and subqueries.** Checked two filtered branches,
+      repeated inputs, SQL nulls, a late match, cancellation and replay.
+      UNION ALL kept the multiplicity of both inputs. Ordered sets kept
+      the first occurrence. One-shot and spill tests checked terminal
+      errors and released owners.
   - **ShardLoom technique review** — use shared encoded values and local masks.
     Compare pulses of worker activity with estimated and actual memory.
     Include the [earlier 1M and 5M cases](../benchmarks/parquet-arrow-2026-12-21/scale-review/exposure.md)
@@ -654,9 +730,17 @@ here with the measurement or correctness failure that prompted it.
     - [x] [Test one small partial while the prior table is busy](../benchmarks/overall-workload-2026-12-22/shared-group-overlap/README.md).
       Drop the extra partial. ORC saved 178.19 ms, but Parquet took
       25.896 ms longer and both other inputs also slowed.
-    - [ ] Let idle lanes take independent unfinished units while the
-      earliest owner publishes. Transfer only unstarted work or a complete
-      credited state. Check long tails, a short final unit and skew.
+    - [x] [Balanced worker claims](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md).
+      Drop the boundary change. A short final group and skew
+      were covered. The largest assignment shrank by a third
+      on the IPC fixture. The total Parquet workflow increased.
+    - [x] [First claim publication](../benchmarks/overall-workload-2026-12-22/shared-first-claim-publication/README.md).
+      Drop the change. Forced stalls on the first and second lanes
+      preserved ordered completion and returned all credits. All
+      four engine totals increased.
+    - [x] Test early ordered publication alongside unstarted work.
+      Keep the existing claim schedule. The uneven group and
+      blocked-lane fixtures cover short final units and skew.
       The [worker trace](../benchmarks/overall-workload-2026-12-22/worker-handoffs/README.md)
       measured 1,229.7 ms of uneven completion at automatic ten, including
       566.3 ms in ordinary aggregation and join reductions with one task
@@ -695,7 +779,7 @@ here with the measurement or correctness failure that prompted it.
       diagnostic, report each input, family, CPU cost, utilization and elapsed time.
       Include all 111 answers per input, the cases outside TPC-H and a
       separate view with session setup. Reuse saved rival results.
-    - [ ] **Universal I/O from input to sinks.** Check that one declaration
+    - [x] **Universal I/O from input to sinks.** Check that one declaration
       and one admitted result serve an explicit multi-output call. Verify
       field demand, delayed payloads, ownership through the last consumer,
       independent readback, failures and cleanup. Record any repeated read
@@ -797,6 +881,41 @@ here with the measurement or correctness failure that prompted it.
     trust a type as a validity proof or suppress errors on discarded rows.
 
 ##### Shared reader decisions
+
+- [x] [Disjoint ranked payloads on ORC](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md) used the same reserved
+  positions as Parquet. Three wide ranking queries saved 230.206 ms on
+  ORC. All 444 answers matched. Drop under the Parquet workflow rule.
+  Keep the required-field and partial-run controls for future trials.
+- [x] [Shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md) removed repeated
+  work for proved packed and dictionary values. All 32 independent
+  checks retained answers, positions, cell counts and contributions.
+  Vortex grouped star joins fell by 482.403 ms. The other TPC-H
+  statements still need separate scrutiny.
+- [x] [Shared temporal scan binding](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/README.md) moved eligible date
+  and timestamp comparisons to the existing scan. Signed date bounds
+  prune only with complete evidence. All 444 answers matched. TPC-H
+  engine time fell across all four inputs in this observation.
+- [x] [Exact source integer aggregates](../benchmarks/overall-workload-2026-12-22/shared-exact-source-integer-aggregates/README.md) use the same scalar
+  completion for proved ORC totals and constant Parquet groups.
+  All 444 answers matched. Four ORC wide sums used 0.417 ms combined.
+  Retain the ordinary scan for any unsupported measure or filter.
+- [x] [Carried group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/README.md) retained checked build keys
+  across intervening joins. The four-worker test used 32,763 direct
+  rows. The release Vortex control with sliced dates still declined.
+  All 444 answers matched. Keep the outer-slice test open.
+- [x] [Sliced group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-key-slices/README.md) restored the direct path for the
+  split date control. Vortex Q03 fell by 67.749 ms. Drop after the
+  complete Parquet workflow rose by 19.569 ms. A future change needs
+  a different mechanism and the crossing-slice control.
+- [x] [Ranked source ordinals](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md) reused winning order and key
+  aliases through delivery. All 444 answers matched. Top-K engine time
+  rose by 65.610 ms across inputs and the Parquet workflow took
+  198.091 ms longer. Drop the change and park further ranking work.
+- [ ] Trace source ownership through filtered join chains,
+  aggregation and lookups. Compare matched rows with decoded
+  rows, per-stage ownership and repeated key conversion. Keep carried
+  coordinates only when an exact proof covers the consumer. Record any
+  changes to input bytes, memory residency and errors.
 
 - [ ] Resolve source identity, independent access, known extent and
   field validation at the shared boundary. Test mixed local inputs,

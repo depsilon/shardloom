@@ -1511,27 +1511,23 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.assertTrue(result.schema.equals(schema, check_metadata=False))
                         self.assertEqual(result.to_pylist(), expected)
 
+    def test_ranked_output_reads_once_for_one_and_four_sinks(self):
+        if __package__:
+            from .native_columnar_fanout_cases import check_ranked_fanout
+        else:
+            from native_columnar_fanout_cases import check_ranked_fanout
+        check_ranked_fanout(self)
+
     def test_stable_wide_integer_prefix_with_late_winners_across_all_inputs_and_surfaces(self):
         import shardloom as sl
         if __package__:
+            from .native_columnar_fanout_cases import wide_prefix_fixture
             from .native_group_dictionary_cases import write_columnar_inputs
         else:
+            from native_columnar_fanout_cases import wide_prefix_fixture
             from native_group_dictionary_cases import write_columnar_inputs
 
-        size = 49171
-        ids = list(range(size))
-        primary = [i % 211 for i in ids]
-        secondary = [None if i % 29 == 0 else (19 * i) % 23 for i in ids]
-        # Only the final, short page introduces a larger leading key. The
-        # first ties straddle multiple batches and duplicate complete keys.
-        primary[-9:] = [211] * 9
-        narrow = {"seq": ids, "priority": primary, "subrank": secondary}
-        payload = {f"amount{i}": [None if (r + i) % 13 == 0 else r - 7 * i for r in ids]
-                   for i in range(12)}
-        table = self.pa.table({**narrow, **payload})
-        expected = sorted(ids, key=lambda row: (-primary[row], secondary[row] is not None,
-                                                 -(secondary[row] or 0)))[3:40]
-        wanted = table.take(self.pa.array(expected)).to_pylist()
+        table, wanted = wide_prefix_fixture(self)
         with tempfile.TemporaryDirectory() as root, sl.context(
             transport="native", memory_bytes=128 << 20, max_parallelism=2,
         ) as ctx:

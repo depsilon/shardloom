@@ -192,10 +192,11 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
                 sum: stats.sum().to_owned(),
             })
         } else if let Some(stats) = &value.date_statistics {
-            Some(TypeStatistics::Date {
-                min: stats.minimum(),
-                max: stats.maximum(),
-            })
+            stats
+                .minimum
+                .zip(stats.maximum)
+                .filter(|(min, max)| min <= max)
+                .map(|(min, max)| TypeStatistics::Date { min, max })
         } else if let Some(stats) = &value.binary_statistics {
             Some(TypeStatistics::Binary { sum: stats.sum() })
         } else if let Some(stats) = &value.timestamp_statistics {
@@ -226,6 +227,31 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
 #[cfg(test)]
 mod presence_tests {
     use super::*;
+
+    #[test]
+    fn date_extrema_require_complete_signed_ordered_days() {
+        for (minimum, maximum, expected) in [
+            (None, None, None),
+            (None, Some(9), None),
+            (Some(-5), None, None),
+            (Some(-1), Some(-2), None),
+            (Some(0), Some(0), Some((0, 0))),
+            (Some(i32::MIN), Some(i32::MAX), Some((i32::MIN, i32::MAX))),
+        ] {
+            let raw = proto::ColumnStatistics {
+                number_of_values: Some(2),
+                date_statistics: Some(proto::DateStatistics { minimum, maximum }),
+                ..Default::default()
+            };
+            let stats = ColumnStatistics::try_from(&raw).unwrap();
+            let days = match stats.type_statistics() {
+                Some(TypeStatistics::Date { min, max }) => Some((*min, *max)),
+                None => None,
+                _ => panic!("unexpected date statistics type"),
+            };
+            assert_eq!(days, expected, "{minimum:?}..{maximum:?}");
+        }
+    }
 
     #[test]
     fn missing_facts_and_incomplete_or_inverted_integer_extrema_remain_unknown() {

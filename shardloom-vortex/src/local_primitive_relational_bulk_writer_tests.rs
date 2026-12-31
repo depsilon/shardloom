@@ -451,6 +451,8 @@ fn ordinary_file_fanout_executes_once_and_reopens_every_complete_destination() {
             format,
         )
     });
+    let memory = prepared.session.memory().clone();
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
     let before = prepared.snapshot().completed_executions;
     let written = prepared
         .write_many_shared_controlled(&targets, false, &CancellationToken::default())
@@ -465,6 +467,20 @@ fn ordinary_file_fanout_executes_once_and_reopens_every_complete_destination() {
         assert_eq!(report.rows_written, ROWS as u64);
         assert_bulk_rows(path, *format);
     }
+    // The retained schema can outlive both file reports. Nothing from
+    // the input, stages or replay may be held by this final owner.
+    let schema = written.execution.written_schema.as_ref().unwrap().clone();
+    let bytes = schema.lease().bytes();
+    assert!(bytes > 0);
+    drop(written);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline + bytes
+    );
+    drop(prepared);
+    assert_eq!(memory.snapshot().reserved_bytes, bytes);
+    drop(schema);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

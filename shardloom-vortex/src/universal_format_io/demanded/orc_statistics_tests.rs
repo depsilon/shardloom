@@ -138,7 +138,37 @@ fn orc_statistics_boolean_and_strings_use_complete_exact_evidence() {
 }
 
 #[test]
-fn orc_statistics_do_not_admit_temporal_decimal_or_float_bounds() {
+fn orc_statistics_preserve_missing_days_and_require_matching_epoch_units() {
+    let day = |minimum, maximum| {
+        ColumnStatistics::try_from(&proto::ColumnStatistics {
+            number_of_values: Some(4),
+            has_null: Some(false),
+            date_statistics: Some(proto::DateStatistics { minimum, maximum }),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    for (start, end, excluded) in [
+        (None, None, false),
+        (Some(-5), None, false),
+        (None, Some(-4), false),
+        (Some(-2), Some(-3), false),
+        (Some(-9), Some(-5), true),
+        (Some(-1), Some(1), false),
+        (Some(0), Some(0), true),
+    ] {
+        let value = day(start, end);
+        let exact = primitive_stats(&value, 4, &DataType::Date32).unwrap();
+        let pred = predicate(StatValue::Int64(-1));
+        assert_eq!(statistics::excluded_by_stats(&pred, &exact), excluded);
+        let integer = primitive_stats(&value, 4, &DataType::Int32).unwrap();
+        assert!(!statistics::excluded_by_stats(&pred, &integer));
+        assert!(primitive_stats(&value, 4, &DataType::Date64).is_none());
+    }
+}
+
+#[test]
+fn orc_statistics_do_not_admit_clock_decimal_or_float_bounds() {
     let value = ColumnStatistics::try_from(&proto::ColumnStatistics {
         number_of_values: Some(4),
         has_null: Some(false),
@@ -146,7 +176,7 @@ fn orc_statistics_do_not_admit_temporal_decimal_or_float_bounds() {
     })
     .unwrap();
     for dtype in [
-        DataType::Date32,
+        DataType::Date64,
         DataType::Timestamp(arrow_schema::TimeUnit::Millisecond, None),
         DataType::Float64,
         DataType::Decimal128(10, 2),

@@ -156,6 +156,67 @@ impl Arithmetic {
     }
 }
 
+pub(super) fn with_literal(
+    expression: &super::Expression,
+    input: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+    completed: Option<&[ArrayRef]>,
+    (literal, array, literal_left): (&super::Expression, &super::Expression, bool),
+    op: BinaryOp,
+) -> Result<Option<ArrayRef>> {
+    let super::Kind::Literal(value) = &literal.kind else {
+        return Ok(None);
+    };
+    if literal.reuse_output.is_some()
+        || !matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
+        || !(matches!(array.dtype, DType::Decimal(..)) || array.dtype.is_int())
+    {
+        return Ok(None);
+    }
+    let Some(literal_value) = scalar::decimal_literal(value, &literal.dtype) else {
+        return Ok(None);
+    };
+    let (lhs, rhs) = if literal_left {
+        (&literal.dtype, &array.dtype)
+    } else {
+        (&array.dtype, &literal.dtype)
+    };
+    // An inadmissible schema must still report the original child errors first.
+    let Ok(Some(arithmetic)) = Arithmetic::bind(op, lhs, rhs, &expression.dtype) else {
+        return Ok(None);
+    };
+    // Only the proven non-null literal is removed. Evaluate the other child
+    // once, including a reused projection or a lazy selected subset.
+    let column = super::keys(
+        &array.evaluate_in_scope(input, context, completed)?,
+        context,
+    )?;
+    let typed = Operand::bind(&column, &array.dtype);
+    let coefficient = Some(literal_value.value());
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|counts| {
+        counts.expression_decimal_literal_rows += input.len() as u64;
+    });
+    arithmetic
+        .emit((lhs, rhs), &expression.dtype, input.len(), context, |row| {
+            let value = match &typed {
+                Some(values) => values.read(row)?,
+                // A wide or non-host coefficient must use the checked accessor.
+                None => match column.raw_cell(row)? {
+                    super::Cell::Null => None,
+                    super::Cell::Decimal(value, _) => Some(value),
+                    cell => Some(super::integer(&cell)?),
+                },
+            };
+            Ok(if literal_left {
+                (coefficient, value)
+            } else {
+                (value, coefficient)
+            })
+        })
+        .map(Some)
+}
+
 pub(super) fn binary(
     (left, lhs): (&KeyColumn, &DType),
     op: BinaryOp,
@@ -175,28 +236,44 @@ pub(super) fn binary(
     let Some(arithmetic) = Arithmetic::bind(op, lhs, rhs, dtype)? else {
         return Ok(None);
     };
-    #[cfg(all(test, debug_assertions))]
-    crate::local_primitives::native_relational_observation::record(|counts| {
-        counts.expression_decimal_rows += rows as u64;
-    });
-    result_batch::build_decimal(
-        dtype,
-        rows,
-        &context.native_session().host_allocator(),
-        |row| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let (Some(x), Some(y)) = (a.read(row)?, b.read(row)?) else {
-                return Ok(None);
-            };
-            if let Some(value) = arithmetic.apply(x, y) {
-                return Ok(Some(value));
-            }
-            let value = scalar::decimal_operand(x, lhs)?
-                .checked_binary(op, scalar::decimal_operand(y, rhs)?)?;
-            Ok(Some(value.value()))
-        },
-    )
-    .map(Some)
+    arithmetic
+        .emit((lhs, rhs), dtype, rows, context, |row| {
+            Ok((a.read(row)?, b.read(row)?))
+        })
+        .map(Some)
+}
+
+impl Arithmetic {
+    fn emit(
+        &self,
+        (lhs, rhs): (&DType, &DType),
+        dtype: &DType,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+        read: impl Fn(usize) -> Result<(Option<i128>, Option<i128>)>,
+    ) -> Result<ArrayRef> {
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.expression_decimal_rows += rows as u64;
+        });
+        result_batch::build_decimal(
+            dtype,
+            rows,
+            &context.native_session().host_allocator(),
+            |row| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                let (Some(x), Some(y)) = read(row)? else {
+                    return Ok(None);
+                };
+                if let Some(value) = self.apply(x, y) {
+                    return Ok(Some(value));
+                }
+                let value = scalar::decimal_operand(x, lhs)?
+                    .checked_binary(self.op, scalar::decimal_operand(y, rhs)?)?;
+                Ok(Some(value.value()))
+            },
+        )
+    }
 }

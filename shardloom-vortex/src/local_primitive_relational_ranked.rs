@@ -358,14 +358,10 @@ impl RankedConsumer for Consumer<'_, '_> {
         if let Some(predicate) = self.predicate {
             if self.filter.is_none() {
                 self.filter = Some(
-                    super::super::predicate_to_vortex_expr(
-                        predicate,
-                        input.dtype(),
-                        super::super::VortexQueryPrimitiveKind::FilterAndProject,
-                    )?
-                    .bind(input.dtype())
-                    .and_then(|bound| bound.optimize_recursive())
-                    .map_err(vortex_error)?,
+                    super::super::typed_scan_filter(predicate, input.dtype())?
+                        .bind(input.dtype())
+                        .and_then(|bound| bound.optimize_recursive())
+                        .map_err(vortex_error)?,
                 );
             }
             input = crate::resident_memory_source::filter_bound_array(

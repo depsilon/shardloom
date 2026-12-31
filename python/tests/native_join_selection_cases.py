@@ -534,6 +534,48 @@ def check_join_domains(test):
                 for output in test.all_surfaces(frame, typed, sql, checks):
                     test.assertEqual(output.to_pylist(), expected)
 
+                # Only the build has an equality in every alternative.
+                # Keep the range paired with its own label after pruning.
+                ranges = ("(src < 2 AND target = 'south') OR "
+                          "(src >= 3 AND 'north' = target)")
+                wanted = [{"src": i, "dest": j} for i, (key, _) in rows
+                          for j, (other, label) in rows if key is not None and key == other
+                          and ((i < 2 and label == "south") or (i >= 3 and label == "north"))]
+                frame = (ctx.read(left).join(ctx.read(right), condition="f.pk=d.fk", how="inner")
+                         .filter(ranges).select(*order).sort(*order, nulls="last"))
+                src = expr.column("src")
+                typed = (relation.scan(str(left)).join(relation.scan(str(right)), [("pk", "fk")],
+                                                       columns, kind="inner")
+                         .filter(((src < expr.literal(2)) & (b == s)) |
+                                 ((src >= expr.literal(3)) & (n == b)))
+                         .project([(name, expr.column(name)) for name in order])
+                         .sort([(name, False, "last") for name in order]))
+                sql = (f"SELECT src, dest FROM '{left}' AS a, '{right}' AS b "
+                       f"WHERE a.pk=b.fk AND ({ranges}) ORDER BY src, dest")
+                # Only the build has a scan predicate. Its four regions alone
+                # receive exclusion decisions, two of which are admitted.
+                checks = region_decisions(4, 2) if suffix == "parquet" else None
+                for output in test.all_surfaces(frame, typed, sql, checks):
+                    test.assertEqual(output.to_pylist(), wanted)
+
+                # One mixed filter can prune both early probe regions.
+                wanted = [{"src": i, "dest": j} for i, (key, _) in rows
+                          for j, (other, _) in rows
+                          if key is not None and key == other and key < i and i >= 4]
+                frame = (ctx.read(left).join(ctx.read(right), condition="f.pk=d.fk", how="inner")
+                         .filter("pk < src AND src >= 4")
+                         .select(*order).sort(*order, nulls="last"))
+                projection = [*columns[:2], ("left", "pk", "pk")]
+                typed = (relation.scan(str(left)).join(relation.scan(str(right)), [("pk", "fk")],
+                                                       projection, kind="inner")
+                         .filter((expr.column("pk") < src) & (src >= expr.literal(4)))
+                         .project([(name, expr.column(name)) for name in order])
+                         .sort([(name, False, "last") for name in order]))
+                sql = (f"SELECT src, dest FROM '{left}' AS a JOIN '{right}' AS b "
+                       "ON a.pk=b.fk WHERE a.pk < a.src AND a.src >= 4 ORDER BY src, dest")
+                for output in test.all_surfaces(frame, typed, sql, checks):
+                    test.assertEqual(output.to_pylist(), wanted)
+
 
 def check_residual_join(test):
     """An ON filter sees candidate rows before an outer join adds missing rows."""

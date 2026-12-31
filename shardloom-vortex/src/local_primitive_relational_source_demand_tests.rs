@@ -360,6 +360,131 @@ fn parquet_demand_common_filter_and_alias_projection_rebind_hidden_positions() {
     }
 }
 
+fn dated_batch() -> RecordBatch {
+    RecordBatch::try_from_iter([
+        (
+            "payload",
+            Arc::new(Int64Array::from_iter_values(10..22)) as arrow_array::ArrayRef,
+        ),
+        ("x", Arc::new(Int64Array::from_iter_values(500..512))),
+        (
+            "event",
+            Arc::new(arrow_array::Date32Array::from_iter([
+                Some(-8),
+                Some(-7),
+                Some(-6),
+                Some(-5),
+                Some(-4),
+                None,
+                Some(-1),
+                Some(0),
+                Some(1),
+                Some(2),
+                None,
+                Some(4),
+            ])),
+        ),
+    ])
+    .unwrap()
+}
+
+fn select_renamed_day(scan: VortexRelationalPlan) -> VortexRelationalPlan {
+    let aliases = project(scan, &[("event", "at"), ("x", "ignore"), ("payload", "p")]);
+    let filter = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+        input: aliases,
+        predicate: Expression::new(
+            ExprId::new("test").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(column("at")),
+                op: ComparisonOp::Eq,
+                right: Box::new(Expression::literal(
+                    ExprId::new("day").unwrap(),
+                    ScalarValue::Date32(-1),
+                )),
+            },
+        ),
+    }));
+    project(filter, &[("p", "result")])
+}
+
+#[test]
+fn typed_scan_temporal_reads_payload_only_for_selected_days() {
+    const ROWS: i64 = 8201;
+    for dense in [false, true] {
+        let selected = |i| dense || matches!(i, 0 | 19 | 8191 | 8192 | 8200);
+        let batch = RecordBatch::try_from_iter([
+            (
+                "payload",
+                Arc::new(Int64Array::from_iter_values(0..ROWS)) as arrow_array::ArrayRef,
+            ),
+            ("x", Arc::new(Int64Array::from_iter_values(0..ROWS))),
+            (
+                "event",
+                Arc::new(arrow_array::Date32Array::from_iter((0..ROWS).map(|i| {
+                    if selected(i) {
+                        Some(-1)
+                    } else if i % 2 == 0 {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                }))),
+            ),
+        ])
+        .unwrap();
+        let source = ParquetFixture::with_batch_rows(
+            batch,
+            EnabledStatistics::None,
+            usize::try_from(ROWS).unwrap(),
+        );
+        let plan = select_renamed_day(source.scan(&[], None));
+        let prepared = source.prepare(&plan);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let expected: Vec<_> = (0..ROWS)
+            .filter(|&i| selected(i))
+            .map(|i| serde_json::json!({"result":i}))
+            .collect();
+        assert_eq!(json_rows(&result), expected);
+        let work = result.execution.input.as_ref().unwrap();
+        assert_eq!(work.columnar_key_filter_rows_decoded, ROWS as u64);
+        assert_eq!(work.columnar_payload_rows_decoded, expected.len() as u64);
+    }
+}
+
+#[test]
+fn typed_scan_temporal_filters_rebind_hidden_dates_and_skip_only_proven_groups() {
+    for (statistics, expected_groups) in
+        [(EnabledStatistics::Chunk, 1), (EnabledStatistics::None, 3)]
+    {
+        let batch = dated_batch();
+        let source = ParquetFixture::with_batch_rows(batch, statistics, 4);
+        source.corrupt_chunk(1, 1);
+        if expected_groups == 1 {
+            source.corrupt_chunk(0, 0);
+            source.corrupt_chunk(2, 2);
+        }
+        let plan = select_renamed_day(source.scan(&[], None));
+        for replay in [plan.clone(), plan.compact_streaming()] {
+            let prepared = source.prepare(&replay);
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), [serde_json::json!({"result":16})]);
+            let work = result.execution.input.as_ref().unwrap();
+            assert_eq!(
+                (
+                    work.columnar_projected_columns,
+                    work.columnar_row_groups_read
+                ),
+                (2, expected_groups)
+            );
+            assert!(result.execution.native_io_certificate.is_certified());
+        }
+    }
+}
+
 #[test]
 fn retained_aliases_replay_only_the_completed_result_across_a_set_and_scalar() {
     use crate::relational_query::{

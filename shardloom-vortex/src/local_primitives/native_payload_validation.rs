@@ -13,9 +13,13 @@ use vortex::array::{
 
 #[path = "native_payload_validation_typed.rs"]
 mod typed;
-pub(in crate::local_primitives) use typed::dictionary::expose_dictionary_codes;
 pub(super) use typed::dictionary::{checked_selection, expose_codes};
-pub(in crate::local_primitives) use typed::{covers_values, prove_resident_record};
+pub(in crate::local_primitives) use typed::dictionary::{
+    covers_integer_dictionary, expose_dictionary_codes,
+};
+pub(in crate::local_primitives) use typed::{
+    carried_key_extent, covers_packed_integers, covers_values, prove_resident_record,
+};
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
 
 /// A complete source or slice has already resolved its row domain. Never

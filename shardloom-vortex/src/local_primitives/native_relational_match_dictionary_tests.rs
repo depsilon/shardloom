@@ -82,6 +82,187 @@ fn check(
     Ok(matches!(view, KeyView::Matched { .. }))
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn repeated_integer_frames_reuse_a_checked_source_across_hidden_and_visible_roles() {
+    use crate::local_primitives::native_relational_observation::Session;
+    use vortex::{
+        array::arrays::{ChunkedArray, SliceArray},
+        encodings::fastlanes::FoR,
+    };
+
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let make = |i: usize| (i % 19 != 7).then_some(i64::try_from(i % 29).unwrap());
+            let data = PrimitiveArray::from_option_iter((0..PART + 27).map(make)).into_array();
+            let encoded = BitPackedData::encode(&data, 5, &mut execution)
+                .unwrap()
+                .into_array();
+            let shifted = FoR::try_new(encoded, (-17_i64).into())
+                .map_err(vortex_error)?
+                .into_array();
+            let piece = |offset| {
+                SliceArray::try_new(shifted.clone(), offset..offset + PART)
+                    .map(IntoArray::into_array)
+                    .map_err(vortex_error)
+            };
+            let dtype = shifted.dtype().clone();
+            let nested = ChunkedArray::try_new(vec![piece(7)?, piece(21)?], dtype.clone())
+                .map_err(vortex_error)?
+                .into_array();
+            let array =
+                StructArray::new(["v"].into(), vec![nested], 2 * PART, Validity::NonNullable)
+                    .into_array();
+            let fields = [("v".into(), dtype)];
+            let source =
+                Source::try_new(&fields, &std::iter::once(&array), ctx, |_| false)?.unwrap();
+            let dimensions = std::slice::from_ref(&source);
+            let rows = (0..PART)
+                .map(|i| (i * 71 + 11) % (2 * PART - 1))
+                .collect::<Vec<_>>();
+            let frame = Frame::extend(None, &rows, Some(&rows), ctx)?;
+            let probe = Origin {
+                source: 0,
+                column: 0,
+            };
+            let build = Origin {
+                source: 1,
+                column: 0,
+            };
+            let observed = Session::start();
+            let mut hidden = Input::new(&source, dimensions, &frame, &[], ctx)?;
+            hidden.validate(&[probe, build, build], &[], None, ctx)?;
+            let counts = observed.finish();
+            assert_eq!(
+                counts.join_selection_bindings, 0,
+                "hidden integers need no gather"
+            );
+            assert_eq!(counts.join_validated_source_ordinals, (2 * PART) as u64);
+            assert_eq!(counts.join_validated_storage_cells, (3 * PART) as u64);
+            let mut earlier = None;
+            for attempt in 0..3 {
+                let mut input = Input::new(&source, dimensions, &frame, &[], ctx)?;
+                input.validate(&[build], &[build], None, ctx)?;
+                let view = input.view(build)?;
+                assert_eq!(matches!(view, KeyView::Matched { .. }), attempt != 0);
+                let (key, selection) = view.flat().unwrap();
+                let KeyColumn::Numeric(values) = key else {
+                    panic!("numeric values")
+                };
+                let (column, valid) = values.i64_values_with_validity().unwrap();
+                if attempt > 0 {
+                    assert_eq!(*earlier.get_or_insert(column.as_ptr()), column.as_ptr());
+                }
+                for (pos, &row) in rows.iter().enumerate() {
+                    let i = selection.map_or(pos, |s| s[pos]);
+                    let expected =
+                        make(row % PART + if row < PART { 7 } else { 21 }).map(|n| n - 17);
+                    assert_eq!(valid.value(i).then(|| column[i]), expected);
+                }
+            }
+            let bad = [0, 1, 2 * PART];
+            let frame = Frame::extend(None, &bad, Some(&bad), ctx)?;
+            let mut input = Input::new(&source, dimensions, &frame, &[], ctx)?;
+            assert!(input.validate(&[build], &[], None, ctx).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn repeated_integer_dictionary_keeps_nulls_codes_and_owners_independent() {
+    let session = ResidentVortexSession::new(12 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let codes = PrimitiveArray::from_option_iter((0..513).map(|i| {
+                if i % 7 == 0 {
+                    None
+                } else {
+                    Some(u8::try_from(i % 3).unwrap())
+                }
+            }))
+            .into_array();
+            let packed = BitPackedData::encode(&codes, 2, &mut execution)
+                .map_err(vortex_error)?
+                .into_array();
+            let build = |codes: ArrayRef, offset: i64| -> Result<Source> {
+                let values =
+                    PrimitiveArray::from_option_iter([Some(-9 + offset), None, Some(7 + offset)])
+                        .into_array();
+                let column = DictArray::try_new(codes, values)
+                    .map_err(vortex_error)?
+                    .into_array();
+                let fields = [("cost".into(), column.dtype().clone())];
+                let batch = StructArray::new(
+                    ["cost"].into(),
+                    vec![column.clone()],
+                    column.len(),
+                    Validity::NonNullable,
+                )
+                .into_array();
+                Ok(Source::try_new(&fields, &std::iter::once(&batch), ctx, |_| true)?.unwrap())
+            };
+            let positions = (0..PART).map(|i| (i * 17 + 53) % 513).collect::<Vec<_>>();
+            let frame = Frame::extend(None, &positions, Some(&positions), ctx)?;
+            let key = Origin {
+                source: 1,
+                column: 0,
+            };
+            for (codes, offset) in [(codes, 41_i64), (packed, 0)] {
+                let owner = build(codes, offset)?;
+                for (repeat, shared) in [false, true, true].into_iter().enumerate() {
+                    let mut input =
+                        Input::new(&owner, std::slice::from_ref(&owner), &frame, &[], ctx)?;
+                    input.validate(&[key], &[key], None, ctx)?;
+                    let view = input.view(key)?;
+                    assert_eq!(
+                        matches!(view, KeyView::Matched { .. }),
+                        shared,
+                        "attempt {repeat}"
+                    );
+                    let (KeyColumn::Numeric(values), selection) = view.flat().unwrap() else {
+                        panic!("numeric")
+                    };
+                    let (values, valid) = values.i64_values_with_validity().unwrap();
+                    for (i, &row) in positions.iter().enumerate() {
+                        let at = selection.map_or(i, |rows| rows[i]);
+                        let expected = if row % 7 == 0 {
+                            None
+                        } else {
+                            [Some(-9 + offset), None, Some(7 + offset)][row % 3]
+                        };
+                        assert_eq!(valid.value(at).then(|| values[at]), expected);
+                    }
+                }
+            }
+            // No scan of an unreferenced, out-of-domain code can fail a sparse match.
+            // A rejected whole-domain proof leaves the selected path responsible.
+            for codes in [
+                PrimitiveArray::from_iter([0i64, 2, -1]).into_array(),
+                PrimitiveArray::from_iter([0u64, 2, u64::MAX]).into_array(),
+            ] {
+                let source = build(codes, 0)?;
+                let rows = [0, 1, 1, 0];
+                let frame = Frame::extend(None, &rows, Some(&rows), ctx)?;
+                for _ in 0..3 {
+                    let mut input =
+                        Input::new(&source, std::slice::from_ref(&source), &frame, &[], ctx)?;
+                    input.validate(&[key], &[key], None, ctx)?;
+                    assert!(matches!(input.view(key)?, KeyView::Direct(_)));
+                }
+                assert!(!source.column(0)?.reusable_key(100, ctx)?);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn repeated_build_integers_share_one_measured_domain_after_the_first_frame() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();

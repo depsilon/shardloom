@@ -12,6 +12,8 @@ use std::path::Path;
 mod fixture;
 use fixture::Fixture;
 
+#[path = "local_primitive_relational_source_demand_integer_facts_tests.rs"]
+mod integer_facts_tests;
 #[path = "local_primitive_relational_source_demand_orc_range_tests.rs"]
 mod ranges;
 
@@ -90,6 +92,43 @@ fn orc_source_demand_exact_counts_preserve_empty_aliased_and_repeated_execution(
             );
             drop(result);
             assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+        }
+    }
+}
+
+#[test]
+fn typed_scan_temporal_filters_apply_before_orc_payload_delivery() {
+    for (statistics, groups) in [(true, 1), (false, 3)] {
+        let fixture = Fixture::from_batch(dated_batch(), statistics);
+        if statistics {
+            fixture.corrupt(0);
+            fixture.corrupt(2);
+        }
+        let source = VortexRelationalPlan::Scan(VortexRelationalScan {
+            source_uri: DatasetUri::new(fixture.path.display().to_string()).unwrap(),
+            projection: ProjectionRequest::All,
+            predicate: None,
+        });
+        let plan = select_renamed_day(source);
+        for replay in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare(&fixture.path, replay);
+            let before = prepared.snapshot().memory.reserved_bytes;
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), [json!({"result":16})]);
+            assert_work(&result, groups, groups * 4);
+            assert_eq!(
+                result
+                    .execution
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .columnar_projected_columns,
+                2
+            );
+            drop(result);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
         }
     }
 }

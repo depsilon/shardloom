@@ -813,12 +813,54 @@ pub(in crate::local_primitives) fn scan_predicate(
         .iter()
         .map(|(name, source)| (name.clone(), Value::Column(source.clone())))
         .collect();
-    let predicate = predicate(expr, &columns)?;
+    bound_scan_predicate(expr, &columns, source, file)
+}
+
+// Admit a conjunction only when every leaf has an exact provider proof.
+// Keep the physical column mapping shared across the entire expression.
+fn bound_scan_predicate(
+    expr: &Expression,
+    columns: &BTreeMap<String, Value>,
+    source: &DType,
+    file: Option<&vortex::file::VortexFile>,
+) -> Option<(PredicateExpr, bool)> {
+    if let E::Binary(left, BinaryOp::And, right) = &expr.kind {
+        let (lhs, left_facts) = bound_scan_predicate(left, columns, source, file)?;
+        let (rhs, right_facts) = bound_scan_predicate(right, columns, source, file)?;
+        return Some((
+            PredicateExpr::And(vec![lhs, rhs]),
+            left_facts || right_facts,
+        ));
+    }
+    let predicate = predicate(expr, columns)?;
+    if matches!(&expr.kind, E::Compare(left, ..) if left.dtype.is_extension()) {
+        return temporal_comparison(expr, &predicate, source).then_some((predicate, false));
+    }
     if predicate_preserves_typed_semantics(&predicate, source) {
         Some((predicate, false))
     } else {
         super::source_facts::admit(predicate, file?).map(|predicate| (predicate, true))
     }
+}
+
+/// Preserve the bound unit and timezone before using signed ticks in a
+/// predicate. A raw integer request never establishes this type equality.
+fn temporal_comparison(expr: &Expression, predicate: &PredicateExpr, source: &DType) -> bool {
+    let (E::Compare(left, _, right), PredicateExpr::Compare { column, value, .. }) =
+        (&expr.kind, predicate)
+    else {
+        return false;
+    };
+    if source.is_nullable() || left.dtype.as_nonnullable() != right.dtype.as_nonnullable() {
+        return false;
+    }
+    source
+        .as_struct_fields_opt()
+        .and_then(|fields| fields.field(column.as_str()))
+        .is_some_and(|field| {
+            field == left.dtype
+                && crate::local_primitives::scan_plan::temporal_literal(&field, value).is_some()
+        })
 }
 
 fn checked_predicate(
@@ -1095,6 +1137,61 @@ mod tests {
             DType::Bool(Nullability::NonNullable),
             E::Binary(Box::new(left), BinaryOp::Or, Box::new(right)),
         )
+    }
+
+    #[test]
+    fn typed_scan_temporal_requires_exact_source_and_literal_proofs() {
+        use crate::local_primitives::{predicate_to_vortex_expr, scan_plan::temporal_literal};
+        use vortex::extension::datetime::{Date, TimeUnit};
+        let required = Nullability::NonNullable;
+        let date = DType::Extension(Date::new(TimeUnit::Days, required).erased());
+        let day = StatValue::Int64(-1);
+        let scalar = temporal_literal(&date, &day).unwrap();
+        let comparison = |right: Expression| {
+            Expression::new(
+                DType::Bool(required),
+                E::Compare(
+                    Box::new(Expression::new(date.clone(), E::Column("alias".into()))),
+                    ComparisonOp::Eq,
+                    Box::new(right),
+                ),
+            )
+        };
+        let typed = comparison(Expression::new(date.clone(), E::Literal(scalar)));
+        let aliases = BTreeMap::from([("alias".into(), "day".into())]);
+        let source = DType::struct_([("day", date.clone())], required);
+        let (bound, facts) = scan_predicate(&typed, &aliases, &source, None).unwrap();
+        assert!(!facts);
+        assert!(!predicate_preserves_typed_semantics(&bound, &source));
+        assert!(predicate_to_vortex_expr(&bound, &source, Kind::FilterAndProject).is_err());
+        assert!(scan_predicate(&comparison(lit_i64(-1)), &aliases, &source, None).is_none());
+        let null = comparison(Expression::new(
+            date.as_nullable(),
+            E::Literal(Scalar::null(date.as_nullable())),
+        ));
+        assert!(scan_predicate(&null, &aliases, &source, None).is_none());
+        for other in [
+            source.as_nullable(),
+            DType::struct_([("day", date.as_nullable())], required),
+            DType::struct_([("day", i64_dtype())], required),
+            DType::struct_(
+                [(
+                    "day",
+                    DType::Extension(Date::new(TimeUnit::Milliseconds, required).erased()),
+                )],
+                required,
+            ),
+        ] {
+            assert!(scan_predicate(&typed, &aliases, &other, None).is_none());
+        }
+        for bad in [
+            StatValue::Null,
+            StatValue::UInt64(0),
+            StatValue::Int64(i64::MAX),
+            StatValue::Int64(i64::MIN),
+        ] {
+            assert!(temporal_literal(&date, &bad).is_none());
+        }
     }
 
     #[test]

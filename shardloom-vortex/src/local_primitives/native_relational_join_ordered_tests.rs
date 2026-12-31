@@ -62,8 +62,8 @@ fn ordered_marks_share_duplicates_across_empty_and_single_key_ranges() {
                     join.finish_build_ranges(parts, context)?;
                     let shared = join.into_shared(&probe_schema(), context)?;
                     let work = shared.join_work()?;
-                    let expected = 1189_usize.div_ceil(64) * (8 + size_of::<usize>()) + 397 * 4;
-                    assert_eq!(work.runtime_filter.ordered_range_bytes, expected as u64);
+                    let expected = (19 + 5) * 8 + 397 * 4;
+                    assert_eq!(work.runtime_filter.ordered_range_bytes, expected);
                     assert_eq!((work.skew.hot_groups, work.skew.hot_rows), (4, 548));
                     assert_eq!(
                         (work.skew.admitted_groups, work.skew.admitted_rows),

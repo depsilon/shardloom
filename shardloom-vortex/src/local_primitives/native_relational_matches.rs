@@ -83,6 +83,25 @@ impl Selections {
     }
 }
 
+/// One lane may prepare an owner after earlier pages reach its reuse
+/// threshold. This counts visits, never coverage. Other lanes keep
+/// their ordinary path until the owner itself is published.
+#[derive(Default)]
+pub(super) struct RepeatVisits(std::sync::atomic::AtomicUsize);
+
+impl RepeatVisits {
+    pub(super) fn claim(&self, visits: usize, threshold: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0
+            .try_update(Relaxed, Relaxed, |count| match count.cmp(&threshold) {
+                std::cmp::Ordering::Less => Some(count.saturating_add(visits).min(threshold)),
+                std::cmp::Ordering::Equal => threshold.checked_add(1),
+                std::cmp::Ordering::Greater => None,
+            })
+            == Ok(threshold)
+    }
+}
+
 /// The first probe runs on its prepared batch. Later probes run on
 /// validated matches. Integer addressing and exact hash/equality lookup
 /// share this row contract, including the original source coordinates.
@@ -135,6 +154,26 @@ impl<'a> IntegerKey<'a> {
 impl ProbeRows for Batch {
     fn first_key(&self) -> Result<KeyView<'_>> {
         Ok(KeyView::Direct(self.key(0)?))
+    }
+}
+
+/// Valid only for the completed selection, its immutable owners and the
+/// exact declared columns. A sibling frame may have the same cardinality.
+#[derive(Clone, Copy)]
+pub(super) struct Checked<'a> {
+    frame: &'a Frame<'a>,
+    fact: &'a Source,
+    dimensions: &'a [Source],
+    columns: &'a [Origin],
+}
+
+impl<'a> Checked<'a> {
+    pub(super) fn frame(self) -> &'a Frame<'a> {
+        self.frame
+    }
+
+    pub(super) fn covers(self, field: &Origin) -> bool {
+        self.columns.contains(field)
     }
 }
 
@@ -210,6 +249,27 @@ impl<'a> Input<'a> {
         column.matched(self.frame.source_rows(origin.source)?)
     }
 
+    fn check_ordinals(
+        &self,
+        source: usize,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let positions = self.frame.source_rows(source)?;
+        for chunk in positions.chunks(1024) {
+            context.check_cancelled()?;
+            if chunk.iter().any(|&row| row >= rows) {
+                return Err(failed("match source ordinal exceeds its native column"));
+            }
+        }
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.join_validated_source_ordinals += positions.len() as u64;
+        });
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn validate(
         &mut self,
         columns: &[Origin],
@@ -217,7 +277,24 @@ impl<'a> Input<'a> {
         nullable: Option<(usize, NullableBuild<'a>)>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let mut selections = Selections(ReservedVec::new(context.memory())?);
+        self.validate_after(None, columns, measures, nullable, context)
+            .map(|_| ())
+    }
+
+    fn bind_selection(
+        &mut self,
+        parent: Option<Checked<'_>>,
+        nullable: Option<(usize, NullableBuild<'a>)>,
+    ) -> Result<()> {
+        if let Some(proof) = parent
+            && (!self.frame.selects(proof.frame)
+                || !std::ptr::eq(self.fact, proof.fact)
+                || !std::ptr::eq(self.dimensions, proof.dimensions))
+        {
+            return Err(failed(
+                "match validation belongs to a different parent or source",
+            ));
+        }
         if let Some((source, rows)) = nullable
             && (source == 0
                 || source != self.dimensions.len()
@@ -226,29 +303,48 @@ impl<'a> Input<'a> {
             return Err(failed("invalid terminal match selection"));
         }
         self.nullable = nullable;
+        Ok(())
+    }
+
+    pub(super) fn validate_after<'b>(
+        &mut self,
+        parent: Option<Checked<'_>>,
+        columns: &'b [Origin],
+        measures: &[Origin],
+        nullable: Option<(usize, NullableBuild<'a>)>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Checked<'b>>
+    where
+        'a: 'b,
+    {
+        self.bind_selection(parent, nullable)?;
+        let mut selections = Selections(ReservedVec::new(context.memory())?);
         let mut checked = None;
         // Column-major, then selected-row order, including discarded fields.
         for &origin in columns {
             context.check_cancelled()?;
             let column = self.column(origin)?;
-            if let Some(rows) = column.validated_rows {
+            let hidden = || !self.keys.contains(&origin) && !measures.contains(&origin);
+            // The parent already checked these values at the same origins.
+            // A deferred key or measure still needs its own selected owner in
+            // the new row order. A nullable build is new to this stage.
+            if parent.is_some_and(|checked| checked.covers(&origin))
+                && self.nullable(origin.source).is_none()
+                && (column.selected().is_none() || hidden())
+            {
+                continue;
+            }
+            let checked_rows = column
+                .validated_rows
+                .or_else(|| column.hidden_integer_rows().filter(|_| hidden()));
+            if let Some(rows) = checked_rows {
                 // The same frame lends the same ordinals to every column
                 // from this source. A complete native take also proves them.
                 if let Some(positions) = self.nullable(origin.source) {
                     positions.check_extent(rows)?;
                 } else if checked != Some((origin.source, rows)) {
-                    let positions = self.frame.source_rows(origin.source)?;
-                    for chunk in positions.chunks(1024) {
-                        context.check_cancelled()?;
-                        if chunk.iter().any(|&row| row >= rows) {
-                            return Err(failed("match source ordinal exceeds its native column"));
-                        }
-                    }
+                    self.check_ordinals(origin.source, rows, context)?;
                     checked = Some((origin.source, rows));
-                    #[cfg(all(test, debug_assertions))]
-                    super::native_relational_observation::record(|counts| {
-                        counts.join_validated_source_ordinals += positions.len() as u64;
-                    });
                 }
                 #[cfg(all(test, debug_assertions))]
                 record_storage_proof(self.frame.len());
@@ -263,7 +359,7 @@ impl<'a> Input<'a> {
                     context,
                 )?;
                 checked = Some((origin.source, array.len()));
-                if !self.keys.contains(&origin) && !measures.contains(&origin) {
+                if hidden() {
                     column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }
@@ -316,7 +412,12 @@ impl<'a> Input<'a> {
             }
             self.validate_values(origin, measures, context)?;
         }
-        Ok(())
+        Ok(Checked {
+            frame: self.frame,
+            fact: self.fact,
+            dimensions: self.dimensions,
+            columns,
+        })
     }
 
     fn validate_values(
@@ -446,6 +547,77 @@ mod tests {
     use super::*;
     use crate::resident_session::ResidentVortexSession;
     use shardloom_exec::compute_pool::CancellationToken;
+
+    #[test]
+    fn only_the_exact_validated_parent_can_lend_checks_to_descendants() {
+        use vortex::array::arrays::PrimitiveArray;
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let batch = StructArray::from_fields(&[
+                    (
+                        "a",
+                        PrimitiveArray::from_iter([2.0_f64, 3.0, f64::INFINITY]).into_array(),
+                    ),
+                    (
+                        "b",
+                        PrimitiveArray::from_iter([4.0_f64, f64::NAN, 7.0]).into_array(),
+                    ),
+                ])
+                .unwrap()
+                .into_array();
+                let schema = batch.dtype().as_struct_fields_opt().unwrap();
+                let fields = ["a", "b"].map(|name| (name.to_owned(), schema.field(name).unwrap()));
+                let bind = || {
+                    Source::try_new(&fields, &std::iter::once(&batch), ctx, |_| false)
+                        .map(Option::unwrap)
+                };
+                let owners = [bind()?];
+                let replacements = [bind()?];
+                let fact = bind()?;
+                let another = bind()?;
+                let columns = [0, 1].map(|column| Origin { source: 0, column });
+                let first = Frame::extend(None, &[0, 1], Some(&[1, 0]), ctx)?;
+                let sibling = Frame::extend(None, &[0, 2], Some(&[1, 0]), ctx)?;
+                let mut initial = Input::new(&fact, &owners, &first, &[], ctx)?;
+                let proof = initial.validate_after(None, &columns[..1], &[], None, ctx)?;
+                let mixed = Frame::extend(Some(&first), &[1, 0, 1], None, ctx)?;
+                let other = Frame::extend(Some(&sibling), &[1, 0, 1], None, ctx)?;
+                for (source, dimensions, frame) in [
+                    (&another, &owners, &mixed),
+                    (&fact, &replacements, &mixed),
+                    (&fact, &owners, &other),
+                    (&fact, &owners, &first),
+                ] {
+                    let error = Input::new(source, dimensions, frame, &[], ctx)?
+                        .validate_after(Some(proof), &columns[..1], &[], None, ctx)
+                        .err()
+                        .expect("validation must be tied to its owners");
+                    assert!(
+                        error.to_string().contains("different parent or source"),
+                        "{error}"
+                    );
+                }
+                // The original check of a says nothing about the newly requested b.
+                let mut later = Input::new(&fact, &owners, &mixed, &[], ctx)?;
+                let error = later
+                    .validate_after(Some(proof), &columns, &[], None, ctx)
+                    .err()
+                    .expect("b has an invalid value");
+                assert!(error.to_string().contains("finite"), "{error}");
+                let subset = Frame::extend(Some(&first), &[0, 0], None, ctx)?;
+                Input::new(&fact, &owners, &subset, &[], ctx)?.validate_after(
+                    Some(proof),
+                    &columns,
+                    &[],
+                    None,
+                    ctx,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
 
     #[test]
     #[cfg(debug_assertions)]

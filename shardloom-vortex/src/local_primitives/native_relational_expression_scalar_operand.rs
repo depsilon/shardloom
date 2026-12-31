@@ -24,6 +24,16 @@ pub(in crate::local_primitives) fn evaluate(
     let Some((literal, array, literal_left)) = operands(left, right) else {
         return Ok(None);
     };
+    if matches!(expression.dtype, DType::Decimal(..)) {
+        return super::super::decimal::with_literal(
+            expression,
+            input,
+            context,
+            completed,
+            (literal, array, literal_left),
+            op,
+        );
+    }
     let Some(value) = admit(literal, array, &expression.dtype, op) else {
         return Ok(None);
     };

@@ -10,8 +10,14 @@ mod tests;
 
 enum Prior<'a> {
     Probe(&'a [usize]),
-    Slice { parent: &'a Frame<'a>, start: usize },
-    Gather(ReservedVec<Option<ReservedVec<usize>>>),
+    Slice {
+        parent: &'a Frame<'a>,
+        start: usize,
+    },
+    Gather {
+        parent: &'a Frame<'a>,
+        rows: ReservedVec<Option<ReservedVec<usize>>>,
+    },
 }
 
 /// The join lends positions until its flush callback returns. An absent
@@ -28,11 +34,25 @@ fn absent() -> shardloom_core::ShardLoomError {
 }
 
 impl<'a> Frame<'a> {
+    #[cfg(test)]
     pub(in crate::local_primitives) fn extend(
         parent: Option<&'a Frame<'a>>,
         parents: &'a [usize],
         right: Option<&'a [usize]>,
         context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        Self::select(parent, parents, right, context, |_| true)
+    }
+
+    /// Retain previous coordinates only for live keys and measures. A slice
+    /// already borrows its parent for free. For a gather we still have to
+    /// prove every parent ordinal even if the last consumer needs no source.
+    pub(in crate::local_primitives) fn select(
+        parent: Option<&'a Frame<'a>>,
+        parents: &'a [usize],
+        right: Option<&'a [usize]>,
+        context: &NativeExecutionContext<'_>,
+        needed: impl Fn(usize) -> bool,
     ) -> Result<Self> {
         context.check_cancelled()?;
         if right.is_some_and(|right| right.len() != parents.len()) {
@@ -60,7 +80,12 @@ impl<'a> Frame<'a> {
         } else {
             let mut rows = ReservedVec::new(context.memory())?;
             rows.reserve(right_index)?;
+            let mut checked = false;
             for source in 0..right_index {
+                if !needed(source) {
+                    rows.values.push(None);
+                    continue;
+                }
                 let Some(previous) = parent.positions(source)? else {
                     rows.values.push(None);
                     continue;
@@ -73,9 +98,18 @@ impl<'a> Frame<'a> {
                     }
                     selected.values.push(*previous.get(row).ok_or_else(absent)?);
                 }
+                checked = true;
                 rows.values.push(Some(selected));
             }
-            Prior::Gather(rows)
+            if !checked {
+                for chunk in parents.chunks(1024) {
+                    context.check_cancelled()?;
+                    if chunk.iter().any(|&row| row >= parent.len()) {
+                        return Err(absent());
+                    }
+                }
+            }
+            Prior::Gather { parent, rows }
         };
         Ok(Self {
             right,
@@ -83,6 +117,32 @@ impl<'a> Frame<'a> {
             right_index,
             prior,
         })
+    }
+
+    /// Every parent contributes exactly one match in the original order.
+    /// Borrow its complete interval without constructing identity positions.
+    pub(in crate::local_primitives) fn append(
+        parent: &'a Frame<'a>,
+        right: &'a [usize],
+    ) -> Result<Self> {
+        if right.len() != parent.len() {
+            return Err(failed("match coordinate lengths differ"));
+        }
+        Ok(Self {
+            right: Some(right),
+            rows: right.len(),
+            right_index: parent.right_index.checked_add(1).ok_or_else(absent)?,
+            prior: Prior::Slice { parent, start: 0 },
+        })
+    }
+
+    pub(super) fn selects(&self, expected: &Frame<'_>) -> bool {
+        match self.prior {
+            Prior::Probe(_) => false,
+            Prior::Slice { parent, .. } | Prior::Gather { parent, .. } => {
+                std::ptr::eq(parent, expected)
+            }
+        }
     }
 
     pub(in crate::local_primitives) fn len(&self) -> usize {
@@ -111,7 +171,7 @@ impl<'a> Frame<'a> {
                     offset = offset.checked_add(*start).ok_or_else(absent)?;
                     frame = parent;
                 }
-                Prior::Gather(rows) => {
+                Prior::Gather { rows, .. } => {
                     break rows.values[source]
                         .as_ref()
                         .map(|rows| rows.values.as_slice());

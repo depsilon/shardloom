@@ -372,6 +372,57 @@ fn direct_join_aggregate_both_orders_aliases_and_batches_keep_exact_groups() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn checked_parent_fields_survive_aliases_and_duplicate_matches() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let amounts = [2., 3., 4., 6., 7., 8., 9.].map(Some);
+    for reverse in [false, true] {
+        for alias in [false, true] {
+            let prepared = prepare_values(
+                star(reverse, alias, "sum"),
+                true,
+                false,
+                MemoryColumnValues::Float64(&amounts),
+            );
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let observation = Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let counts = observation.finish();
+            let work = result
+                .execution
+                .native_io_certificate
+                .join_work
+                .direct_aggregate;
+            assert_eq!(work.aggregate_rows, 6);
+            assert_eq!(work.source_batches_declined, 0);
+            assert_eq!(counts.join_output_rows, 0);
+            assert_eq!(
+                json_rows(&result)
+                    .iter()
+                    .map(|row| row["total"].as_f64().unwrap())
+                    .collect::<Vec<_>>(),
+                [8., 4., 18.]
+            );
+            let first_matches = work.match_rows - work.aggregate_rows;
+            // Each first-stage match validates its payload, including rows
+            // that later disappear. Fanout cannot introduce another value.
+            assert_eq!(
+                counts.join_probe_value_visits, first_matches,
+                "{reverse}/{alias}"
+            );
+            assert!(result.execution.native_io_certificate.is_certified());
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
+}
+
 #[test]
 fn direct_join_aggregate_duplicate_dimension_preserves_every_match() {
     for reverse in [false, true] {

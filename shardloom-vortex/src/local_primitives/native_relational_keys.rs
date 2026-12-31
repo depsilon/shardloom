@@ -27,7 +27,7 @@ mod nested;
 
 #[path = "native_relational_key_cache.rs"]
 mod cache;
-pub(super) use cache::{BatchIdentities, KeyLookupCache};
+pub(super) use cache::{BatchIdentities, IntegerGroups, KeyLookupCache};
 
 #[path = "native_relational_key_view.rs"]
 mod key_view;
@@ -1182,24 +1182,33 @@ impl DecimalColumn {
     }
 
     /// Preserve the scalar accessor's first error and skip null storage.
-    /// Dispatch once for the borrowed Vortex coefficient buffer.
+    /// A stricter caller bound can end a run early. Return the first
+    /// unconsumed, validated coefficient for the ordered accumulator.
     pub(super) fn visit_coefficients(
         &self,
         rows: std::ops::Range<usize>,
+        limit: u128,
         mut visit: impl FnMut(usize, i128),
-    ) -> Result<()> {
+    ) -> Result<Option<(usize, i128)>> {
         let max_magnitude = self.max_magnitude();
+        debug_assert!(limit <= max_magnitude);
         let all_valid = self.valid.all_true();
         vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
             let values = self.values.buffer::<D>();
             for row in rows {
                 if all_valid || self.valid.value(row) {
-                    let value = Self::coefficient(DecimalValue::from(values[row]), max_magnitude)?;
-                    visit(row, value);
+                    let stored = DecimalValue::from(values[row]);
+                    if let Some(value) = stored.cast::<i128>()
+                        && value.unsigned_abs() <= limit
+                    {
+                        visit(row, value);
+                    } else {
+                        return Ok(Some((row, Self::coefficient(stored, max_magnitude)?)));
+                    }
                 }
             }
         });
-        Ok(())
+        Ok(None)
     }
 
     /// Dispatch once per predicate word and check only live coefficients. A

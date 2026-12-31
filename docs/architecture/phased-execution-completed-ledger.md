@@ -23,6 +23,303 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 inherited match checks on December 30
+
+- [x] [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).
+  A checked frame can lend validation to its own descendants.
+  The gather checks all parent ordinals, even if no previous source is
+  retained. All 444 answers and 240 independent multi-stage and grouped
+  join controls passed. The 111 Parquet workflows fell from 4.428131 to
+  4.406987 s. IPC returned near the earlier reference, with 47 of 111
+  calls faster than that build. The single-pass figures do not establish
+  a causal link between the IPC change and the join logic.
+
+#### Item 20 bound filter terms on December 30
+
+- [x] [Bound filter terms](../benchmarks/overall-workload-2026-12-22/shared-bound-filter-terms/README.md).
+  The binder now exposes eligible bounds before applying a shared
+  comparison mask within one filter. All 384 range controls and 444
+  workload answers matched. The 111 Parquet workflows fell from
+  4.461359 to 4.428131 s. The date-range join improved on all four
+  inputs. IPC engine time rose 307.393 ms overall, including wider
+  scans and point reads without mixed predicates. Keep the readings
+  and use the next scheduled pass to check persistence.
+
+#### Item 20 packed join ranks on December 30
+
+- [x] [Packed join ranks](../benchmarks/overall-workload-2026-12-22/shared-shared-packed-rank/README.md).
+  Kept the compact bitmap and exact group ordinals. At stride 19
+  the 257-key directory needs 768 bytes. All 288 held-out join
+  answers matched, including the sparse controls. The 111 Parquet
+  workflows fell from 4.483146 to 4.461359 s. All 444 answers
+  matched and engine time fell on each input. The paired report
+  keeps each regression, input identity and native reservation peak.
+
+#### Item 20 matched calendar groups on December 30
+
+- [x] [Matched calendar groups](../benchmarks/overall-workload-2026-12-22/shared-matched-calendar-groups/README.md).
+  All 444 answers and 96 independent calendar cases passed. Q09
+  sent 261,393 final matches directly to grouping on every input.
+  It used 584.714 ms more engine time combined. The full Parquet
+  workflow took 102.866 ms more. Drop the candidate and retain
+  the prior bounded ordered index.
+
+#### Item 20 bounded ordered index on December 30
+
+- [x] [Bounded ordered index](../benchmarks/overall-workload-2026-12-22/shared-bounded-ordered-index/README.md).
+  Fit ordered keys and duplicate offsets in one grant. A complete
+  bitmap can satisfy a request that cannot store sorted keys.
+  The parent failed both low-budget cases. Larger controls preserved
+  all 288 ordered directories. All 444 answers matched. Keep the fix
+  despite the 31.987 ms Parquet workflow increase.
+
+#### Item 20 ordered probe masks on December 30
+
+- [x] [Ordered probe masks](../benchmarks/overall-workload-2026-12-22/shared-ordered-probe-masks/README.md).
+  Keep the current probe and scan implementation. All 444 answers
+  matched. Word-level intersections kept the original key and mask
+  coordinates in 300 combinations. The complete Parquet decision
+  rose by 11.847 ms. The four-input engine total fell by 108.325 ms.
+  The [retained comparison](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/comparison.md)
+  ranks the positive gaps without offsetting them against wins.
+
+#### Item 20 compact ordered keys on December 30
+
+- [x] [Compact ordered keys](../benchmarks/overall-workload-2026-12-22/shared-compact-ordered-keys/README.md).
+  Drop the general index preference after the 111 Parquet calls
+  rose by 18.316 ms. The four inputs passed 444 answers and the
+  288 independent controls preserved build counts. Separate the
+  denied grant from the general preference.
+
+#### Item 20 complete dimension matches on December 30
+
+- [x] [Complete dimension matches](../benchmarks/overall-workload-2026-12-22/shared-complete-dimension-matches/README.md).
+  Retain the complete inner lookup across a repeated dimension.
+  All 444 answers and 192 independent joins passed. Parquet SQL
+  through Arrow fell by 34.540 ms. Across four inputs the engine
+  saved 178.276 ms. CPU measurements remained paused.
+
+#### Item 20 bounds across row comparisons on December 30
+
+- [x] [Bounds across row comparisons](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md).
+  Drop after the Parquet workflows rose by 3.637 ms. All 444 answers
+  and 192 independent controls agreed. Q12 used 100.496 ms less engine
+  time across four inputs. The control still indexed 1,220,000 keys.
+  Revisit only with a different mechanism and a matching control.
+
+#### Item 20 repeated probe measures on December 30
+
+- [x] [Repeated probe measures](../benchmarks/overall-workload-2026-12-22/shared-repeated-probe-measures/README.md).
+  Drop. All 444 answers passed. The 240 independent joins preserved
+  answers, match counts and validation counts. The skewed fanout
+  improved on three inputs. Parquet's 111 workflows rose by 31.427 ms.
+  Keep the previous reference and require a different mechanism before
+  trying this again.
+
+#### Item 20 branch domains before joins on December 30
+
+- [x] [Branch domains before joins](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
+  A complete set of typed alternatives can restrict one validated
+  join input before indexing. The other input needs no equality list.
+  Three inputs indexed 5,880 of 166,000 keys on the mixed-range control.
+  Direct Vortex kept the original count. All 444 answers passed and the
+  111 Parquet workflows saved 96.021 ms. Retain.
+
+#### Item 20 exact duplicate join contributions on December 30
+
+- [x] [Exact duplicate join contributions](../benchmarks/overall-workload-2026-12-22/shared-duplicate-join-contributions/README.md).
+  All 444 answers matched. The Parquet workflow improved by 5.064 ms.
+  The skewed Parquet fanout join saved 44.0 ms of engine time. The
+  other inputs did not share that gain. Four-input engine time rose
+  140.861 ms. Both builds passed 240 additional queries, including
+  controls for duplicate keys, NULLs and changing input order.
+  Keep the checked pair walk whenever factoring could hide an error.
+
+#### Item 20 integer groups across match frames on December 30
+
+- [x] [Integer groups across match frames](../benchmarks/overall-workload-2026-12-22/shared-matched-integer-pairs/README.md).
+  Retain after 444 correct answers and a 2.555 ms Parquet workflow
+  gain. Two grouped star joins saved 227.323 ms in the engine over
+  four inputs. Direct Vortex rose by 29.435 ms overall. On independent
+  data all 48 controls agreed across builds, including match counts
+  and validation. Reuse the existing group owner's learned ordinals
+  with fresh bindings. Drop optional state on memory pressure.
+
+#### Item 20 composed decimal arithmetic on December 30
+
+- [x] [Composed decimal arithmetic](../benchmarks/overall-workload-2026-12-22/shared-composed-decimal-arithmetic/README.md).
+  Drop. The combined expression removed one temporary column and
+  preserved the first checked error. All 444 answers matched, but
+  the Parquet workflow rose by 79.791 ms. Retain carried group keys.
+
+#### Item 20 filtered region reads on December 30
+
+- [x] [Filtered region reads](../benchmarks/overall-workload-2026-12-22/shared-shared-filtered-region-reads/README.md).
+  Drop. All 444 answers matched. ORC lookups saved 23.022 ms, but
+  the Parquet workflow rose by 27.484 ms. The reader excluded exactly
+  222 nonmatching rows across 128 grouping controls. Keep carried
+  group keys as the reference.
+
+#### Item 20 ranked source ordinals on December 30
+
+- [x] [Ranked source ordinals](../benchmarks/overall-workload-2026-12-22/shared-ranked-source-ordinals/README.md).
+  Verified all 444 answers. A sparse Parquet control copied 2,278
+  fewer bytes. The complete Parquet workflow rose by 198.091 ms.
+  Drop the trial and keep the carried group keys reference.
+
+#### Item 20 sliced group keys on December 30
+
+- [x] [Sliced group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-key-slices/README.md).
+  All 444 answers matched. The direct Vortex control grouped 25,298
+  rows with the same match and validation counts as the other inputs.
+  The complete Parquet workflow rose by 19.569 ms. Drop this trial.
+
+#### Item 20 carried group keys on December 30
+
+- [x] [Carried group keys](../benchmarks/overall-workload-2026-12-22/shared-carried-group-keys/README.md).
+  All 444 answers matched. Parquet SQL through Arrow fell by 19.669 ms.
+  The native controls verify the carried keys. Python Vortex still
+  declined the sliced date key. Preserve that gap as a separate control.
+
+#### Item 20 exact source integer aggregates on December 30
+
+- [x] [Exact source integer aggregates](../benchmarks/overall-workload-2026-12-22/shared-exact-source-integer-aggregates/README.md).
+  Require a held source and exact signed facts across all requested
+  measures. The consumer uses ordinary aggregate finalization. All 444
+  answers matched. Parquet SQL through Arrow fell by 21.547 ms. The
+  independent 32-column ORC control read zero payload bytes.
+
+#### Item 20 typed temporal scans on December 30
+
+- [x] [Typed temporal scans](../benchmarks/overall-workload-2026-12-22/shared-typed-temporal-scans/README.md).
+  The scan follows bound aliases and logical temporal types.
+  Nine separate Vortex statements delivered 24,111,089 rows across
+  their scans instead of 47,499,870. The ORC reader now declines
+  missing date endpoints. Incorrect raw predicate types, restricted
+  temporal values, missing statistics, sparse and dense cases are
+  covered. The 444 answers matched. Parquet SQL through Arrow fell
+  from 4.905698 to 4.630555 s. Engine totals fell on all inputs.
+  The worker measurement pause continues.
+
+#### Item 20 shared integer match domains on December 30
+
+- [x] [Shared integer match domains](../benchmarks/overall-workload-2026-12-22/shared-integer-match-domains/README.md).
+  Shared integer validation and repeated build keys now consume the
+  same complete owner proof. All 444 answers matched. Parquet SQL
+  through Arrow fell by 22.262 ms and direct Vortex engine time fell by
+  291.789 ms. Vortex TPC-H rose by 226.518 ms. Keep this build and
+  test earlier typed filtering separately.
+
+#### Item 20 shared ranked stripe selection on December 29
+
+- [x] [Shared ranked stripe selection](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md).
+  The ORC reader used shared winning positions, skipped empty stripes
+  and consumed complete unselected integer runs without unpacking them.
+  The ORC engine total fell by 248.342 ms. All 444 answers matched.
+  The Parquet workflow rose by 18.738 ms. Drop under the existing rule.
+
+#### Item 20 checked decimal pages on December 29
+
+- [x] [Checked decimal pages](../benchmarks/overall-workload-2026-12-22/shared-checked-decimal-pages/README.md).
+  Retained against the integrated parent with 444 matching answers.
+  The Parquet workflow fell 53.297 ms and is still 25.563 ms above
+  the short-page observation. Independent wide sums already visited
+  each input once. For small coefficients declared at precision 38,
+  the controlled 4,096-row example now makes four partial merges.
+
+#### Item 20 integrated workload control on December 29
+
+- [x] [Integrated workload control](../benchmarks/overall-workload-2026-12-22/shared-integrated-control/README.md).
+  All 444 answers passed. The integrated build retained the existing
+  execution code. Preserve the recorded loss against the earlier
+  short-page build and use this measured integrated parent for the
+  new work. Worker profiling remains paused.
+
+#### Item 20 shared sink ownership on December 29
+
+- [x] The [fanout control](../../python/tests/native_columnar_fanout_cases.py)
+  compared a single output with all four outputs for each of four
+  inputs and five public interfaces. Forty requests produced 100
+  files. Readback used a fresh session without the original source.
+  PyArrow independently checked the 60 compatibility files. Source
+  work stayed the same when the number of sinks increased.
+- [x] The [writer tests](../../shardloom-vortex/src/local_primitive_relational_bulk_writer_tests.rs)
+  verify the schema charge remains until the final owner releases it.
+  The failure checks cover target admission, cancellation, publication
+  and later output refusal. Keep the existing writer. No timing claim.
+  The Vortex rank and payload reads are separate. Check the overlap
+  in their projected keys under the selective operator work.
+
+#### Item 20 first claim publication on December 29
+
+- [x] [First claim publication](../benchmarks/overall-workload-2026-12-22/shared-first-claim-publication/README.md).
+  All 444 answers matched. The 111 Parquet workflows took
+  34.481 ms longer. The isolated release build passed after the
+  guard stopped an earlier build before any timing. Keep the
+  short-page build.
+
+#### Item 20 balanced worker claims on December 29
+
+- [x] [Balanced worker claims](../benchmarks/overall-workload-2026-12-22/shared-balanced-claims/README.md).
+  All 444 answers passed. The 111 Parquet workflows took
+  61.041 ms longer. Keep the short-page build. The two larger
+  Parquet worker grants read each physical group once.
+
+#### Item 20 membership coordinates on December 29
+
+- [x] [Membership coordinates](../benchmarks/overall-workload-2026-12-22/shared-membership-coordinates/README.md).
+  Each build matched 224 separate SQL controls. All 444 workload
+  answers passed. The 111 Parquet workflows took 80.865 ms longer.
+  Keep the short-page build. Proceed to worker scheduling and
+  memory. CPU studies remain paused.
+
+#### Item 20 window boundaries on December 29
+
+- [x] [Window boundaries](../benchmarks/overall-workload-2026-12-22/shared-window-boundaries/README.md).
+  Each build matched 80 separate window controls. All 444 workload
+  answers matched. The 111 Parquet workflows took 106.778 ms longer.
+  Keep the short-page build. CPU studies remain paused.
+
+#### Item 20 nullable integer blocks on December 29
+
+- [x] [Nullable integer blocks](../benchmarks/overall-workload-2026-12-22/shared-nullable-integer-blocks/README.md).
+  Both builds passed 128 separate SQL checks with masks, runs,
+  segment exclusions, first use and repeat calls. All 444 workload
+  answers matched. The 111 Parquet workflows took 28.432 ms longer.
+  Keep the short-page build. CPU studies remain paused.
+
+#### Item 20 bounded winner order on December 29
+
+- [x] [Bounded winner order](../benchmarks/overall-workload-2026-12-22/shared-bounded-winner-order/README.md).
+  The retained and candidate builds passed 128 separate SQL checks
+  each. The native tests checked replay, bounds, order and memory.
+  The 111 Parquet workflows took 26.973 ms longer. Continue from
+  the short-page build. CPU studies remain paused.
+
+#### Item 20 covered filter keys on December 29
+
+- [x] [Covered filter keys](../benchmarks/overall-workload-2026-12-22/shared-covered-filter-keys/README.md).
+  The 160 separate public results per build agreed with the reference.
+  Only the explicitly preloaded control proved fewer key reads. The
+  full Parquet workflow lost 12.027 ms. Keep the short-page build
+  and continue with Top-K. CPU studies remain paused.
+
+#### Item 20 composite keys and masks on December 29
+
+- [x] [Composite keys and masks](../benchmarks/overall-workload-2026-12-22/shared-composite-keys-and-masks/README.md).
+  All 444 answers matched. Keeping single-key grouping unchanged
+  reduced the increase there to 9.017 ms. Drop the split because
+  complete Parquet time rose by 118.503 ms. Continue with lookups
+  and filters on the short-page build. CPU measurements stay paused.
+
+#### Item 20 grouped keys and masks on December 29
+
+- [x] [Grouped keys and masks](../benchmarks/overall-workload-2026-12-22/shared-grouped-keys-and-masks/README.md).
+  All 444 answers passed. Drop the combined trial. Conditional
+  measures and mixed keys improved on each input, while the
+  111 Parquet workflows took 33.294 ms longer. Continue with
+  shared lookups and filters. CPU measurements remain paused.
+
 #### Item 20 short page cutoffs on December 29
 
 - [x] [Short page cutoffs](../benchmarks/overall-workload-2026-12-22/shared-short-page-cutoffs/README.md).

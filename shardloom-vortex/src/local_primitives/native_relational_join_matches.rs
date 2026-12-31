@@ -50,9 +50,39 @@ type MatchConsumer<'a> = dyn FnMut(&[usize], BuildRows<'_>) -> Result<()> + 'a;
 
 /// An input page ends even when no probe found a match. A duplicate
 /// chain can fill several output pages before that boundary.
-pub(in crate::local_primitives) enum MatchEvent {
+pub(in crate::local_primitives) enum MatchEvent<'a> {
     Pair(usize, Option<usize>),
+    /// One exact lookup. Keep the sealed entry intact until its consumer
+    /// has decided whether it needs physical rows in duplicate order.
+    Bucket {
+        probe: usize,
+        index: &'a RowIndex,
+        entry: usize,
+    },
     End,
+}
+
+impl MatchEvent<'_> {
+    #[inline]
+    pub(in crate::local_primitives) fn pairs(
+        self,
+        mut emit: impl FnMut(usize, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Pair(probe, build) => emit(probe, build),
+            Self::Bucket {
+                probe,
+                index,
+                entry,
+            } => {
+                for build in index.rows(entry)? {
+                    emit(probe, Some(build))?;
+                }
+                Ok(())
+            }
+            Self::End => Err(failed("join page boundary supplied as a match")),
+        }
+    }
 }
 
 enum BuildBuffer {
@@ -201,6 +231,15 @@ impl Join<'_> {
         }
     }
 
+    /// A full build retains batches prepared from this exact, ordered key list.
+    /// Summary indexes can represent another domain and have no such owner.
+    pub(in crate::local_primitives) fn retained_key(&self, name: &str) -> Option<usize> {
+        if !self.build_finished || self.summary.is_some() {
+            return None;
+        }
+        self.spec.right_keys.iter().position(|key| key == name)
+    }
+
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {
         &self.right
     }
@@ -250,14 +289,71 @@ impl Join<'_> {
             batch_rows,
             integer.as_ref(),
             |event| match event {
-                MatchEvent::Pair(position, ordinal) => {
-                    emit(&mut parents.values, &mut right, position, ordinal, consume)
-                }
                 MatchEvent::End => {
                     right.flush(&mut parents.values, self.right.rows(), context, consume)
                 }
+                matches => matches.pairs(|position, ordinal| {
+                    emit(&mut parents.values, &mut right, position, ordinal, consume)
+                }),
             },
         )
+    }
+
+    /// A later inner stage can resolve each prior row to one physical
+    /// build position. Even one NULL, miss or ambiguous key prevents
+    /// preserving the parent frame. Entry numbers can differ from row
+    /// numbers when the build contains NULL gaps or was reordered.
+    pub(in crate::local_primitives) fn map_complete_keys(
+        &self,
+        parts: &super::super::native_relational_keys::SegmentedKeys,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ReservedVec<u32>>> {
+        use super::super::{
+            native_capacity::{bytes, has_headroom},
+            native_relational_matches::Operand,
+        };
+
+        if !self.lends_unrestricted_positions()
+            || !self.spec.unique_inner(&self.index)
+            || !self.spec.needs_build_columns()
+            || rows == 0
+            || !has_headroom(context.memory(), bytes::<u32>(rows)?)
+        {
+            return Ok(None);
+        }
+        let Some(directory) = self.integer.directory() else {
+            return Ok(None);
+        };
+        let Some(values) = Operand::source(parts, rows)? else {
+            return Ok(None);
+        };
+        let Some(mut map) = ReservedVec::try_with_capacity(context.memory(), rows)? else {
+            return Ok(None);
+        };
+        for row in 0..rows {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let Some(entry) = values.value(row)?.and_then(|key| directory.entry(key)) else {
+                return Ok(None);
+            };
+            let physical = self.index.unique_match(entry)?;
+            if physical >= self.right.rows() {
+                return Err(failed("match source ordinal exceeds its native column"));
+            }
+            let Ok(physical) = u32::try_from(physical) else {
+                return Ok(None);
+            };
+            map.values.push(physical);
+        }
+        context.check_cancelled()?;
+        Ok(Some(map))
+    }
+
+    pub(in crate::local_primitives) fn duplicate_entries(&self) -> Option<usize> {
+        (self.build_finished && self.summary.is_none() && self.index.has_duplicates())
+            .then(|| self.index.unique_rows())
     }
 
     /// Only the sealed integer directory proves that a later key in the same
@@ -268,7 +364,7 @@ impl Join<'_> {
         left: &super::Batch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        visit: impl FnMut(MatchEvent) -> Result<()>,
+        visit: impl FnMut(MatchEvent<'_>) -> Result<()>,
     ) -> Result<bool> {
         if !self.supplies_positions()
             || !matches!(self.spec.kind, Kind::Inner | Kind::Left)
@@ -290,7 +386,7 @@ impl Join<'_> {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         integer: Option<&super::integer::Probe<'_>>,
-        mut visit: impl FnMut(MatchEvent) -> Result<()>,
+        mut visit: impl FnMut(MatchEvent<'_>) -> Result<()>,
     ) -> Result<()> {
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
@@ -299,14 +395,7 @@ impl Join<'_> {
         for start in (0..left.len()).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = start.saturating_add(batch_rows).min(left.len());
-            self.consume_equijoin(
-                left,
-                start..end,
-                context,
-                integer,
-                probe_only,
-                &mut |row, build| visit(MatchEvent::Pair(row, build)),
-            )?;
+            self.consume_equijoin(left, start..end, context, integer, probe_only, &mut visit)?;
             visit(MatchEvent::End)?;
         }
         context.check_cancelled()

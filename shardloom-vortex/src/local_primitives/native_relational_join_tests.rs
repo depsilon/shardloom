@@ -35,6 +35,79 @@ mod output_tests;
 mod integer_tests;
 
 #[test]
+fn carried_domains_borrow_the_sealed_key_and_preserve_unrelated_selection() {
+    use crate::local_primitives::{
+        native_relational_keys::{Cell, KeyColumn},
+        native_relational_matches::Source,
+    };
+    use vortex::encodings::fastlanes::BitPackedData;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = spec(Kind::Inner);
+            let mut join = Join::new(&binding, context.memory())?;
+            let mut execution = context.native_session().create_execution_ctx();
+            let fields = ["id", "key"].map(|name| {
+                (
+                    name.to_owned(),
+                    DType::Primitive(PType::U64, Nullability::Nullable),
+                )
+            });
+            for i in [0_u64, 2] {
+                let mut packed = |n| {
+                    let input =
+                        PrimitiveArray::from_option_iter([Some(n), None, Some(n + 1)]).into_array();
+                    BitPackedData::encode(&input, 4, &mut execution)
+                        .unwrap()
+                        .into_array()
+                };
+                let array = StructArray::from_fields(&[("key", packed(i)), ("id", packed(i + 8))])
+                    .unwrap()
+                    .into_array();
+                join.build(array, context, 3)?;
+            }
+            assert!(join.retained_key("key").is_none());
+            join.finish_build(None, context)?;
+            assert_eq!(join.retained_key("key"), Some(0));
+            let source = Source::try_build(&fields, &join, context, |_| false)?.unwrap();
+            assert!(source.validated(0, 6).is_none());
+            assert!(source.validated(1, 5).is_none());
+            let keys = source.validated(1, 6).unwrap();
+            for (start, batch) in join.right_table().batches() {
+                let KeyColumn::Numeric(original) = batch.key(0)? else {
+                    unreachable!()
+                };
+                let (KeyColumn::Numeric(borrowed), pos) = keys.locate(start)? else {
+                    unreachable!()
+                };
+                assert_eq!(pos, 0);
+                assert_eq!(
+                    original.primitive().as_slice::<u64>().as_ptr(),
+                    borrowed.primitive().as_slice::<u64>().as_ptr()
+                );
+            }
+            let selected =
+                Source::try_build(&fields, &join, context, |column| column == 1)?.unwrap();
+            assert!(selected.validated(1, 6).is_none());
+            drop(join);
+            for (row, expected) in [
+                (5, Cell::NonnegativeInteger(3)),
+                (1, Cell::Null),
+                (3, Cell::NonnegativeInteger(2)),
+                (0, Cell::NonnegativeInteger(0)),
+            ] {
+                let (column, local) = keys.locate(row)?;
+                assert_eq!(column.cell(local)?, expected);
+            }
+            assert!(keys.locate(6).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn retained_build_narrows_ranges_once_and_keeps_transfer_credits() {
     use std::sync::Arc;
     use vortex::array::arrays::{Primitive, Struct};

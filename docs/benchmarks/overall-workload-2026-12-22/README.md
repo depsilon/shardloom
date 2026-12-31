@@ -1,10 +1,18 @@
 # Overall workload, December 22
 
-The [Short page cutoffs](shared-short-page-cutoffs/README.md) build is the
-current four-input reference. The [timing table](shared-short-page-cutoffs/timings.md)
+The [Inherited match checks](shared-inherited-match-checks/README.md) build is the
+current four-input reference. The [timing table](shared-inherited-match-checks/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
 across all four engines. Every row below keeps the original timing
 decision and links to its own parent and measurements.
+
+The [latest paired comparison](shared-inherited-match-checks/comparison.md)
+reports every change and the remaining positive gaps by family.
+The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
+the retained index change with its direct parent across all four inputs.
+The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
+pairs all 444 observations through the complete dimension change and
+ranks remaining gaps without subtracting faster queries.
 
 | Change | Parent | Parquet engine, s | Parquet SQL through Arrow, s | Outcome |
 | --- | --- | ---: | ---: | --- |
@@ -114,6 +122,39 @@ decision and links to its own parent and measurements.
 | [Boolean result words](shared-boolean-result-words/README.md) | Ordered witness marks | 4.514699 | 4.914316 | Retain |
 | [Borrowed text segments](shared-borrowed-text-segments/README.md) | Boolean result words | 4.635204 | 5.053445 | Drop |
 | [Short page cutoffs](shared-short-page-cutoffs/README.md) | Boolean result words | 4.507986 | 4.902397 | Retain |
+| [Grouped keys and masks](shared-grouped-keys-and-masks/README.md) | Short page cutoffs | 4.526944 | 4.935691 | Drop |
+| [Composite keys and masks](shared-composite-keys-and-masks/README.md) | Short page cutoffs | 4.603417 | 5.020901 | Drop |
+| [Covered filter keys](shared-covered-filter-keys/README.md) | Short page cutoffs | 4.510159 | 4.914424 | Drop |
+| [Bounded winner order](shared-bounded-winner-order/README.md) | Short page cutoffs | 4.529308 | 4.929371 | Drop |
+| [Nullable integer blocks](shared-nullable-integer-blocks/README.md) | Short page cutoffs | 4.518753 | 4.930830 | Drop |
+| [Window boundaries](shared-window-boundaries/README.md) | Short page cutoffs | 4.603146 | 5.009176 | Drop |
+| [Membership coordinates](shared-membership-coordinates/README.md) | Short page cutoffs | 4.576318 | 4.983263 | Drop |
+| [Balanced worker claims](shared-balanced-claims/README.md) | Short page cutoffs | 4.563346 | 4.963438 | Drop |
+| [First claim publication](shared-first-claim-publication/README.md) | Short page cutoffs | 4.537010 | 4.936879 | Drop |
+| [Integrated workload control](shared-integrated-control/README.md) | Short page cutoffs | 4.574243 | 4.981257 | Integrated control, loss preserved |
+| [Checked decimal pages](shared-checked-decimal-pages/README.md) | Integrated workload control | 4.527859 | 4.927960 | Retain |
+| [Shared ranked stripe selection](shared-ranked-stripe-selection/README.md) | Checked decimal pages | 4.548268 | 4.946698 | Drop |
+| [Shared integer match domains](shared-integer-match-domains/README.md) | Checked decimal pages | 4.506898 | 4.905698 | Retain |
+| [Typed temporal scans](shared-typed-temporal-scans/README.md) | Shared integer match domains | 4.230018 | 4.630555 | Retain |
+| [Exact source integer aggregates](shared-exact-source-integer-aggregates/README.md) | Typed temporal scans | 4.215122 | 4.609008 | Retain |
+| [Carried group keys](shared-carried-group-keys/README.md) | Exact source integer aggregates | 4.199605 | 4.589339 | Retain |
+| [Sliced group keys](shared-carried-key-slices/README.md) | Carried group keys | 4.210307 | 4.608908 | Drop |
+| [Ranked source ordinals](shared-ranked-source-ordinals/README.md) | Carried group keys | 4.359209 | 4.787430 | Drop |
+| [Filtered region reads](shared-shared-filtered-region-reads/README.md) | Carried group keys | 4.217054 | 4.616823 | Drop |
+| [Composed decimal arithmetic](shared-composed-decimal-arithmetic/README.md) | Carried group keys | 4.267236 | 4.669129 | Drop |
+| [Integer groups across match frames](shared-matched-integer-pairs/README.md) | Carried group keys | 4.191155 | 4.586783 | Retain |
+| [Exact duplicate join contributions](shared-duplicate-join-contributions/README.md) | Integer groups across match frames | 4.180687 | 4.581720 | Retain |
+| [Branch domains before joins](shared-branch-join-domains/README.md) | Exact duplicate join contributions | 4.082498 | 4.485699 | Retain |
+| [Repeated probe measures](shared-repeated-probe-measures/README.md) | Branch domains before joins | 4.116278 | 4.517125 | Drop |
+| [Bounds across row comparisons](shared-crossed-source-filters/README.md) | Branch domains before joins | 4.089096 | 4.489335 | Drop |
+| [Complete dimension matches](shared-complete-dimension-matches/README.md) | Branch domains before joins | 4.053979 | 4.451159 | Retain |
+| [Compact ordered keys](shared-compact-ordered-keys/README.md) | Complete dimension matches | 4.070853 | 4.469475 | Drop |
+| [Ordered probe masks](shared-ordered-probe-masks/README.md) | Complete dimension matches | 4.060591 | 4.463006 | Drop |
+| [Bounded ordered index](shared-bounded-ordered-index/README.md) | Complete dimension matches | 4.082475 | 4.483146 | Keep memory fix · Timing drop |
+| [Matched calendar groups](shared-matched-calendar-groups/README.md) | Bounded ordered index | 4.186059 | 4.586012 | Drop |
+| [Packed join ranks](shared-shared-packed-rank/README.md) | Bounded ordered index | 4.062068 | 4.461359 | Retain |
+| [Bound filter terms](shared-bound-filter-terms/README.md) | Packed join ranks | 4.026145 | 4.428131 | Retain |
+| [Inherited match checks](shared-inherited-match-checks/README.md) | Bound filter terms | 4.008104 | 4.406987 | Retain |
 
 ### CPU and parallelism
 

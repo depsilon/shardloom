@@ -3,10 +3,8 @@
 
 use super::{KeyColumn, NativeExecutionContext, Result, SegmentedKeys, failed};
 use crate::local_primitives::native_capacity::{bytes, has_headroom};
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use crate::local_primitives::native_relational_matches::RepeatVisits;
+use std::sync::OnceLock;
 use vortex::array::{
     ArrayRef,
     arrays::{Chunked, chunked::ChunkedArrayExt},
@@ -15,7 +13,7 @@ use vortex::array::{
 
 #[derive(Default)]
 pub(super) struct Repeated {
-    observed: AtomicUsize,
+    observed: RepeatVisits,
     published: OnceLock<SegmentedKeys>,
 }
 
@@ -52,14 +50,7 @@ impl Repeated {
         } else {
             array.len()
         };
-        let prior = self
-            .observed
-            .try_update(Relaxed, Relaxed, |n| match n.cmp(&len) {
-                std::cmp::Ordering::Less => Some(n.saturating_add(matches).min(len)),
-                std::cmp::Ordering::Equal => len.checked_add(1),
-                std::cmp::Ordering::Greater => None,
-            });
-        if prior != Ok(len) {
+        if !self.observed.claim(matches, len) {
             return Ok(false);
         }
         let Some(segments) = (if integer {
@@ -118,24 +109,15 @@ fn bind(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<Option
     Ok((start == array.len()).then_some(columns))
 }
 
-/// Multiple independent gathers over many packed chunks otherwise enter a
-/// provider kernel for every touched chunk of every frame. A uniform,
-/// unpatched integer width has no value-level errors. Verify all physical
-/// extents and validity owners before decoding the immutable build once.
-/// Keep the exact logical width, including for signed arithmetic.
+/// Packed integer leaves and masks were proved with the match source.
+/// A small dictionary pays the live-code check only after measured reuse.
+/// Decode at the original width in both cases.
 fn integers(
     array: &ArrayRef,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<SegmentedKeys>> {
-    use crate::local_primitives::{
-        native_bitpacked, native_payload::resident_validity, vortex_error,
-    };
     use vortex::array::VortexSessionExecute as _;
-    use vortex::encodings::fastlanes::BitPacked;
 
-    let Some(chunks) = array.as_opt::<Chunked>() else {
-        return Ok(None);
-    };
     let width = array.dtype().as_ptype().byte_width();
     let Some(size) = array
         .len()
@@ -144,30 +126,13 @@ fn integers(
     else {
         return Ok(None);
     };
-    if !(2..=4096).contains(&chunks.nchunks()) || !has_headroom(context.memory(), size as u64) {
+    if !has_headroom(context.memory(), size as u64)
+        || (array.is::<vortex::array::arrays::Dict>()
+            && !crate::local_primitives::native_payload::covers_integer_dictionary(array, context)?)
+    {
         return Ok(None);
     }
-    let mut rows = 0usize;
-    for i in 0..chunks.nchunks() {
-        context.check_cancelled()?;
-        let part = chunks.chunk(i);
-        let Some(bits) = part.as_opt::<BitPacked>() else {
-            return Ok(None);
-        };
-        if part.dtype() != array.dtype()
-            || part.is_empty()
-            || !native_bitpacked::resident_blocks(&bits)
-            || !resident_validity(&part.validity().map_err(vortex_error)?)
-        {
-            return Ok(None);
-        }
-        rows = rows
-            .checked_add(part.len())
-            .ok_or_else(|| failed("packed build extent overflow"))?;
-    }
-    if rows != array.len() {
-        return Ok(None);
-    }
+    let rows = array.len();
     let Some(mut keys) = SegmentedKeys::try_with_capacity(context.memory(), 1)? else {
         return Ok(None);
     };

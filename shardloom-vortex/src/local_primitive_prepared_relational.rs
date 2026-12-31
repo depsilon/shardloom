@@ -1372,6 +1372,8 @@ struct Metrics<'a> {
     scans_started: Cell<u64>,
     scans_pruned: Cell<u64>,
     data_scans: Cell<u64>,
+    metadata_integer_columns: Cell<u64>,
+    metadata_integer_rows: Cell<u64>,
     table_batch_converted: Cell<bool>,
     file_scan_batching: Cell<FileScanBatching>,
     residual_batches: Cell<u64>,
@@ -2500,12 +2502,10 @@ impl PreparedVortexRelational {
         let direct = expansion.is_none() && parameter.is_none();
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if direct
-            && spec.is_scalar_count_all()
-            && let Some(rows) = metadata_count::source_count(input, metrics, context)?
+            && predicate.is_none()
+            && domain.is_none()
+            && let Some(aggregate) = metadata_count::complete(input, spec, metrics, context)?
         {
-            let mut aggregate =
-                native_relational_aggregate::Aggregate::new(spec, context.memory())?;
-            aggregate.add_metadata_count(rows, context)?;
             return aggregate.finish(context, batch_rows, consume);
         }
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]

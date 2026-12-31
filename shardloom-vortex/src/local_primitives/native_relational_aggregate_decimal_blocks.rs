@@ -10,6 +10,9 @@ use crate::local_primitives::{
 const ROWS: usize = 1024;
 const GROUPS: usize = 8;
 const LANES: usize = 4;
+// A wide declared precision need not preclude a narrow block. This limit
+// leaves almost half the signed range for an existing group total.
+const COEFFICIENT_LIMIT: u128 = (1 << 126) / ROWS as u128;
 
 #[derive(Default, Clone, Copy)]
 struct Partial {
@@ -45,17 +48,30 @@ pub(super) fn accumulate(
             context.check_cancelled()?;
             let end = start.saturating_add(ROWS).min(ordinals.len());
             let n = end - start;
-            let Some(bound) = maximum.checked_mul(n as u128) else {
-                break;
+            let (limit, bound) = match maximum.checked_mul(n as u128) {
+                Some(bound) if bound <= i128::MAX as u128 => (maximum, bound),
+                _ => (COEFFICIENT_LIMIT, COEFFICIENT_LIMIT * n as u128),
             };
             if !(0..groups).all(|g| output.total(g).admits_partial(bound, n)) {
                 break;
             }
-            output.consume(input, ordinals, start..end, groups)?;
+            if let Some((row, value)) =
+                output.consume(input, ordinals, start..end, groups, limit)?
+            {
+                // The preceding prefix has been committed. This coefficient
+                // may promote the state, including before later cancellation.
+                output.total(ordinals.at(row)).add(value, source)?;
+                #[cfg(all(test, debug_assertions))]
+                crate::local_primitives::native_relational_observation::record(|work| {
+                    work.decimal_sequential_adds += 1;
+                });
+                start = row + 1;
+                break;
+            }
             start = end;
         }
     }
-    // Only a complete block advances start. Keep the original per-value
+    // Continue at the first unconsumed row. Keep the original per-value
     // admission and error order for every remaining row.
     for row in start..ordinals.len() {
         if row.is_multiple_of(ROWS) {
@@ -93,9 +109,10 @@ impl Output<'_> {
         ordinals: &GroupOrdinals<'_>,
         rows: std::ops::Range<usize>,
         groups: usize,
-    ) -> Result<()> {
+        limit: u128,
+    ) -> Result<Option<(usize, i128)>> {
         let mut partials = [Partial::default(); GROUPS];
-        let result = input.visit_coefficients(rows.clone(), |row, value| {
+        let result = input.visit_coefficients(rows.clone(), limit, |row, value| {
             let partial = &mut partials[ordinals.at(row)];
             // Every lane, intermediate combination and group total is
             // bounded by the admitted absolute sum for this entire block.
@@ -114,12 +131,13 @@ impl Output<'_> {
                 });
             }
         }
-        result?;
+        let next = result?;
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|work| {
-            work.decimal_block_rows += rows.len() as u64;
+            let end = next.map_or(rows.end, |(row, _)| row);
+            work.decimal_block_rows += (end - rows.start) as u64;
         });
-        Ok(())
+        Ok(next)
     }
 }
 

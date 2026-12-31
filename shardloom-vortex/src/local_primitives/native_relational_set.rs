@@ -5,6 +5,7 @@ use super::{
     native_local_selection::{LocalSelection, OrderedSelection},
     native_relational_batch::{Batch, Gather, Table, failed},
     native_relational_index::{JoinKeys, Ordinals, RowIndex},
+    native_relational_keys::{IntegerGroups, KeyLookupCache},
     native_relational_rows::Rows,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -32,6 +33,7 @@ pub(super) use distinct::Contributions;
 enum Domain {
     Dictionary(EpochDomainMap),
     Mixed(Box<mixed::Directory>),
+    Matched(IntegerGroups),
     Contributions(Contributions),
 }
 
@@ -708,22 +710,22 @@ impl<'a> RowSet<'a> {
             )?;
             return Ok(Some(Domain::Mixed(directory)));
         }
-        let previous = match self.epoch_domain.take() {
-            Some(Domain::Contributions(coverage)) => Some(coverage),
-            _ => None,
-        };
         if other.is_none()
             && mapping.is_none()
             && self.nulls_equal
             && integer.is_none()
-            && let Some(coverage) = batch.visit_contributions(previous, context, |row| {
-                self.intern_row(batch, row, selected, None, None, context)
-            })?
+            && let Some(coverage) = batch.visit_contributions(
+                match self.epoch_domain.take() {
+                    Some(Domain::Contributions(coverage)) => Some(coverage),
+                    _ => None,
+                },
+                context,
+                |row| self.intern_row(batch, row, selected, None, None, context),
+            )?
         {
             return Ok(Some(Domain::Contributions(coverage)));
         }
-        self.visit_row_keys(batch, integer, other, mapping, selected, context)?;
-        Ok(None)
+        self.visit_row_keys(batch, integer, other, mapping, selected, context)
     }
 
     fn visit_row_keys(
@@ -734,11 +736,19 @@ impl<'a> RowSet<'a> {
         mut mapping: Option<&mut ReservedVec<usize>>,
         selected: &mut OrderedSelection,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
+    ) -> Result<Option<Domain>> {
+        let carry = mapping.is_some()
+            && integer.is_none()
+            && self.nulls_equal
+            && matches!(&self.fields[..], [(_, a), (_, b)] if a.is_int() && b.is_int());
+        let previous = match self.epoch_domain.take() {
+            Some(Domain::Matched(groups)) if carry => Some(groups),
+            _ => None,
+        };
         let mut cache = if integer.is_some() {
             None
         } else {
-            batch.key_cache(context)?
+            batch.key_cache(context, previous)?
         };
         let bound = integer
             .or_else(|| other.and_then(|(members, _)| members.direct_columns(batch)))
@@ -746,6 +756,7 @@ impl<'a> RowSet<'a> {
         // Either side can stop at a leading NULL. Never inspect a later
         // dictionary code just to establish an optional cache identity.
         let cache_nulls = self.nulls_equal && other.is_none_or(|(set, _)| set.nulls_equal);
+        let mut outside = 0;
         for row in 0..batch.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -762,6 +773,9 @@ impl<'a> RowSet<'a> {
                     mapping.values.push(group);
                 }
                 continue;
+            }
+            if carry && probe.is_none() {
+                outside += 1;
             }
             let mut hash = None;
             if let Some((members, want_match)) = other {
@@ -791,7 +805,15 @@ impl<'a> RowSet<'a> {
                 cache.insert(probe, group);
             }
         }
-        Ok(())
+        // A shifted distribution should sample its new bounds on the
+        // next frame. Misses have already used the exact row index.
+        Ok(if carry && outside <= batch.len() / 2 {
+            cache
+                .and_then(KeyLookupCache::into_integer_groups)
+                .map(Domain::Matched)
+        } else {
+            None
+        })
     }
 
     fn intern_row(

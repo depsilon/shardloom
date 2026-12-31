@@ -125,10 +125,7 @@ impl Bounds {
         if span >= limit {
             return None;
         }
-        Some(super::Field {
-            domain: super::Domain::Sampled { view, min },
-            slots: span + 1,
-        })
+        Some(super::Field::sampled(view, min, span + 1))
     }
 }
 

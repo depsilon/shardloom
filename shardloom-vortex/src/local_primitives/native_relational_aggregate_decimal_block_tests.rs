@@ -65,6 +65,53 @@ fn decimal_blocks_match_checked_totals_for_every_group_width_and_partial_tail() 
 }
 
 #[test]
+fn decimal_blocks_keep_exact_totals_when_a_wide_domain_has_small_values_and_late_outliers() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let domain = DecimalDType::new(38, 6);
+            let large = 10_i128.pow(38) - 1;
+            for stop in [0, 1, 1023, 1024, 1025, 4096] {
+                let mut data = vec![254_000_000_i128; 4096];
+                if stop < data.len() {
+                    data[stop..stop + 4].copy_from_slice(&[large, large, -large, -large]);
+                }
+                let mut expected = Total::default();
+                for &value in &data {
+                    expected.add(value, domain)?;
+                }
+                let rows = data.len();
+                let input = decimal::fixture(Buffer::from(data), domain, Validity::NonNullable);
+                let prepared = keys(&input, ctx)?;
+                let mut actual = [Total::default()];
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                accumulate(
+                    &mut actual,
+                    &GroupOrdinals::Scalar(rows),
+                    &prepared,
+                    1,
+                    0,
+                    domain,
+                    ctx,
+                )?;
+                assert_eq!(actual[0], expected, "outlier {stop}");
+                #[cfg(debug_assertions)]
+                {
+                    let work = observation.finish();
+                    assert_eq!(work.decimal_sequential_adds, (rows - stop) as u64);
+                    assert_eq!(work.decimal_block_rows, stop as u64);
+                    assert_eq!(work.decimal_block_merges, stop.div_ceil(ROWS) as u64);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn decimal_blocks_keep_the_valid_prefix_and_ignore_bad_null_payloads() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let dtype = DecimalDType::new(3, 2);
@@ -168,6 +215,58 @@ fn decimal_blocks_preserve_physical_width_nulls_and_ordered_precision_errors() {
             assert!(err.to_string().contains("signed 128-bit storage"), "{err}");
             assert_eq!(total[0].count(), 511);
             assert_eq!(total[0].finish(dtype, false)?, Some(4088));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn decimal_blocks_keep_the_checked_prefix_across_large_values_and_nullable_storage() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let domain = DecimalDType::new(38, 2);
+            let limit = i128::try_from(COEFFICIENT_LIMIT).unwrap();
+            for signed in [limit, -limit] {
+                for outlier in [None, Some(29), Some(1023), Some(1024)] {
+                    let mut expected = vec![Total::default(); 4];
+                    let mut actual = expected.clone();
+                    let mut mapping = ReservedVec::new(ctx.memory())?;
+                    let mut values = vec![signed; 2051];
+                    mapping.reserve(values.len())?;
+                    for (i, v) in values.iter_mut().enumerate() {
+                        let slot = i % 2;
+                        mapping.values.push(slot);
+                        if i == 371 || i == 1749 {
+                            *v = i128::MIN;
+                        } else if i < 1749 {
+                            if Some(i) == outlier {
+                                *v += signed.signum();
+                            }
+                            expected[slot * 2 + 1].add(*v, domain)?;
+                        }
+                    }
+                    let validity = Validity::from_iter((0..values.len()).map(|i| i != 371));
+                    let input = decimal::fixture(Buffer::from(values), domain, validity);
+                    let keys = keys(&input, ctx)?;
+                    let err = accumulate(
+                        &mut actual,
+                        &GroupOrdinals::Grouped(mapping),
+                        &keys,
+                        2,
+                        1,
+                        domain,
+                        ctx,
+                    )
+                    .unwrap_err();
+                    assert_eq!(
+                        err.to_string(),
+                        keys.raw_cell(1749).unwrap_err().to_string()
+                    );
+                    assert_eq!(actual, expected);
+                }
+            }
             Ok(())
         })
         .unwrap();

@@ -637,7 +637,7 @@ impl<'a> Join<'a> {
                 context,
                 integer.as_ref(),
                 probe_only,
-                &mut emit,
+                &mut |event| event.pairs(&mut emit),
             )?;
         }
         self.select_output(&left.array, &mut pairs, context)?;

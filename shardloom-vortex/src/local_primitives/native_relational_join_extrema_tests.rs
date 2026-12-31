@@ -412,10 +412,7 @@ fn ordered_witnesses_share_exact_source_membership_and_survive_late_inversion() 
                             u64::from(!reversed && step.abs() != 1)
                         );
                         if !reversed && step.abs() == 5 {
-                            assert_eq!(
-                                work.ordered_range_bytes,
-                                21 * (8 + size_of::<usize>() as u64)
-                            );
+                            assert_eq!(work.ordered_range_bytes, (21 + 5) * 8);
                         }
                         let filter = shared.probe_runtime_filters(context)?;
                         if kind == Kind::LeftAnti {

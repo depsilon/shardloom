@@ -8,12 +8,15 @@ use super::{
 use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
     native_relational_batch::Batch,
-    native_relational_join::BuildRows,
-    native_relational_matches::{Frame, Input, ProbeRows},
+    native_relational_join::{BuildRows, NullableBuild},
+    native_relational_matches::{Checked, Frame, Input, ProbeRows, RepeatVisits},
 };
 
 #[path = "local_primitive_relational_join_measure_page.rs"]
 mod page;
+
+#[path = "local_primitive_relational_join_dimension.rs"]
+mod dimension;
 
 pub(super) struct Reduction {
     pub(super) page: Option<page::Page>,
@@ -28,6 +31,7 @@ struct BoundStage {
     before: WorkerSteps,
     keys: ReservedVec<Origin>,
     validation: ReservedVec<Origin>,
+    mapping: dimension::Mapping,
 }
 
 pub(in super::super) struct Execution {
@@ -64,6 +68,7 @@ impl Execution {
                 before: WorkerSteps::projections(left, producer)?,
                 keys: stage.probe,
                 validation: stage.validation,
+                mapping: dimension::Mapping::default(),
             });
             producer = stage.node;
         }
@@ -94,6 +99,7 @@ impl Execution {
                 before: WorkerSteps::default(),
                 keys: ReservedVec::new(context.memory())?,
                 validation: ReservedVec::new(context.memory())?,
+                mapping: dimension::Mapping::default(),
             });
         }
         Ok(Self {
@@ -356,7 +362,7 @@ impl Reduction {
         index: usize,
         stages: &[BoundStage],
         keys: &impl ProbeRows,
-        parent: Option<&Frame<'_>>,
+        parent: Option<Checked<'_>>,
         fact: &Source,
         aggregate: &mut Aggregate<'_>,
         context: &NativeExecutionContext<'_>,
@@ -368,6 +374,69 @@ impl Reduction {
             .ok_or_else(|| failed("direct join stage is absent"))?;
         let terminal = rest.is_empty();
         let validation = &stage.validation.values;
+        // A recursive step follows a successful check of the entire parent
+        // match, with the same immutable fact and sealed build owners. Both
+        // append and select prove that earlier source rows are a subset of
+        // that exact frame, including repetitions. Nothing crosses batches.
+        let parent_frame = parent.map(Checked::frame);
+        let mut accept = |frame: Frame<'_>, nullable: Option<(usize, NullableBuild<'_>)>| {
+            let mut input = Input::new(
+                fact,
+                &self.dimensions.values,
+                &frame,
+                rest.first()
+                    .map_or(&self.groups.values[..], |next| &next.keys.values),
+                context,
+            )?;
+            let checked = input.validate_after(
+                parent,
+                validation,
+                if terminal {
+                    &self.measures.required.values
+                } else {
+                    &[]
+                },
+                nullable,
+                context,
+            )?;
+            let rows =
+                u64::try_from(frame.len()).map_err(|_| failed("direct join row count overflow"))?;
+            record_matches(work, 1, rows, validation.len(), terminal)?;
+            let input = input.bind_keys()?;
+            if let Some(page) = self.page.as_ref().filter(|_| terminal) {
+                let values = page.evaluate(&input, context)?;
+                aggregate.consume_projected_matches(
+                    &input,
+                    &values,
+                    &self.dtype,
+                    context,
+                    batch_rows,
+                )
+            } else if terminal {
+                aggregate.consume_matches(&input, &self.measures, &self.dtype, context, batch_rows)
+            } else {
+                self.matches(
+                    index + 1,
+                    rest,
+                    &input,
+                    Some(checked),
+                    fact,
+                    aggregate,
+                    context,
+                    batch_rows,
+                    work,
+                )
+            }
+        };
+        if let Some(parent) = parent_frame
+            && parent.len() <= batch_rows
+            && let Some(right) =
+                stage.mapped_rows(keys, parent, &self.dimensions.values, context)?
+        {
+            let frame = Frame::append(parent, &right.values)?;
+            accept(frame, None)?;
+            return context.check_cancelled();
+        }
         stage
             .join
             .match_positions(keys, context, batch_rows, &mut |parents, right| {
@@ -375,59 +444,21 @@ impl Reduction {
                     BuildRows::Borrowed(rows) => (rows, None),
                     BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
                 };
-                let frame = Frame::extend(parent, parents, right, context)?;
-                let mut input = Input::new(
-                    fact,
-                    &self.dimensions.values,
-                    &frame,
-                    rest.first()
-                        .map_or(&self.groups.values[..], |next| &next.keys.values),
-                    context,
-                )?;
-                input.validate(
-                    validation,
-                    if terminal {
-                        &self.measures.required.values
-                    } else {
-                        &[]
-                    },
-                    nullable,
-                    context,
-                )?;
-                let rows = u64::try_from(frame.len())
-                    .map_err(|_| failed("direct join row count overflow"))?;
-                record_matches(work, 1, rows, validation.len(), terminal)?;
-                let input = input.bind_keys()?;
-                if let Some(page) = self.page.as_ref().filter(|_| terminal) {
-                    let values = page.evaluate(&input, context)?;
-                    aggregate.consume_projected_matches(
-                        &input,
-                        &values,
-                        &self.dtype,
-                        context,
-                        batch_rows,
-                    )
-                } else if terminal {
-                    aggregate.consume_matches(
-                        &input,
-                        &self.measures,
-                        &self.dtype,
-                        context,
-                        batch_rows,
-                    )
-                } else {
-                    self.matches(
-                        index + 1,
-                        rest,
-                        &input,
-                        Some(&frame),
-                        fact,
-                        aggregate,
-                        context,
-                        batch_rows,
-                        work,
-                    )
-                }
+                let frame = Frame::select(parent_frame, parents, right, context, |source| {
+                    // A field from an earlier source remains addressable only
+                    // for a later key or the terminal reduction. Newly bound
+                    // and unproved fields always keep their original checks.
+                    let from_source = |origin: &Origin| origin.source == source;
+                    self.groups.values.iter().any(from_source)
+                        || self.measures.required.values.iter().any(from_source)
+                        || rest
+                            .iter()
+                            .any(|next| next.keys.values.iter().any(from_source))
+                        || validation.iter().any(|field| {
+                            from_source(field) && !parent.is_some_and(|proof| proof.covers(field))
+                        })
+                })?;
+                accept(frame, nullable)
             })
     }
 }

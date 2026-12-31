@@ -343,6 +343,8 @@ use embedded_derived::{
 mod scan_plan;
 #[cfg(feature = "vortex-local-primitives")]
 pub(crate) use scan_plan::BoundScanExpressions;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) use scan_plan::typed_scan_filter;
 #[cfg(feature = "vortex-local-primitives")]
 use scan_plan::{
     LocalVortexScanPlan, append_predicate_columns, attach_predicate_to_scan_plan,
@@ -31724,62 +31726,7 @@ pub(crate) fn predicate_to_vortex_expr(
     dtype: &vortex::array::dtype::DType,
     primitive_kind: VortexQueryPrimitiveKind,
 ) -> Result<vortex::expr::Expression> {
-    use vortex::expr::{and_collect, eq, gt, gt_eq, is_not_null, is_null, lit, lt, lt_eq, not_eq};
-
-    match predicate {
-        PredicateExpr::AlwaysTrue => Ok(lit(true)),
-        PredicateExpr::AlwaysFalse => Ok(lit(false)),
-        PredicateExpr::And(predicates) => {
-            if predicates.is_empty() {
-                return Ok(lit(true));
-            }
-            let expressions = order_conjunction_predicates(predicates)
-                .into_iter()
-                .map(|predicate| predicate_to_vortex_expr(predicate, dtype, primitive_kind))
-                .collect::<Result<Vec<_>>>()?;
-            and_collect(expressions).ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local primitive conjunction produced no predicate expressions; no fallback execution was attempted"
-                        .to_string(),
-                )
-            })
-        }
-        PredicateExpr::IsNull { column } => {
-            let (lhs, _) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
-            Ok(is_null(lhs))
-        }
-        PredicateExpr::IsNotNull { column } => {
-            let (lhs, _) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
-            Ok(is_not_null(lhs))
-        }
-        PredicateExpr::Compare { column, op, value } => {
-            let (lhs, field_dtype) = predicate_field_expr(dtype, column.as_str(), primitive_kind)?;
-            let rhs = stat_value_to_vortex_literal(
-                value,
-                &field_dtype,
-                Some(column.as_str()),
-                primitive_kind,
-            )?;
-            Ok(match op {
-                ComparisonOp::Eq => eq(lhs, rhs),
-                ComparisonOp::NotEq => not_eq(lhs, rhs),
-                ComparisonOp::Lt => lt(lhs, rhs),
-                ComparisonOp::LtEq => lt_eq(lhs, rhs),
-                ComparisonOp::Gt => gt(lhs, rhs),
-                ComparisonOp::GtEq => gt_eq(lhs, rhs),
-            })
-        }
-        PredicateExpr::InList {
-            column,
-            values,
-            negated,
-        } => in_list_to_vortex_expr(column, values, *negated, dtype, primitive_kind),
-        PredicateExpr::StringContains {
-            column,
-            needle,
-            negated,
-        } => string_contains_to_vortex_expr(column, needle, *negated, dtype, primitive_kind),
-    }
+    scan_plan::lower_predicate(predicate, dtype, primitive_kind, |_, _| None)
 }
 
 #[cfg(feature = "vortex-local-primitives")]

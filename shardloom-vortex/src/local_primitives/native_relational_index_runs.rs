@@ -189,6 +189,20 @@ impl Runs {
         }
     }
 
+    /// Membership needs just the bit. Only a consumer of a physical
+    /// row or a summary needs to resolve its ordinal.
+    pub(in super::super) fn contains(&self, key: i64) -> bool {
+        match &self.layout {
+            Layout::Ordered {
+                keys: OrderedKeys::Ranked(keys),
+                ..
+            }
+            | Layout::Positioned { keys, .. } => keys.contains(key),
+            Layout::Ordered { keys, .. } => keys.entry(key).is_some(),
+            Layout::Summary { slots, .. } => slots.entry(key).is_some(),
+        }
+    }
+
     pub(in super::super) fn entry(&self, key: i64) -> Option<usize> {
         match &self.layout {
             Layout::Ordered { keys, .. } => keys.entry(key),
@@ -444,19 +458,8 @@ impl Sequence {
         } else {
             bytes::<usize>(self.keys)?
         };
-        // No hash table exists at this point. This is required join
-        // state, so reserve it as one unit and let the pool reclaim
-        // optional storage first. A partial index is never published.
-        let plan = RankPlan::new(first, self.last, self.keys);
-        let key_bytes = match &plan {
-            Some(rank) => rank.bytes()?,
-            None => bytes::<i64>(self.keys)?,
-        };
-        let mut lease = memory.reserve(
-            key_bytes
-                .checked_add(starts_bytes)
-                .ok_or_else(super::failed)?,
-        )?;
+        let (plan, mut lease) =
+            RankPlan::reserve_ordered(memory, first, self.last, self.keys, starts_bytes)?;
         let mut starts = if starts_bytes == 0 {
             None
         } else {
@@ -475,7 +478,7 @@ impl Sequence {
                 return Err(failed("ordered join gained an unexpected key"));
             }
             match &mut keys {
-                OrderedKeys::Ranked(rank) => rank.record(key, count)?,
+                OrderedKeys::Ranked(rank) => rank.record(key)?,
                 OrderedKeys::Sparse(values) => values.values.push(key),
             }
             if let Some(starts) = &mut starts {
@@ -486,6 +489,9 @@ impl Sequence {
         })?;
         if count != self.keys {
             return Err(failed("ordered join lost a distinct key"));
+        }
+        if let OrderedKeys::Ranked(rank) = &mut keys {
+            rank.finish(count, context)?;
         }
         Ok(Some(JoinKeys::Runs(Arc::new(Runs {
             layout: Layout::Ordered {

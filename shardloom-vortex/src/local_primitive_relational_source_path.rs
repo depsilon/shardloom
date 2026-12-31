@@ -332,8 +332,15 @@ pub(super) fn projected_batch(input: &Node) -> Option<usize> {
             predicate: None,
             residual: None,
             file_expressions: None,
+            plan,
             ..
-        } => Some(*index),
+        } if plan.filter.is_none()
+            && plan.pushdown_predicate.is_none()
+            && plan.residual_predicate.is_none()
+            && plan.embedded_derived_column_rewrites.is_empty() =>
+        {
+            Some(*index)
+        }
         _ => None,
     }
 }

@@ -14,6 +14,36 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[cfg(debug_assertions)]
+fn check_preparations(
+    left: &ArrayRef,
+    right: &ArrayRef,
+    admitted: bool,
+    counts: &crate::local_primitives::native_relational_observation::Counts,
+) {
+    let rows = left.len() as u64;
+    assert_eq!(
+        counts.expression_decimal_rows,
+        if admitted { rows } else { 0 }
+    );
+    let literal = [left, right]
+        .into_iter()
+        .find_map(|a| a.as_opt::<vortex::array::arrays::Constant>());
+    let optimized = admitted && literal.is_some_and(|v| v.scalar().is_valid());
+    assert_eq!(
+        counts.expression_decimal_literal_rows,
+        if optimized { rows } else { 0 }
+    );
+    assert_eq!(
+        counts.expression_literal_key_rows,
+        if literal.is_some() && !optimized {
+            rows
+        } else {
+            0
+        }
+    );
+}
+
 fn agrees(left: ArrayRef, op: BinaryOp, right: ArrayRef, admitted: bool) {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -57,10 +87,11 @@ fn agrees(left: ArrayRef, op: BinaryOp, right: ArrayRef, admitted: bool) {
             .unwrap()
             .into_array();
             let col = |name: &str, arr: &ArrayRef| {
-                Box::new(Expression::new(
-                    arr.dtype().clone(),
-                    Kind::Column(name.into()),
-                ))
+                let kind = match arr.as_opt::<vortex::array::arrays::Constant>() {
+                    Some(v) => Kind::Literal(v.scalar().clone()),
+                    None => Kind::Column(name.into()),
+                };
+                Box::new(Expression::new(arr.dtype().clone(), kind))
             };
             let expression = Expression::new(
                 dtype.clone(),
@@ -70,10 +101,7 @@ fn agrees(left: ArrayRef, op: BinaryOp, right: ArrayRef, admitted: bool) {
             let counter = crate::local_primitives::native_relational_observation::Session::start();
             let result = expression.evaluate(&input, context);
             #[cfg(debug_assertions)]
-            assert_eq!(
-                counter.finish().expression_decimal_rows,
-                if admitted { left.len() as u64 } else { 0 }
-            );
+            check_preparations(&left, &right, admitted, &counter.finish());
             let _ = admitted;
             match (reference, result) {
                 (Ok(expected), Ok(actual)) => {
@@ -109,6 +137,139 @@ fn agrees(left: ArrayRef, op: BinaryOp, right: ArrayRef, admitted: bool) {
     drop((left, right));
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn decimal_operands_keep_a_single_literal_and_validate_only_the_selected_rows() {
+    use vortex::array::{arrays::ConstantArray, scalar::Scalar};
+    let constant = |value, rows| ConstantArray::new(value, rows).into_array();
+    let exact = |v, p, s| {
+        Scalar::decimal(
+            DecimalValue::I128(v),
+            DecimalDType::new(p, s),
+            Nullability::NonNullable,
+        )
+    };
+    let money = DecimalArray::from_option_iter(
+        (0..2063).map(|i| (i % 11 != 0).then_some(i64::from(i) - 204)),
+        DecimalDType::new(12, 2),
+    )
+    .into_array()
+    .slice(7..2058)
+    .unwrap();
+    for value in [
+        Scalar::from(-9_i8),
+        Scalar::from(10_i64),
+        Scalar::from(u64::MAX),
+        exact(-3701, 6, 3),
+    ] {
+        for op in [BinaryOp::Add, BinaryOp::Subtract, BinaryOp::Multiply] {
+            let literal = constant(value.clone(), money.len());
+            agrees(literal.clone(), op, money.clone(), true);
+            agrees(money.clone(), op, literal, true);
+        }
+    }
+    let unit = 10_i128.pow(37);
+    let values = DecimalArray::from_option_iter(
+        [Some(9 * unit), None, Some(8 * unit)],
+        DecimalDType::new(38, 37),
+    )
+    .into_array();
+    agrees(
+        constant(Scalar::from(18_i64), 3),
+        BinaryOp::Subtract,
+        values,
+        true,
+    );
+    let invalid = decimal::fixture(
+        Buffer::from(vec![7_i128, 100, 2]),
+        DecimalDType::new(2, 0),
+        Validity::AllValid,
+    );
+    agrees(
+        invalid,
+        BinaryOp::Multiply,
+        constant(Scalar::from(0_i64), 3),
+        true,
+    );
+    let max = DecimalArray::from_option_iter([Some(10_i128.pow(38) - 1)], DecimalDType::new(38, 0))
+        .into_array();
+    agrees(max, BinaryOp::Add, constant(exact(1, 1, 0), 1), true);
+    let empty = money.slice(0..0).unwrap();
+    agrees(
+        constant(Scalar::from(1_i32), 0),
+        BinaryOp::Subtract,
+        empty,
+        true,
+    );
+    let null = Scalar::null(DType::Decimal(
+        DecimalDType::new(5, 2),
+        Nullability::Nullable,
+    ));
+    agrees(
+        money.clone(),
+        BinaryOp::Add,
+        constant(null, money.len()),
+        true,
+    );
+    agrees(
+        money.clone(),
+        BinaryOp::Divide,
+        constant(Scalar::from(2_i32), money.len()),
+        false,
+    );
+}
+
+#[test]
+fn decimal_literals_respect_completed_children_and_wide_storage() {
+    use vortex::array::{arrays::ConstantArray, dtype::i256, scalar::Scalar};
+    let domain = DecimalDType::new(12, 2);
+    let wide = decimal::fixture(
+        Buffer::from(vec![i256::from_i128(10), i256::MAX, i256::from_i128(30)]),
+        domain,
+        Validity::from_iter([true, false, true]),
+    );
+    agrees(
+        wide.clone(),
+        BinaryOp::Subtract,
+        ConstantArray::new(Scalar::from(1_i64), 3).into_array(),
+        true,
+    );
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let lhs = Expression::new(wide.dtype().clone(), Kind::Column("price".into()));
+            let mut rhs = Expression::new(
+                DType::Primitive(vortex::array::dtype::PType::I64, Nullability::NonNullable),
+                Kind::Literal(Scalar::from(1_i64)),
+            );
+            rhs.reuse_output = Some(0);
+            let (precision, scale) = scalar::decimal_operand(0, &lhs.dtype)?
+                .arithmetic_type(BinaryOp::Subtract, scalar::decimal_operand(0, &rhs.dtype)?)?;
+            let expr = Expression::new(
+                DType::Decimal(
+                    DecimalDType::new(precision, i8::try_from(scale).unwrap()),
+                    Nullability::Nullable,
+                ),
+                Kind::Binary(Box::new(lhs), BinaryOp::Subtract, Box::new(rhs)),
+            );
+            let input = StructArray::try_new(
+                FieldNames::from(["price"]),
+                vec![wide],
+                3,
+                Validity::NonNullable,
+            )
+            .unwrap()
+            .into_array();
+            let error = expr.evaluate_reusing(&input, context, &[]).unwrap_err();
+            assert!(
+                error.to_string().contains("reuse precedes its output"),
+                "{error}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]

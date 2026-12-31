@@ -391,10 +391,12 @@ fn joined_integer_pairs_keep_first_seen_groups_when_late_keys_miss_the_sample() 
                     let counts = work.finish();
                     assert_eq!(counts.integer_directory_builds, 0);
                     assert_eq!(counts.key_cache_batches, 2);
-                    assert_eq!(counts.key_cache_slots, 2 * 4 * 4);
+                    // The second frame borrows no old rows. Only the same
+                    // 16 exact coordinates and their group IDs survive.
+                    assert_eq!(counts.key_cache_slots, 4 * 4);
                     assert_eq!(counts.key_inline_cache_batches, 0);
-                    assert_eq!(counts.key_exact_lookups, 2 * (16 + 4));
-                    assert_eq!(counts.key_cache_hits, 2 * (2049 - 16));
+                    assert_eq!(counts.key_exact_lookups, 16 + 2 * 4);
+                    assert_eq!(counts.key_cache_hits, 2 * 2049 - 16);
                 }
                 ingest(&[4, 1, 4], &[4, 4, 1])?;
                 ingest(&a, &b)?;
@@ -405,6 +407,160 @@ fn joined_integer_pairs_keep_first_seen_groups_when_late_keys_miss_the_sample() 
             .unwrap();
         assert_eq!(session.memory().snapshot().reserved_bytes, 0);
     }
+}
+
+#[test]
+fn matched_group_offsets_follow_the_new_owners_and_drop_a_displaced_domain() {
+    use crate::local_primitives::native_relational_matches::{Frame, Input, Origin, Source};
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let fields = pair_fields();
+    let names = ["k0".to_owned(), "k1".to_owned()];
+    let keys = [
+        Origin {
+            source: 0,
+            column: 0,
+        },
+        Origin {
+            source: 1,
+            column: 1,
+        },
+    ];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut groups = RowSet::new(&fields, &names, ctx.memory())?;
+            let mut seen = Vec::new();
+            let left = (0..4099).map(|i| (i + 1) % 4).collect::<Vec<_>>();
+            let right = (0..4099).map(|i| (i / 4 + 1) % 4).collect::<Vec<_>>();
+            let mut apply = |groups: &mut RowSet<'_>, values: [Pair; 4]| -> Result<()> {
+                let page = pair_batch(&values);
+                let source = || {
+                    Source::try_new(&fields, &std::iter::once(&page), ctx, |_| false)
+                        .map(Option::unwrap)
+                };
+                let fact = source()?;
+                let dims = [source()?];
+                let frame = Frame::extend(None, &left, Some(&right), ctx)?;
+                let mut input = Input::new(&fact, &dims, &frame, &keys, ctx)?;
+                input.validate(&keys, &[], None, ctx)?;
+                let result = groups.intern_rows(&input.bind_keys()?, ctx, 11)?;
+                assert_eq!(result.values.len(), left.len());
+                for ((&a, &b), group) in left.iter().zip(&right).zip(result.values) {
+                    let key = (values[a].0, values[b].1);
+                    let expected = seen.iter().position(|v| v == &key).unwrap_or_else(|| {
+                        seen.push(key);
+                        seen.len() - 1
+                    });
+                    assert_eq!(group, expected);
+                }
+                Ok(())
+            };
+            let mut original = [
+                (None, None),
+                (Some(-3), Some(7)),
+                (Some(-2), Some(9)),
+                (Some(-1), Some(8)),
+            ];
+            apply(&mut groups, original)?;
+            assert!(matches!(&groups.epoch_domain, Some(Domain::Matched(_))));
+            original.rotate_left(1);
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            apply(&mut groups, original)?;
+            #[cfg(debug_assertions)]
+            {
+                let counts = work.finish();
+                assert_eq!(counts.key_exact_lookups, 0);
+                assert_eq!(counts.key_cache_slots, 0);
+                assert_eq!(counts.key_cache_hits, 4099);
+            }
+            // Exactly one below each minimum must miss instead of aliasing NULL.
+            original[0] = (Some(-4), Some(6));
+            apply(&mut groups, original)?;
+            assert_eq!(groups.rows(), 23);
+            let new_values = std::array::from_fn(|i| {
+                (
+                    Some(i64::MAX - i64::try_from(i).unwrap()),
+                    Some(u64::MAX - i as u64),
+                )
+            });
+            apply(&mut groups, new_values)?;
+            assert!(groups.epoch_domain.is_none());
+            apply(&mut groups, new_values)?;
+            assert!(matches!(&groups.epoch_domain, Some(Domain::Matched(_))));
+            assert_eq!(groups.rows(), 39);
+            let current = ctx.memory().snapshot().reserved_bytes;
+            groups.release_transient_caches();
+            assert!(ctx.memory().snapshot().reserved_bytes < current);
+            apply(&mut groups, new_values)?;
+            assert_eq!(groups.rows(), 39);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn matched_group_offsets_yield_their_lease_under_pressure_and_cancellation() {
+    use crate::local_primitives::{
+        native_relational_keys::KeyView,
+        native_relational_matches::{Frame, Input, Origin, Source},
+    };
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let outcome = session.with_native_execution_context(&token, |ctx| {
+        let names = ["k0".to_owned(), "k1".to_owned()];
+        let fields = pair_fields();
+        let values = (0..2049)
+            .map(|row| (Some(row % 5), Some(7)))
+            .collect::<Vec<_>>();
+        let batch = Batch::new(pair_batch(&values), &names, ctx)?;
+        let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+        // Build a checked match mapping on the same owner, then put the
+        // entire free budget under a competing reader before the next bind.
+        let origins = [0, 1].map(|column| Origin { source: 0, column });
+        let source =
+            Source::try_new(&fields, &std::iter::once(&batch.array), ctx, |_| false)?.unwrap();
+        let positions = (0..values.len()).collect::<Vec<_>>();
+        let frame = Frame::extend(None, &positions, None, ctx)?;
+        let mut input = Input::new(&source, &[], &frame, &origins, ctx)?;
+        input.validate(&origins, &[], None, ctx)?;
+        let keys = input.bind_keys()?;
+        let take = |set: &mut RowSet<'_>| -> Result<_> {
+            let ids = set.intern_rows(&keys, ctx, 128)?;
+            assert!(
+                ids.values
+                    .into_iter()
+                    .eq((0..values.len()).map(|row| row % 5))
+            );
+            let Some(Domain::Matched(saved)) = set.epoch_domain.take() else {
+                panic!("expected an admitted integer pair");
+            };
+            Ok(saved)
+        };
+        let bind = |slots: IntegerGroups| {
+            slots.bind(
+                KeyView::Direct(batch.key(0)?),
+                KeyView::Direct(batch.key(1)?),
+                ctx,
+            )
+        };
+        let first = take(&mut set)?;
+        let used = ctx.memory().snapshot();
+        let reader = ctx
+            .memory()
+            .reserve(used.limit_bytes - used.reserved_bytes)?;
+        assert!(bind(first)?.is_none());
+        drop(reader);
+        assert!(ctx.memory().snapshot().reserved_bytes < used.reserved_bytes);
+        let next = take(&mut set)?;
+        token.cancel();
+        bind(next).map(|_| ())
+    });
+    assert!(matches!(
+        outcome,
+        Err(shardloom_core::ShardLoomError::Cancelled(_))
+    ));
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]
