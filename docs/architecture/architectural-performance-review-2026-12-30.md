@@ -842,8 +842,8 @@ must be verified separately. These counts do not measure elapsed cost.
 | --- | --- |
 | Decoder to resident source | A decoder that reserves each exact buffer in the active pool may lend that buffer under its existing lease. Preserve structural credit through the last array or slice. A batch-wide credit, unverified custom capacity, synthetic column or shortened view cannot provide this proof. Use a complete projected batch and a retained eight-byte slice as opposing controls. |
 | Source demand to range execution | Separate evidence for key-first physical reads from ordinary validated selection. Use held region boundaries, covered bytes, ownership and operator requirements to choose admitted work. Keep fixed frames, cancellation, ordered release and ordinary sequential execution. Validate with a single region, short and skewed regions, partial grants and obstructed consumers. |
-| Encoded values to aggregate | Prefer Vortex constant, dictionary, run-end and primitive owners. Borrow physical codes at the approved decoder boundary only while their dictionary and scratch are charged. Check mixed input and referenced entries against ordinary execution. G243's four wide Parquet requests took 248.886 ms out of 4,556.643 ms. Doubling every part of those requests would give at most 1.028× overall. |
-| Sealed build to join | Exercise the existing exact probe with real, ordered hits, collision chains and ineligible populations. The combined join and TPC-H workflow is an upper bound of 51.9% of G243 Parquet. Only one of the nine separate join controls used interleaving. Never apply that broad fraction to this kernel. |
+| Encoded values to aggregate | Prefer Vortex constant, dictionary, run-end and primitive owners. Borrow physical codes at the approved decoder boundary only while their dictionary and scratch are charged. Check mixed input and referenced entries against ordinary execution. On G243 the four wide scans used 315.966 ms of the 4,556.643 ms Parquet workflow. Their 248.886 ms of engine work is an upper bound for this kernel. Halving all four engine times, with other costs fixed, would yield at most 1.028× overall. |
+| Sealed build to join | Exercise the existing exact probe with real, ordered hits, collision chains and ineligible populations. On G243 the combined engine time of the join and TPC-H families was 2,363.575 ms, or 51.9% of the complete Parquet workflow. Only one of the nine separate join controls used interleaving. Never apply that broad fraction to this kernel. |
 | Profile to writer | Follow the actual sample and physical leaf through native and compatibility planning, reservation, staging, publication and reopen. Account for distribution changes and for a cheap reader. A new layout needs its own complete cost comparison. |
 | Bound source to consumer | Verify the producer can prove complete fixed-width output on this generation. Follow every credit through acknowledgment and every backing buffer through final release. Compare both expensive and inexpensive consumers. |
 | Release binary to decision | Reconcile compiler output, arithmetic checks and applicable complete workflows. Keep optional acceleration conditional. No worker profiling or resumed unrelated trials. |
@@ -868,25 +868,132 @@ received this proof. Complete release, cancellation, pressure and reuse
 are checked in [retained.rs](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/retained.rs)
 and [ipc_transfer_tests.rs](../../shardloom-vortex/src/universal_format_io/demanded/ipc_transfer_tests.rs).
 
+#### Decisions for the integrated build
+
+The [execution map](#universal-execution-contract) identifies callers and
+reusable owners. The [control results](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
+record production use, reserves, declines and regressions. G244 is one
+integration. Its overall comparison cannot identify a separate timing
+effect for each change. The decisions below distinguish implemented
+behavior, correctness fixes and conditional experiments.
+
+1. **Bind the reader once.** Prove independent offsets and exact
+   extent separately. `LocalColumnarSource` combines the
+   [held coordinates](../../shardloom-vortex/src/universal_format_io/demanded/source.rs)
+   of every file. Incompatible or overflowing coordinates keep sequential
+   access. A message count permits a directory proposal only. The bound
+   projection and existing grants still have to prove ranges, staging,
+   replay and exact output independently. Key-first access requires
+   independently selectable payload columns, including when the key is
+   hidden. No extra source pass, row dispatch or capability derived from
+   a certificate. Future providers can supply the same evidence.
+2. **Fold signed values where they live.** Keep metadata priority, then
+   use the [same count, total and referenced bounds](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_integer_blocks.rs)
+   for native constant, dictionary and run-end arrays and for original
+   packed IDs, weighted runs and plain values from a held column.
+   Only complete legal domains qualify. A selected subset, incompatible
+   type, covered native value or low grant can decline before intake.
+   Once the cursor advances, malformed levels, runs or codes fail the
+   request. Preserve the charged 1,024-row tiles, cancellation and aggregate
+   finalizer. Preserve compressed coverage only under the original
+   generation and optional credit. Defer a frequency array. In the mixed
+   control only 126 of 2,052 IDs remained after weighting existing runs,
+   with 128 dictionary entries across resets. Adding a counter and touched
+   list needs evidence of reuse beyond these runs.
+3. **Pipeline eligible lookups.** Keep the [existing equality and collision walk](../../shardloom-vortex/src/local_primitives/native_relational_index_pipeline.rs).
+   In a finished, unique inner build with at least 1,024 keys and no
+   cheaper index, bind one or two infallible signed keys for a range of
+   at least 256 rows. At least 56 of the first 64 ordinary probes must
+   match. Those probes contribute once. Carry 16 heads on the stack, then
+   compare and publish in order. Short, sparse, residual,
+   duplicate, run, direct, summary and other join paths stay ordinary.
+   The 8, 16 and 32 controls verify equivalence. A dense prefix can still
+   be followed by misses. There is no evidence selecting a fastest width.
+4. **Charge live work once.** A cursor serves several pending owners.
+   The [range budget](../../shardloom-vortex/src/local_primitive_relational_range_budget.rs)
+   separates a proved reader cost from each held batch, worker summary
+   and task. Count four owners with two pending, three with one pending.
+   Shorten the queue only to admit another region. A lending reader
+   shares its cursor and waits for a free task before advancing. Keep the
+   conservative per-owner cost when lifetimes are inseparable. A full
+   decoder buffer can also carry its original lease as described above.
+   Include IPC metadata for each allocation and its padded capacity
+   in replay admission. This corrects an undercharge. Size decoder
+   continuations independently of kernel invocations. Ordered, partial
+   and sequential execution use the same memory and cancellation rules.
+5. **Repair statistical evidence.** The [bounded profiler](../../shardloom-vortex/src/universal_format_io/first_batch_profile.rs)
+   hashes full Decimal128 coefficients and dereferences dictionary values.
+   Missing evidence stays unknown. At 257 distinct hashes the sample can
+   provide a lower bound but no ratio. Keep the 1,024-row and 256-hash
+   limits. Slices, NULLs, high bits, repeated and eleven-value inputs,
+   unsupported values and saturation exercise this correctness fix.
+   A partial sample never proves uniqueness.
+6. **Choose a writer objective from held values.** Share the
+   [bounded occupancy test](../../shardloom-vortex/src/writer_physical.rs)
+   with native numeric compression probes. Collisions weaken its lower
+   bound. A complete admitted probe may avoid a native dictionary. An
+   eligible first batch can instead request byte separation. Providers
+   without a matching implementation keep their current encoding.
+   Borrow only existing host buffers. Empty writes preserve the schema.
+   Correct the overcharge by reserving the translated schema once. Charge
+   per retained physical leaf and row group. Use the same descriptor
+   for preflight, pressure flush, submission and reporting. Wide flat
+   and nested writes now fit their original grants.
+7. **Lower the first physical choice.** The [Parquet writer](../../shardloom-vortex/src/local_primitive_columnar_compat_design.rs)
+   requires an actual flat INT64 decimal leaf of matching precision
+   10–18 and scale. It examines 512–1,024 coefficients. Each half must
+   have at least 128 valid values, more than half distinct by the lower
+   bound, and the full prefix must pass that test too. Require magnitudes
+   below 2⁴⁸. Keep Snappy and charge 96 KiB only for each eligible interner
+   that can be admitted. Under pressure allow plain encoding. The choice
+   lasts for the file. A later shift to repetition can make the file
+   larger. No new storage latency claim or codec tuning follows.
+8. **Deliver bounded output.** Reuse the [two-slot window](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)
+   only on explicit demand for a scan or projection with 1–64 outputs
+   and no filter, offset, limit, spill, replay or dynamic producer.
+   Immutable memory keeps the original Int64 partition contract through
+   65,536 rows, including empty input. A held file must prove more than
+   2,048 rows, Boolean or primitive output and enough remaining credit.
+   Each batch must deliver 1–2,048 rows without exceeding the remaining
+   count. Both paths require FIFO acknowledgment, exact completion and
+   final validation. Two 2 MiB slots, a 4 MiB limit and a 1,024-byte
+   ledger bound logical delivery. Retained aliases keep their payload
+   credits. Short files and uncertain extents keep ordinary demand.
+   Defer further overlap choices until consumer costs can be measured.
+9. **Use proven arithmetic domains.** Keep the existing bound on the
+   full decimal product when operand precisions sum to at most 38.
+   Validate both operands and the output at the original scale. Outside
+   the proof keep checked multiplication. Inspect the arm64 extension
+   and compare full and selected results. Defer a second multiply path,
+   a blanket SIMD replacement and compiler tuning. Instruction counts
+   alone cannot establish their complete cost.
+10. **Verify inheritance.** Check the same operators across readers
+    and all five entry points. Compare movement, grants and independent
+    values on generated sources. Shared execution can leave different
+    scan populations and physical costs. Keep the analytical decision
+    on unchanged inputs, the separate untimed writer and stream controls,
+    and the stop for maintainer review. No broader rollout, new queue,
+    profiling, rival run or support claim follows from this pass.
+
 ### Series 3 evidence
 
-For this series the [December 31 decision](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+For G244 the [December 31 decision](phased-execution-plan.md#series-3--physical-representation-and-throughput)
 groups all ten steps into a single build. Verify each change independently
 without timing, then run the 111 statements once per input. Preserve the
 ordinary comparison below and the complete implementation for review
-even on a tie or loss. The standalone storage and streaming clocks below
-remain separate from that run. The untimed file and delivery checks
-establish correctness, resource use and physical reach only.
+even on a tie or loss. The maintainer authorized no separate writer or
+stream timing. The untimed file and delivery checks establish correctness,
+resource use and physical reach only.
 
 - For newly written output, use separate deterministic sources and
   destinations. Compare the retained writer and candidate under equal
   limits. Check payloads independently, page metadata, generation and
-  peak leases. Record write and reopen separately. Measure the same
-  dense and filtered calculations through Arrow on both outputs.
+  peak leases. Check write and reopen separately. Verify the same
+  dense and filtered calculations on both outputs.
   Preserve the original replay files and every unsuccessful observation.
 - For an opt-in stream, verify every returned value and final status.
   Compare the same consumers with ordinary demand and bounded overlap,
-  including the cost to consume and finish. Keep these results separate
+  including completion after the final acknowledgment. Keep this separate
   from collection, persistence and one-time preparation.
 - Shared changes affecting ordinary collection use the [frozen
   decision](#decision-record) against the retained parent. No CPU

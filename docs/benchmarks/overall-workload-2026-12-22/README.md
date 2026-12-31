@@ -87,11 +87,16 @@ projections for 251,801 rows on a separate Q09 control. The complete
 Parquet workflow rose by 367.062 ms. Drop G240 and keep G223.
 [All 444 comparisons](shared-composed-sealed-dimensions/comparison.md) use G223 as the parent.
 
-[G243, universal physical execution](shared-universal-physical-execution/README.md) is held for review.
+[G243, universal physical execution](shared-universal-physical-execution/README.md) was the first integration.
 All 444 answers passed. The Parquet workflow changed by +214.981 ms
 (+4.95%) against G223. The [ordinary verdict](shared-universal-physical-execution/timings.md)
-remains recorded. The December 31 instruction keeps the full build
-available pending review, with G223 as the accepted reference.
+remains recorded. The follow-up below uses the same retained parent.
+
+[G244, shared execution across providers](shared-provider-inheritance/README.md)
+verified all 444 answers. Its 111 Parquet workflows changed by +250.116 ms
+(+5.76%) against G223. The [recorded decision](shared-provider-inheritance/timings.md)
+was `drop`. G223 remains the accepted performance reference.
+The maintainer requested a stop for review with the implementation intact.
 
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
@@ -261,6 +266,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Consume paired witnesses as weighted counts](shared-counted-inequality-witnesses/README.md) | Sealed join preparation | 4.138733 | 4.662980 | Drop |
 | [Compose sealed dimensions before assembling payloads](shared-composed-sealed-dimensions/README.md) | Sealed join preparation | 4.156943 | 4.708725 | Drop |
 | [Universal physical execution](shared-universal-physical-execution/README.md) | Sealed join preparation | 4.044075 | 4.556643 | Review, recorded drop |
+| [Shared execution across providers](shared-provider-inheritance/README.md) | Sealed join preparation | 4.050079 | 4.591778 | Review, recorded drop |
 
 ### CPU and parallelism
 

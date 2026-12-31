@@ -9,8 +9,9 @@ SQL through Arrow changed by +214.981 ms (+4.95%) against G223. The ordinary
 decision rule recorded `drop` because this total increased. Under the
 [December 31 instruction](../../../architecture/phased-execution-plan.md#series-3--physical-representation-and-throughput),
 the integrated changes stay available for review. G223 remains the accepted
-reference. This observation covers the complete implementation and cannot
-separate the effects of individual changes or establish repeatability.
+reference for this comparison. This was the first integration. The
+[follow-up](../shared-provider-inheritance/README.md) covers the remaining work.
+Neither comparison isolates an individual change or establishes repeatability.
 
 ## Elapsed seconds on the same 111 statements per input
 

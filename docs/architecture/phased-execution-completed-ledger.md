@@ -23,15 +23,29 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 shared execution across providers on December 31
+
+- [x] Complete the [ten checks](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+  for [G244](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
+  at `6898b02ed8b56f30091b80241a7cb6da323b7409`. Verify encoded and ordinary
+  execution, ownership, scheduling, joins, output and optimized code.
+  The [decisions](architectural-performance-review-2026-12-30.md#decisions-for-the-integrated-build)
+  separate correctness repairs from conditional optimizations. Writer
+  and delivery controls were untimed. All 444 analytical checks passed.
+  Parquet engine time was 4.050079 s and SQL through Arrow was 4.591778 s
+  (+250.116 ms against G223). The performance verdict was `drop`.
+  G223 remains the accepted performance reference.
+  Preserve the build and stop for maintainer review.
+
 #### Item 20 universal execution comparison on December 31
 
-- [x] Finish the ten shared execution steps and verify the [integrated build](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
+- [x] Verify the [first integration](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
   at `3651e9713faf4c71e2653e2a19b6dece73b26a2c`. All 444 answers passed
   on the original inputs. Parquet engine time was 4.044075 s and SQL
   through Arrow was 4.556643 s (+214.981 ms against G223). Keep the
   automated `drop` verdict and all observations separate from the
-  maintainer decision to keep the implementation for review. No additional
-  trial, worker study, release or baseline change followed.
+  maintainer decision to keep the implementation for review.
+  The subsequent G244 comparison completes the remaining work.
 
 #### Item 20 full-width arithmetic and shared integer state on December 31
 
