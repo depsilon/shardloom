@@ -1046,7 +1046,7 @@ pub(super) fn signed_key_hash(key: i64) -> u64 {
 
 // Both native integer widths and exactly integral floats share this
 // encoding. In particular, -1 and u64::MAX must retain different tags.
-fn hash_integer(integer: i128, hash: &mut rustc_hash::FxHasher) {
+pub(super) fn hash_integer(integer: i128, hash: &mut rustc_hash::FxHasher) {
     if integer < 0 {
         hash.write_u8(1);
         hash.write_i64(i64::try_from(integer).expect("bounded negative integer"));

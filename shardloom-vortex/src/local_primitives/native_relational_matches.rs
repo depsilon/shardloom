@@ -107,6 +107,9 @@ impl RepeatVisits {
 /// share this row contract, including the original source coordinates.
 pub(super) trait ProbeRows: Rows {
     fn first_key(&self) -> Result<KeyView<'_>>;
+
+    /// Only cached, fully bound views may supply independent hash loads.
+    fn probe_pair(&self) -> Option<(KeyView<'_>, Option<KeyView<'_>>)>;
 }
 
 /// Validated signed values share the same logical coordinates through the
@@ -154,6 +157,16 @@ impl<'a> IntegerKey<'a> {
 impl ProbeRows for Batch {
     fn first_key(&self) -> Result<KeyView<'_>> {
         Ok(KeyView::Direct(self.key(0)?))
+    }
+
+    fn probe_pair(&self) -> Option<(KeyView<'_>, Option<KeyView<'_>>)> {
+        if self.key_column(2).is_some() {
+            return None;
+        }
+        Some((
+            KeyView::Direct(self.key_column(0)?),
+            self.key_column(1).map(KeyView::Direct),
+        ))
     }
 }
 

@@ -6,6 +6,9 @@ use vortex::array::arrays::{ChunkedArray, DictArray};
 mod identity_tests;
 #[path = "native_relational_join_ordinal_tests.rs"]
 mod ordinal_tests;
+#[cfg(debug_assertions)]
+#[path = "native_relational_join_pipeline_tests.rs"]
+mod pipeline_tests;
 
 fn signed_spec(kind: Kind) -> Spec {
     let mut binding = spec(kind);

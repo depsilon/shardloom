@@ -58,6 +58,7 @@ pub(crate) struct Counts {
     pub(crate) subquery_marker_rows: u64,
     pub(crate) subquery_marker_bytes: u64,
     pub(crate) row_index_lookups: u64,
+    pub(crate) join_interleaved_rows: u64,
     pub(crate) row_index_probe_slots: u64,
     pub(crate) row_index_bucket_reads: u64,
     pub(crate) row_index_entry_reads: u64,
