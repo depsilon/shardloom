@@ -316,52 +316,40 @@ and [decision record](architectural-performance-review-2026-12-30.md#provider-in
 before declaring completion. Preserve correctness, deterministic errors,
 live grants and ownership even when the workflow takes longer.
 
+The [review of PR #2019](https://github.com/depsilon/shardloom/pull/2019)
+at `49411e613` reopened architectural acceptance. G244's checks for
+original codes, joins, profiling, delivery and arm64 instructions
+remain historical evidence. They did not establish that every provider
+inherits each decision. Track the ten requirements below against the
+[inheritance criteria](architectural-performance-review-2026-12-30.md#inheritance-criteria).
+
 - [ ] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
-    - [ ] **1. Bind capabilities (§§1–3, 16).** Trace each bound reader,
-      native representation, consuming operator and writer. Replace
-      format tests above the provider boundary with permissions based
-      on the held layout, projection, selection and lifetime. Compare
-      identical capabilities with different providers and prove decline
-      within one format. Never grant permission from completed observations.
-    - [x] **2. Share encoded integers (§4).** Keep G243 metadata, original
-      codes, mixed pages and the existing aggregate finalizer. Verify
-      extent, levels, direct lookup, repeated runs, scratch, decode and
-      retention counts. Exercise independent native encoded arrays and
-      invalid, selected, plain and pressure controls. Evaluate frequency
-      state only with evidence of enough repeated work.
-    - [x] **3. Verify high-hit probes (§6).** Preserve sealed-index admission
-      and ordered real probes. Reconcile the 8/16/32 controls, strategy
-      declines and all nine join cases. Cover skew, partial batches,
-      collisions, late errors, NULLs and cancellation with no reprobes.
-    - [ ] **4. Share admission and movement (§5).** Separate transferable
-      or retained buffers from mandatory copies. Account exact backing
-      through the last alias. Unify legal lane, region, pending owner and
-      overlap choices. Keep decoder continuations and kernel rows separate.
-      Verify ordered progress, assistance, denial, errors and reuse.
-    - [x] **5. Qualify profiles (§7).** Verify real decimal coefficients,
-      dictionaries, saturation, unsupported values and changes in distribution.
-      Use observations only for objectives with real consumers.
-    - [x] **6. Bind writer objectives (§§7–8).** Reconcile native and
-      compatibility lowering, first batch, empty result, physical leaves,
-      file and page estimates, actual leases, staging and reporting.
-    - [ ] **7. Verify managed output (§8).** Use separate new fixtures
-      for Snappy INT64 decimal choices, adverse data and an independent
-      reader. Verify complete write, reopen, full and selective work
-      without timers. The maintainer excluded lifecycle timing.
-    - [ ] **8. Verify bounded delivery (§9).** Tie eligibility to held
-      exact output and consumer capacity. Exercise memory, files, streams
-      and refusals, short batches, cancellation, deadlines, alias lifetime,
-      final validation and full delivery through acknowledgment.
-    - [x] **9. Check generated code (§10).** Compare actual optimized
-      instructions to G243 with the same build flags and numerical
-      controls. Distinguish arithmetic exposure from end-to-end effect.
-      Keep optional SIMD and specialization conditional on new evidence.
-    - [ ] **10. Prove inheritance and acceptance (§§11–16).** Record
-      exposure bounds, alternatives, controls and individual dispositions.
-      Check all five entry points, cross-format equivalence, denial, failure
-      recovery, ownership and the standard Rust and installed package gates.
-      Complete the authorized analytical comparison last and stop for review.
+    - [ ] **1. Bind independent physical evidence.** Distinguish validated extent from offsets, projection, replay,
+      selection, ownership and batching on the held generation.
+    - [ ] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
+      and propagate committed failures without a second read.
+    - [ ] **3. Unify encoded contributions.** Move exact integer facts, partials and completion above physical
+      page access. Preserve metadata priority, native owners and
+      finalization.
+    - [ ] **4. Share selection and late materialization.** Separate key and payload obligations from physical mappings. Admit
+      region or exact row retrieval by cost and validation evidence.
+    - [ ] **5. Admit actual live owners.** Distinguish direct, ordered, recording and assisted consumers. Apply
+      grants and state limits before deciding queue depth.
+    - [ ] **6. Share writer evidence.** Carry bounded numeric observations through native ingestion, query
+      export and fanout. Bind each destination once and reopen large
+      independent fixtures.
+    - [ ] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,
+      ordered acknowledgments and final validation. Verify complete and
+      incomplete directories.
+    - [ ] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent
+      evidence, denied credit, cancellation, failure and recovery.
+    - [ ] **9. Verify the production matrix.** Trace native and compatibility providers across all five entry
+      points. Record real execution, ownership, conservative declines and
+      unsupported combinations.
+    - [ ] **10. Verify architectural completion.** Reconcile the acceptance criteria and evidence with the PR. Run
+      final gates, then one isolated four-input comparison and stop for
+      review.
   - **ShardLoom technique review:** FileKernel and Chrysalis use shared
     Vortex-native operators from SQL, Python/DataFrames, typed requests,
     embedded workflows and CLI. Metadata-first selection precedes encoded

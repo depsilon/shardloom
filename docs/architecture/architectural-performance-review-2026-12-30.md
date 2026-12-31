@@ -995,6 +995,23 @@ streaming checks without timing. Run the unchanged analytical population
 once after the remaining work and stop for review. A single integrated
 comparison cannot attribute elapsed time to any one of these decisions.
 
+#### Inheritance criteria
+
+The review at `49411e613` separated shared algorithms from the decisions
+that activate them. Use the [ten phases](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+to track the following requirements. Earlier integration results remain
+attached to the revisions that produced them.
+
+| Decision owner | Evidence required for completion |
+| --- | --- |
+| Bound source and demand | A sequential provider reaches ordinary native operators. A provider can add physical operations without changing those operators. Equivalent held evidence leads to the same decision. Different representations within one format can yield different decisions. |
+| Aggregate and selection | Exact metadata, encoded contributions and ordinary values reach the same logical results and finalizer. Selection policy runs independently of physical mappings. A committed failure preserves the first diagnostic and never replays the source. |
+| Range controller and buffer owners | Each consumer accounts for its actual simultaneous owners. Denial, cancellation, late error, recovery and final release hold across different reader representations. |
+| Writer planning | Native ingestion and eligible exports use common value evidence. Fanout shares only observations of the same interval. Each writer independently applies its supported objective and owns its physical plan. |
+| Delivery | Held exact output, original producer effects and actual consumer capabilities jointly determine admission. Complete the acknowledgment and generation barriers before certification. |
+| Runtime and adapters | No completed-operation report grants permission. Physical bindings stay inside providers. All supported entry points reach the same native engine. No fallback, duplicate scheduler or implicit preparation. |
+| Evidence | Identify tested production paths, conservative refusals, unsupported combinations and deferred work. Preserve the analytical decision separately from the architectural assessment. |
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

@@ -149,9 +149,11 @@ impl State {
                         let controller = plan
                             .controller(resources, &cancellation)
                             .map_err(native_error)?;
-                        let object_session = controller.with_resources(
-                            resources, &cancellation, |session, _| Ok(session.clone()),
-                        ).map_err(native_error)?;
+                        let object_session = controller
+                            .with_resources(resources, &cancellation, |session, _| {
+                                Ok(session.clone())
+                            })
+                            .map_err(native_error)?;
                         plan.with_prepared(resources, &cancellation, |operation, reused, input| {
                             #[cfg(feature = "output-window-observation")]
                             let capture = observation_mode.map(|detailed| {
@@ -164,7 +166,9 @@ impl State {
                                 #[cfg(feature = "output-window-observation")]
                                 shardloom_vortex::output_window_observation::window_policy(
                                     admission.as_ref().map(OutputCreditWindow::expected_rows),
-                                    admission.as_ref().map_or(0, OutputCreditWindow::metadata_bytes),
+                                    admission
+                                        .as_ref()
+                                        .map_or(0, OutputCreditWindow::metadata_bytes),
                                 );
                                 *window.borrow_mut() = admission;
                                 Ok(())
@@ -177,16 +181,28 @@ impl State {
                                     batch.get_array_memory_size(),
                                 );
                                 if let Some(window) = window.borrow_mut().as_mut()
-                                    && window.enqueue(batch.num_rows(), batch.get_array_memory_size())? != ordinal {
-                                    return Err(failed("output window batch ordinal differs from producer"));
+                                    && window
+                                        .enqueue(batch.num_rows(), batch.get_array_memory_size())?
+                                        != ordinal
+                                {
+                                    return Err(failed(
+                                        "output window batch ordinal differs from producer",
+                                    ));
                                 }
                                 controller.with_consumer_wait(|| {
                                     cancellation.check()?;
                                     outgoing
-                                        .send(Event::Batch { ordinal, batch: NativeColumnarBatch {
-                                            batch,
-                                            owner: super::binary_object::ObjectOwner { controller: controller.clone(), resources, session: object_session.clone() },
-                                        } })
+                                        .send(Event::Batch {
+                                            ordinal,
+                                            batch: NativeColumnarBatch {
+                                                batch,
+                                                owner: super::binary_object::ObjectOwner {
+                                                    controller: controller.clone(),
+                                                    resources,
+                                                    session: object_session.clone(),
+                                                },
+                                            },
+                                        })
                                         .map_err(|_| failed("columnar consumer closed"))?;
                                     #[cfg(feature = "output-window-observation")]
                                     shardloom_vortex::output_window_observation::sent();
@@ -198,22 +214,36 @@ impl State {
                                         );
                                     }
                                     if let Some(window) = window.borrow_mut().as_mut() {
+                                        if let Some(previous) = window.poll_previous(|| {
+                                            ready_acknowledgment(&requested, &cancellation)
+                                        })? {
+                                            record_acknowledgment(previous);
+                                        }
                                         while window.requires_acknowledgment() {
-                                            let expected = window.oldest_ordinal()
-                                                .ok_or_else(|| failed("output window barrier lacks an ordinal"))?;
-                                            demand_next(&requested, &cancellation, Demand::Acknowledge(expected))?;
+                                            let expected =
+                                                window.oldest_ordinal().ok_or_else(|| {
+                                                    failed("output window barrier lacks an ordinal")
+                                                })?;
+                                            demand_next(
+                                                &requested,
+                                                &cancellation,
+                                                Demand::Acknowledge(expected),
+                                            )?;
                                             window.acknowledge(expected)?;
-                                            #[cfg(feature = "output-window-observation")]
-                                            shardloom_vortex::output_window_observation::acknowledged_ordinal(expected);
+                                            record_acknowledgment(expected);
                                         }
                                     } else {
-                                        demand_next(&requested, &cancellation, Demand::Acknowledge(ordinal))?;
-                                        #[cfg(feature = "output-window-observation")]
-                                        shardloom_vortex::output_window_observation::acknowledged_ordinal(ordinal);
+                                        demand_next(
+                                            &requested,
+                                            &cancellation,
+                                            Demand::Acknowledge(ordinal),
+                                        )?;
+                                        record_acknowledgment(ordinal);
                                     }
                                     Ok(())
                                 })?;
-                                ordinal = ordinal.checked_add(1)
+                                ordinal = ordinal
+                                    .checked_add(1)
                                     .ok_or_else(|| failed("columnar batch ordinal overflowed"))?;
                                 Ok(())
                             };
@@ -223,19 +253,28 @@ impl State {
                                 };
                                 operation.for_each_arrow_batch_with_output_window(
                                     &cancellation,
-                                    Some(shardloom_runtime::native::NativeArrowInput::Sources(&mut next)),
-                                    || output_window && plan.output_window_source_allowed(), initialize, consume,
+                                    Some(shardloom_runtime::native::NativeArrowInput::Sources(
+                                        &mut next,
+                                    )),
+                                    || output_window && plan.output_window_source_allowed(),
+                                    initialize,
+                                    consume,
                                 )
                             } else {
                                 operation.for_each_arrow_batch_with_output_window(
-                                    &cancellation, None,
-                                    || output_window && plan.output_window_source_allowed(), initialize, consume,
+                                    &cancellation,
+                                    None,
+                                    || output_window && plan.output_window_source_allowed(),
+                                    initialize,
+                                    consume,
                                 )
                             };
                             let window_active = window.borrow().is_some();
                             let executed = {
                                 let executed = executed.and_then(|execution| {
-                                    if let Some(window) = window.borrow().as_ref() { window.finish()?; }
+                                    if let Some(window) = window.borrow().as_ref() {
+                                        window.finish()?;
+                                    }
                                     Ok(execution)
                                 });
                                 drop(window.into_inner());
@@ -375,6 +414,31 @@ impl State {
 #[allow(clippy::redundant_closure_for_method_calls)]
 fn check_python_signals() -> PyResult<()> {
     Python::attach(|py| py.check_signals())
+}
+
+fn record_acknowledgment(ordinal: usize) {
+    #[cfg(feature = "output-window-observation")]
+    shardloom_vortex::output_window_observation::acknowledged_ordinal(ordinal);
+    #[cfg(not(feature = "output-window-observation"))]
+    let _ = ordinal;
+}
+
+fn ready_acknowledgment(
+    demand: &Receiver<Demand>,
+    cancellation: &CancellationToken,
+) -> Result<Option<usize>> {
+    cancellation.check()?;
+    match demand.try_recv() {
+        Ok(Demand::Acknowledge(ordinal)) => {
+            cancellation.check()?;
+            Ok(Some(ordinal))
+        }
+        Ok(Demand::Start) => Err(failed(
+            "columnar acknowledgment is duplicate or out of order",
+        )),
+        Err(mpsc::TryRecvError::Empty) => Ok(None),
+        Err(mpsc::TryRecvError::Disconnected) => Err(failed("columnar consumer closed")),
+    }
 }
 
 fn demand_next(

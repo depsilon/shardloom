@@ -432,3 +432,85 @@ fn credit_window_initializer_failure_precedes_output_and_cleans_reservation() {
             .is_ok()
     );
 }
+
+#[test]
+fn credit_window_physical_delivery_tracks_waiting_demand_and_requires_the_final_drain() {
+    let pool = LiveMemoryPool::new(4096).unwrap();
+    let mut window = OutputCreditWindow::admitted(
+        9 * BATCH_ROWS + 1,
+        Partition::Physical,
+        pool.reserve(METADATA_BYTES).unwrap(),
+    );
+    let completion = window.completion();
+    window.enqueue(BATCH_ROWS, 100).unwrap();
+    window.poll_previous(|| panic!("no predecessor")).unwrap();
+    // Three immediate requests, one slow consumer, then four requests
+    // already waiting. The interruption discards the earlier streak.
+    for ordinal in 1..=8 {
+        assert_eq!(window.enqueue(BATCH_ROWS, 100).unwrap(), ordinal);
+        let mut polls = 0;
+        let received = window
+            .poll_previous(|| {
+                polls += 1;
+                Ok((ordinal != 4).then_some(ordinal - 1))
+            })
+            .unwrap();
+        assert_eq!(received, (ordinal != 4).then_some(ordinal - 1));
+        assert_eq!(polls, 1);
+        if ordinal == 4 {
+            assert!(window.requires_acknowledgment());
+            assert_eq!(window.oldest_ordinal(), Some(3));
+            window.acknowledge(3).unwrap();
+        }
+        assert_eq!(window.oldest_ordinal(), Some(ordinal));
+        assert_eq!(window.requires_acknowledgment(), ordinal == 8);
+        assert!(completion.verify(9 * BATCH_ROWS as u64 + 1, 10).is_err());
+    }
+    assert!(window.enqueue(1, 8).is_err());
+    assert!(window.acknowledge(7).is_err());
+    window.acknowledge(8).unwrap();
+    assert_eq!(window.enqueue(1, 8).unwrap(), 9);
+    window
+        .poll_previous(|| panic!("single outstanding batch"))
+        .unwrap();
+    assert!(window.requires_acknowledgment());
+    assert!(window.finish().is_err());
+    window.acknowledge(9).unwrap();
+    window.finish().unwrap();
+    completion.verify(9 * BATCH_ROWS as u64 + 1, 10).unwrap();
+    drop((window, completion));
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn credit_window_only_samples_unfinished_physical_pairs_and_preserves_errors() {
+    let pool = LiveMemoryPool::new(4096).unwrap();
+    for (partition, rows) in [
+        (Partition::Native, 3 * BATCH_ROWS),
+        (Partition::Physical, 2 * BATCH_ROWS),
+    ] {
+        let mut window =
+            OutputCreditWindow::admitted(rows, partition, pool.reserve(METADATA_BYTES).unwrap());
+        window.enqueue(BATCH_ROWS, 4).unwrap();
+        window.enqueue(BATCH_ROWS, 8).unwrap();
+        window.poll_previous(|| panic!("native or final")).unwrap();
+        assert_eq!(window.oldest_ordinal(), Some(0));
+    }
+    let mut window = OutputCreditWindow::admitted(
+        9 * BATCH_ROWS,
+        Partition::Physical,
+        pool.reserve(METADATA_BYTES).unwrap(),
+    );
+    window.enqueue(BATCH_ROWS, 4).unwrap();
+    window.enqueue(BATCH_ROWS, 8).unwrap();
+    assert!(window.poll_previous(|| Ok(Some(1))).is_err());
+    assert_eq!(window.oldest_ordinal(), Some(0));
+    let error = window
+        .poll_previous(|| Err(failed("consumer closed")))
+        .unwrap_err();
+    assert!(error.to_string().contains("consumer closed"));
+    assert_eq!(window.oldest_ordinal(), Some(0));
+    assert_eq!(window.bytes, 12);
+    drop(window);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}

@@ -17,6 +17,9 @@ use vortex::array::dtype::{DType, PType};
 const WINDOW_BYTES: usize = 4 << 20;
 const BATCH_BYTES: usize = 2 << 20;
 const METADATA_BYTES: u64 = 1024;
+// Two full turns of the credit ledger. Do not change the policy after
+// one short batch or a transient pause between physical regions.
+const READY_STREAK: u8 = 4;
 
 #[derive(Clone, Copy)]
 enum Partition {
@@ -57,6 +60,7 @@ pub struct OutputCreditWindow {
     head: usize,
     count: usize,
     bytes: usize,
+    ready_streak: u8,
 }
 
 impl OutputCreditWindow {
@@ -84,6 +88,7 @@ impl OutputCreditWindow {
             head: 0,
             count: 0,
             bytes: 0,
+            ready_streak: 0,
         }
     }
 
@@ -129,6 +134,9 @@ impl OutputCreditWindow {
             .bytes
             .checked_add(referenced_bytes)
             .ok_or_else(|| failed("output window referenced-byte count overflowed"))?;
+        if self.ready_streak == READY_STREAK && self.count != 0 {
+            return Err(failed("output window requires the previous acknowledgment"));
+        }
         if self.count == 2 || referenced_bytes > BATCH_BYTES || bytes > WINDOW_BYTES {
             return Err(failed(
                 "output window exceeds two batches, 2 MiB per batch or 4 MiB total",
@@ -143,10 +151,41 @@ impl OutputCreditWindow {
         Ok(ordinal)
     }
 
-    /// The second send and every remaining final acknowledgment form barriers.
+    /// After a physical send, check only the predecessor that would have
+    /// required a blocking wait anyway. Repeatedly finding its request
+    /// already queued means the consumer is keeping up. Drain each subsequent
+    /// batch directly for this stream. One late request resets the evidence.
+    /// Native partitions and the final barrier keep their original protocol.
+    ///
+    /// # Errors
+    /// Propagates consumer errors and rejects an invalid FIFO ordinal without
+    /// releasing the logical credit or changing the policy.
+    pub fn poll_previous(
+        &mut self,
+        poll: impl FnOnce() -> Result<Option<usize>>,
+    ) -> Result<Option<usize>> {
+        if !matches!(self.partition, Partition::Physical)
+            || self.count != 2
+            || self.produced_rows == self.expected_rows()
+        {
+            return Ok(None);
+        }
+        let Some(ordinal) = poll()? else {
+            self.ready_streak = 0;
+            return Ok(None);
+        };
+        self.acknowledge(ordinal)?;
+        self.ready_streak += 1;
+        Ok(Some(ordinal))
+    }
+
+    /// Exhausted delivery slots and every final acknowledgment form barriers.
     #[must_use]
     pub fn requires_acknowledgment(&self) -> bool {
-        self.count == 2 || (self.produced_rows == self.expected_rows() && self.count != 0)
+        self.count == 2
+            || (self.count != 0
+                && (self.produced_rows == self.expected_rows()
+                    || self.ready_streak == READY_STREAK))
     }
 
     #[must_use]

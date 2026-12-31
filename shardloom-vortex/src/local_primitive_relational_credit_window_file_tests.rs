@@ -90,6 +90,70 @@ fn credit_window_held_scan_references_survive_both_logical_credits() {
 }
 
 #[test]
+fn credit_window_held_consumer_readiness_changes_only_the_outstanding_count() {
+    let fixture = held_input();
+    let prepared = fixture.prepare(&fixture.scan(&["n"], None));
+    let pool = prepared.session.shared_memory_pool();
+    let before = pool.snapshot().reserved_bytes;
+    for ready in [false, true] {
+        let ledger = RefCell::new(None::<OutputCreditWindow>);
+        let mut next = 0;
+        let mut barriers = Vec::new();
+        let mut sent = Vec::new();
+        let completed = prepared
+            .for_each_arrow_batch_with_output_window(
+                &CancellationToken::default(),
+                || true,
+                |window| {
+                    *ledger.borrow_mut() = window;
+                    Ok(())
+                },
+                |batch| {
+                    let mut guard = ledger.borrow_mut();
+                    let window = guard.as_mut().unwrap();
+                    let ordinal =
+                        window.enqueue(batch.num_rows(), batch.get_array_memory_size())?;
+                    sent.push(batch.num_rows());
+                    let previous = window.poll_previous(|| Ok(ready.then_some(next)))?;
+                    if let Some(previous) = previous {
+                        assert_eq!(previous, next);
+                        next += 1;
+                    }
+                    while window.requires_acknowledgment() {
+                        assert_eq!(window.oldest_ordinal(), Some(next));
+                        barriers.push((ordinal, next));
+                        window.acknowledge(next)?;
+                        next += 1;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(sent, [1_031, 1_031, 1_031, 1_031, 1_031, 2]);
+        assert_eq!(next, sent.len());
+        if ready {
+            assert_eq!(barriers, [(4, 4), (5, 5)]);
+        } else {
+            assert_eq!(barriers, [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (5, 5)]);
+        }
+        ledger.borrow().as_ref().unwrap().finish().unwrap();
+        assert!(completed.execution.native_io_certificate.is_certified());
+        drop((ledger, completed));
+        // The prepared source can keep optional column coverage across successful
+        // reads. Neither delivery mode may retain any other allocation.
+        let snapshot = prepared.snapshot();
+        assert_eq!(
+            snapshot.memory.reserved_bytes,
+            before + snapshot.columnar_coverage_bytes
+        );
+        pool.reclaim_optional_memory();
+        assert_eq!(pool.snapshot().reserved_bytes, before);
+    }
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn credit_window_requires_exact_unfiltered_source_and_available_credit() {
     let fixture = held_input();
     let scan = fixture.scan(&["n"], None);

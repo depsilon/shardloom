@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Check actual acknowledgments on held output
+
+The explicit file window can drain one credit at a time after four
+consecutive previous acknowledgments were ready. A delayed predecessor
+breaks the streak. The same FIFO ledger checks the final pair and fixed
+memory partitions retain their original behavior. On six physical
+batches, the two paths delivered the same 5,157 rows. After release,
+the only extra reservation matched the prepared source's optional
+coverage exactly and reclamation restored the original grant. All 55
+focused Rust checks and 14 Python adapter checks passed without workflow
+timing. Producer and consumer admission remain separately tracked.
+
 #### December 31, 2026 — Select dictionaries within the writer grant
 
 [PR #2019](https://github.com/depsilon/shardloom/pull/2019) reuses the
@@ -35,7 +47,7 @@ timing test stayed ignored by request. No analytical verdict follows.
 
 #### Item 20 shared execution across providers on December 31
 
-- [x] Complete the [ten checks](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+- [x] Complete the [original integration checks](architectural-performance-review-2026-12-30.md#decisions-for-the-integrated-build)
   for [G244](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
   at `6898b02ed8b56f30091b80241a7cb6da323b7409`. Verify encoded and ordinary
   execution, ownership, scheduling, joins, output and optimized code.
@@ -55,7 +67,9 @@ timing test stayed ignored by request. No analytical verdict follows.
   through Arrow was 4.556643 s (+214.981 ms against G223). Keep the
   automated `drop` verdict and all observations separate from the
   maintainer decision to keep the implementation for review.
-  The subsequent G244 comparison completes the remaining work.
+  The subsequent G244 comparison verified the next integration. The later
+  [inheritance review](architectural-performance-review-2026-12-30.md#inheritance-criteria)
+  reopened architectural acceptance.
 
 #### Item 20 full-width arithmetic and shared integer state on December 31
 
