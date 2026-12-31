@@ -23,6 +23,20 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 Series 2 closure and Series 3 intake on December 31
+
+- [x] [Drop Series 2](phased-execution-plan.md#series-2--work-between-analytical-operators)
+  by maintainer direction. All eight scored changes passed 444 answers
+  each. Each increased the 111-statement Parquet workflow against G223.
+  No runtime change survived. A ninth prototype consumed all 693 mixed
+  decimal CASE batches on two separate controls without a restored column.
+  Both controls matched. Stop its focused suite and discard the prototype
+  before scoring. Items 10–15 have no trial or verdict on their speed.
+- [x] Record the [new throughput series](phased-execution-plan.md#series-3--physical-representation-and-throughput).
+  The maintainer authorized the specific format work in this review.
+  Separate new output and bounded delivery from the fixed-file decision.
+  Worker profiling remains paused.
+
 #### Item 20 composed sealed dimensions on December 31
 
 - [x] [Series 2 item 8, G240](../benchmarks/overall-workload-2026-12-22/shared-composed-sealed-dimensions/README.md).

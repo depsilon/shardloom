@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | **Start with the [December 30 architectural review](#cpu-shared-execution-and-vortex-work-queue).** Verify where the grouped, scan and completion paths do redundant work. | Require correctness, ownership, resource and complete-workflow evidence. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | **Start with [Series 3](#series-3--physical-representation-and-throughput).** Test encoding of new output, bounded delivery and shared execution throughput. | Use the affected end-to-end workflow, independent readback and ownership checks. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -288,19 +288,64 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — Series 2, consume conditional decimal sums directly.**
-The [architectural performance review](architectural-performance-review-2026-12-30.md)
-supersedes the previous eight-item order. Follow the checklist below before
-any earlier optimization or later Planned item. Its steps belong to item 20
-under [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
-[Series 2](#series-2--work-between-analytical-operators) is active. Focus on the shared engine. Use all four
-inputs to verify transfer. The maintainer excluded format-specific work.
-The older numbered sections supply controls and history only. An unchecked
-row there cannot start work independently. G218 is **dropped**, with no
-timing decision or carryover. The four-input reference is
+**Current task — Series 3, per-column decimal encoding on new Parquet output.**
+The December 31 review follows [Series 2](#series-2--work-between-analytical-operators),
+which the maintainer dropped after eight complete losses. The maintainer
+included the specific format work below. These are the only active
+performance steps under item 20 and [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
+Earlier numbered sections supply controls and history. No old unchecked
+row starts work independently. G218 remains dropped. The frozen four-input
+reference is
 [G223, sealed join preparation](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
 
-- [ ] **Eliminate intermediate work across one admitted analytical plan.**
+##### Series 3 — physical representation and throughput
+
+- [ ] **Improve complete pipelines under the existing grant.**
+  - **Source and intake.** The [December 31 review and controls](architectural-performance-review-2026-12-30.md#series-3)
+    distinguish the supplied Linux models from ShardLoom measurements.
+    Test the producer, consumer and required checks together before
+    promoting any change. Independent kernel speed alone cannot pass.
+  - **Execution checklist:**
+    - [ ] **1. Managed Parquet output.** Select the physical encoding
+      of eligible decimal leaves from a bounded existing batch. Keep
+      low-cardinality dictionaries and conservative defaults. Verify
+      actual page encodings, file size, write, reopen, dense and filtered
+      computation, negative controls, exact rows and memory ownership.
+      Never rewrite any of the 17 frozen inputs.
+    - [ ] **2. Bounded output overlap.** Extend the existing opt-in
+      two-batch, 4 MiB window to proved file projections. Check FIFO
+      acknowledgements, held arrays, late errors, file replacement and
+      cancellation. Test arithmetic, filters and larger outputs only with
+      a verified resource and final row-count contract. Measure the real
+      consumer and distinguish streaming from ordinary collection.
+    - [ ] **3. Independent hash probes.** For unchanged inputs, measure
+      high-hit exposure on sealed general indexes. Try bounded interleaving
+      only where that index survives earlier pruning. Contrast frequent
+      misses at both small and large cardinalities and changing hit rates.
+    - [ ] **4. Work on the critical path.** Check where independent
+      producers and consumers can share the same budget across a tail.
+      Prove bounded transfer of unstarted work and ordered publication.
+      Keep CPU studies paused. No general range or batch-size retuning.
+    - [ ] **5. Instruction selection.** Inspect optimized code for a
+      remaining checked multiply and the surrounding pipeline. Require a
+      proved operand range and pipeline benefit before any implementation.
+      Keep SIMD integer aggregation and general decimal specialization out.
+  - **ShardLoom technique review:** FileKernel and Chrysalis retain one
+    metadata-first Vortex-normalized runtime for SQL, DataFrames, typed
+    plans, embedded calls and CLI. Only format adapters choose encodings.
+    Share PulseWeave admission, capillary work units, live memory leases,
+    adaptive sizing, source validation and ordered completion. Keep the
+    native Vortex sink and unsupported diagnostics. Require
+    `fallback_attempted=false` and `external_engine_invoked=false`.
+  - **Acceptance.** Check each [declared measurement boundary](architectural-performance-review-2026-12-30.md#series-3-evidence)
+    with disjoint clocks. Use the unchanged [111 and 444 gate](#5-worker-settings-and-whole-workload-acceptance)
+    for changes on the shared collect path. Preserve every observation
+    and [record decisions](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+    before advancing. Keep CG-1 through CG-23 open. No public ranking.
+
+##### Series 1 — historical decisions
+
+- [x] **Decisions on intermediate work across one admitted analytical plan.**
   - **Source and intake.** The [evidence and dispositions](architectural-performance-review-2026-12-30.md#review-coverage)
     account for all 30 sections. See [all 19 initiatives and their status](#initiative-status-within-item-20).
     P0 through P3 describe opportunity. Follow the steps in dependency order.
@@ -353,17 +398,14 @@ timing decision or carryover. The four-input reference is
     - [x] **8. Separate deployment throughput (P3).** [Fixed-budget service and fanout](architectural-performance-review-2026-12-30.md#deployment-evidence)
       lack a representative workload. Defer both. No sequential query
       result establishes service throughput or publication guarantees.
-    - [ ] **Across steps.** Check [ownership and scheduling](architectural-performance-review-2026-12-30.md#resource-ownership)
+    - [x] **Across steps.** Check [ownership and scheduling](architectural-performance-review-2026-12-30.md#resource-ownership)
       wherever a representation changes. For each candidate record the
       controlling proof, negative controls, work added, resource bounds,
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Feed the selected decimal branch to the exact
-    sum without building an ELSE column or restoring row order. Preserve
-    empty and all-NULL behavior, one or more ELSE zeros, branch errors,
-    the denominator and final scale. Check scalar and grouped consumers
-    on independent controls before the four-input comparison.
+  - **Outcome.** G219, G220 and G223 retained runtime changes.
+    The first review closed at G232. Detailed dispositions follow.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -409,12 +451,11 @@ only once. Retain and drop apply to the named mechanism.
 
 ##### Series 2 — work between analytical operators
 
-- [x] **Series 1 decisions recorded.** Begin with the retained
-  [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
-  runtime. Keep reader-specific work outside this series.
+- [x] **Dropped on December 31 by maintainer direction.** None of the
+  eight completed trials beat G223 on the full workflow. Discard the
+  unscored prototype for item 9 and drop items 10–15 without trials.
   The [Series 2 engineering notes](architectural-performance-review-2026-12-30.md#series-2)
-  give proofs, controls and evidence for each row. This is item 20 under
-  RFC 0044. The 15 rows below follow the December 30 intake in order.
+  preserve the original proposals and controls.
   The queries identify diagnostic workloads only. Their names, tables,
   constants and layouts must never select a code path.
 
@@ -428,22 +469,17 @@ only once. Retain and drop apply to the named mechanism.
 | 6 | P1 | [Restrict inputs before recording a shared replay](architectural-performance-review-2026-12-30.md#6-restrict-before-recording) | Q17, Q20, Q18 | [Drop G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md) |
 | 7 | P1 | [Consume paired existence summaries directly](architectural-performance-review-2026-12-30.md#7-paired-existence-summaries) | Q21 | [Drop G239](../benchmarks/overall-workload-2026-12-22/shared-counted-inequality-witnesses/README.md) |
 | 8 | P1 | [Compose sealed dimension mappings before the fact probe](architectural-performance-review-2026-12-30.md#8-dimension-chains) | Q05, Q07, Q08 | [Drop G240](../benchmarks/overall-workload-2026-12-22/shared-composed-sealed-dimensions/README.md) |
-| 9 | P1 | [Consume conditional decimals without restoring a CASE column](architectural-performance-review-2026-12-30.md#9-conditional-decimal-sums) | Q14, Q08 | Active |
-| 10 | P1 | [Resolve the global group before DISTINCT membership](architectural-performance-review-2026-12-30.md#10-group-identity-before-distinct) | Q16 | Queued |
-| 11 | P2 | [Carry correlated branch eligibility into join pruning](architectural-performance-review-2026-12-30.md#11-correlated-branches) | Q19 | Queued |
-| 12 | P2 | [Stream build-only conditional counts](architectural-performance-review-2026-12-30.md#12-stream-build-counts) | Q13 | Queued |
-| 13 | P2 | [Reverse existence membership over exact candidate keys](architectural-performance-review-2026-12-30.md#13-reversed-existence) | Q04, Q22 | Queued |
-| 14 | P2 | [Close ordered groups with bounded detail retention](architectural-performance-review-2026-12-30.md#14-ordered-detail-retention) | Q18 | Queued |
-| 15 | P2 | [Check remaining repeated populations and extrema](architectural-performance-review-2026-12-30.md#15-remaining-populations) | Q02, Q11, Q15, Q20 | Queued |
+| 9 | P1 | [Consume conditional decimals without restoring a CASE column](architectural-performance-review-2026-12-30.md#9-conditional-decimal-sums) | Q14, Q08 | Dropped before timing |
+| 10 | P1 | [Resolve the global group before DISTINCT membership](architectural-performance-review-2026-12-30.md#10-group-identity-before-distinct) | Q16 | Dropped without trial |
+| 11 | P2 | [Carry correlated branch eligibility into join pruning](architectural-performance-review-2026-12-30.md#11-correlated-branches) | Q19 | Dropped without trial |
+| 12 | P2 | [Stream build-only conditional counts](architectural-performance-review-2026-12-30.md#12-stream-build-counts) | Q13 | Dropped without trial |
+| 13 | P2 | [Reverse existence membership over exact candidate keys](architectural-performance-review-2026-12-30.md#13-reversed-existence) | Q04, Q22 | Dropped without trial |
+| 14 | P2 | [Close ordered groups with bounded detail retention](architectural-performance-review-2026-12-30.md#14-ordered-detail-retention) | Q18 | Dropped without trial |
+| 15 | P2 | [Check remaining repeated populations and extrema](architectural-performance-review-2026-12-30.md#15-remaining-populations) | Q02, Q11, Q15, Q20 | Dropped without trial |
 
-For each row, locate the residual work, choose a positive and an adverse
-control, and record admission, work eliminated, new work, live owners and
-the decision in the [completed ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-Use [the same acceptance rule](#5-worker-settings-and-whole-workload-acceptance)
-with [disjoint timing and work counts](architectural-performance-review-2026-12-30.md#series-2-evidence).
-Keep all historical drops closed unless a different mechanism has a
-distinguishing control. A failed resource or correctness check invalidates
-the trial. Do not start CPU studies, repeat timed calls or rerun rivals.
+The [completed ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+records each decision and the [evidence](architectural-performance-review-2026-12-30.md#series-2-evidence).
+All Series 2 items are closed. Do not start work from this table.
 
 **Universal I/O applies across the queue.** Keep one decision for a
 given set of source capabilities. A reader proves group lengths, exclusions,

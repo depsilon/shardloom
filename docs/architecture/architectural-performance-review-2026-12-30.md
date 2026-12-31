@@ -416,6 +416,11 @@ timing or serving tests are part of the sequential decision.
 
 ## Series 2
 
+**Dropped on December 31.** G233 through G240 all lost on the
+complete Parquet workflow. The maintainer dropped the remaining
+proposals. Item 9 stopped before timing and items 10–15 were never
+tried. These notes preserve the original scope and controls.
+
 [Implementation order](phased-execution-plan.md#series-2--work-between-analytical-operators) ·
 [Admission and acceptance](#series-2-evidence) · [Earlier controls](#execution-controls)
 
@@ -692,6 +697,95 @@ One complete Parquet SQL-through-Arrow decision follows correctness,
 ownership and resource checks. Require all 444 answers and unchanged
 no-fallback evidence. A losing candidate keeps its evidence and loses
 its runtime changes. No Vortex-only investigations or CPU studies.
+
+## Series 3
+
+The [December 31 queue](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+tests whole pipelines. The maintainer supplied a summary of 2,272
+observations from independent C, LLVM and PyArrow experiments on x86-64
+Linux. These are hypotheses for this Rust engine. The raw package was
+not available here. Keep their numbers separate from local runs.
+
+### Managed output
+
+A high-cardinality Decimal128(15, 2) column with Snappy and byte-stream
+splitting reduced the supplied dense and filtered medians by 38.1% and
+26.7%. The eleven-value control slowed by 21.1% and more than doubled
+in size. The [compatibility sink](../../shardloom-vortex/src/local_primitive_columnar_compat_sink.rs)
+already budgets page and dictionary state. Choose only within that
+budget and before the first page. Sample once from a converted batch.
+For the first candidate, require a flat Decimal128 with INT64 storage,
+enough valid samples, many distinct coefficients and stable higher
+bytes. Keep the current policy on insufficient proof, repeated values,
+nested fields, other widths and sparse samples. Protect field names,
+order, scale, statistics, Snappy, page and row-group limits, empty
+outputs and cancellation. Check abrupt distribution changes and exact
+negative values. No hidden conversion or second scan. Zstandard for
+remote storage, deltas for ordered keys and plain high-entropy fields
+need independent evidence before a trial.
+
+### Output overlap
+
+The supplied compressed IPC stream improved by 17.7% against sequential
+execution and 21.1% against per-batch acknowledgement. The [October
+acceptance](native-output-window-integration-2026-10-19.md) concerns
+a different, immutable memory workload. Extend its [actual-plan
+admission](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)
+only when one held, immutable source and the final row-count contract
+are proved. Start with fixed-width projections. Carry the same two
+credits, 4 MiB total and 2 MiB batch bounds, timeout and FIFO sequence.
+A delivery credit does not release retained Arrow owners. Validate the
+generation before success even after delivering the last row. Exercise
+the exact limits, replacement, a stalled reader, cancellation, refusal,
+arithmetic, filtering and final errors. No new producer pool, implicit
+prefetch, unbounded queue or change to ordinary collection.
+
+### Memory latency and scheduling
+
+The supplied pipelined join gained 7.8–11.7% with complete matches and
+lost 5.3–18.3% at a 5% match rate. Measure eligible calls and exact
+matches on both sides of this distinction before spending scratch.
+Exclude direct, run, consecutive, duplicate and unsealed cases. Keep
+the existing [row index](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
+and exact comparison. If exposure warrants it, test a bounded group
+of independent safe lookups with a maximum of 32 pending positions.
+Use completed past probes for admission. Resolve collisions, NULLs,
+first errors and publication in encounter order. Decline on low hit
+rate or insufficient credit. Preserve cheap misses. No unconditional
+prefetch, unsafe loads or speculative evaluation of fallible rows.
+
+The [earlier worker observations](../benchmarks/overall-workload-2026-12-22/worker-stage-costs/README.md)
+include five units on four lanes. The supplied review estimates a
+67.95 ms difference between the longest and mean workers across ten
+historical stages. Overlap and tracing preclude a savings estimate.
+Check safe page boundaries, independent build preparation and transfer
+to the next ready consumer with existing admission and remaining credit.
+Test a stalled first owner, cancellation and late failure. Exclude
+generic larger batches, splitting the final row group by default and
+aggressive staged prefetch. CPU and worker profiling stay paused.
+
+In the supplied trials, a 57.6% integer kernel gain narrowed to 3.0% on
+a 32-column scan. A 19.9% isolated multiply gain became a 4.6% loss on
+a dense scan. Check the ordinary release instructions first. Keep
+signed checked arithmetic, overflow, cancellation and public precision.
+
+### Series 3 evidence
+
+- For newly written output, use separate deterministic sources and
+  destinations. Compare the retained writer and candidate under equal
+  limits. Check payloads independently, page metadata, generation and
+  peak leases. Record write and reopen separately. Measure the same
+  dense and filtered calculations through Arrow on both outputs.
+  Preserve the original replay files and every unsuccessful observation.
+- For an opt-in stream, verify every returned value and final status.
+  Compare the same consumers with ordinary demand and bounded overlap,
+  including the cost to consume and finish. Keep these results separate
+  from collection, persistence and one-time preparation.
+- Shared changes affecting ordinary collection use the [frozen
+  decision](#decision-record) against the retained parent. No CPU
+  campaign, new competitor calls, blanket repetitions or change in
+  precision, memory or fallback policy. A resource or correctness
+  failure invalidates the candidate irrespective of its timing.
 
 ## Decision record
 
