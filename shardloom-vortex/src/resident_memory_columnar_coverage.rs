@@ -12,18 +12,20 @@ use vortex::array::{
     ArrayRef, IntoArray as _, arrays::StructArray, dtype::FieldNames, validity::Validity,
 };
 
-/// Only a full delivery of the new intake has proof for every field.
-/// Other compositions still report current decoding without reusing its
-/// capacity as a bound on independently held key or coverage fragments.
+/// A fresh or previously retained whole intake can account for every
+/// backing allocation. Arbitrary reassembled fragments cannot borrow
+/// that receipt, even when their visible byte counts happen to match.
 #[derive(Clone, Copy)]
 pub(crate) enum ColumnarIntake<'a> {
     Complete(&'a ResidentMemorySource),
+    Retained(&'a DetachedColumnarBatch),
     Fragments(Option<&'a ResidentMemorySource>),
 }
 
 pub(crate) struct DetachedColumnarBatch {
     array: ArrayRef,
     bytes: u64,
+    replayable: bool,
     metadata: Arc<MemoryLease>,
 }
 
@@ -33,6 +35,7 @@ impl DetachedColumnarBatch {
         Self {
             array: source.0.array.clone(),
             bytes,
+            replayable: source.0.local_batch_capacity == Some(bytes),
             metadata: Arc::clone(
                 source
                     .0
@@ -133,6 +136,13 @@ impl ResidentMemorySource {
                     .0
                     .local_batch_capacity
                     .and_then(|bytes| bytes.checked_add(metadata.bytes())),
+            ),
+            ColumnarIntake::Retained(batch) => (
+                None,
+                batch
+                    .bytes
+                    .checked_add(metadata.bytes())
+                    .filter(|_| batch.replayable),
             ),
             ColumnarIntake::Fragments(source) => (source.map(|s| &s.0), None),
         };

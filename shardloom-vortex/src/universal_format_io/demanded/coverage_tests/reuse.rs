@@ -113,6 +113,60 @@ fn checked(
 }
 
 #[test]
+fn replay_needs_whole_rows_and_all_fields_of_one_credited_intake() {
+    let fixture = Fixture::new(4096, 4096);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let check = |names: &[&str], prefix: Option<u64>, eligible: bool, hits: u64| {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    ctx.memory(),
+                    ctx.cancellation(),
+                )?;
+                let prepared =
+                    source.prepare(&demand(names, prefix), &session, ctx.cancellation())?;
+                let mut reader = prepared.open(ctx)?;
+                let (batch, first) = reader.next_native_located(&session, ctx)?.unwrap();
+                let count = prefix.unwrap_or(4096);
+                assert_eq!((first, batch.row_count() as u64), (0, count));
+                validate(batch.batch_array(ctx)?, 0, names, 0, ctx)?;
+                assert_eq!(
+                    batch.replay_capacity().is_some(),
+                    eligible,
+                    "{names:?} {prefix:?}"
+                );
+                let released = batch.batch_release_witness()?;
+                if eligible {
+                    let replay = batch.into_replay_array()?;
+                    assert!(released.strong_count() > 0);
+                    validate(&replay, 0, names, 0, ctx)?;
+                } else {
+                    drop(batch);
+                }
+                assert_eq!(released.strong_count(), 0);
+                assert!(reader.next_native(&session, ctx)?.is_none());
+                let report = reader.report()?;
+                assert_eq!(report.native_coverage_field_rows, hits * count);
+                source.validate_generation_controlled(ctx.cancellation())
+            })
+            .unwrap();
+    };
+    check(&["a", "b"], None, true, 0);
+    check(&["b", "a"], None, true, 2);
+    check(&["a", "b"], Some(4095), false, 2);
+    check(&["a"], None, false, 1);
+    check(&["c"], None, true, 0);
+    check(&["a", "c"], None, false, 2);
+    check(&["text"], None, false, 0);
+    check(&["text"], None, false, 1);
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn completed_columns_keep_original_rows_across_mixed_fresh_bindings() {
     let fixture = Fixture::new(17_003, 9001);
     mixed(&fixture, 0);

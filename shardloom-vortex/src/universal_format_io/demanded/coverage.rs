@@ -6,6 +6,7 @@ use super::{
     Arc, ColumnarReader, NativeExecutionContext, PreparedColumnarSource, ResidentMemorySource,
     ResidentVortexSession, Result, SourceGroup, batch_work, failed,
 };
+use crate::resident_memory_source::{ColumnarIntake, DetachedColumnarBatch};
 use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
 use vortex::array::ArrayRef;
 
@@ -209,6 +210,23 @@ impl ReaderCoverage {
         self.acquired.hits.len() - self.acquired.missing.len()
     }
 
+    /// Reuse the private intake's allocation bound only for a complete
+    /// one-record delivery. Partial projections or row slices can pin
+    /// much more storage than the visible fields of this batch.
+    fn complete_fragment(&self, first_row: u64, rows: usize) -> Option<&DetachedColumnarBatch> {
+        let hits = &self.acquired.hits;
+        let hit = hits.first()?.as_ref()?;
+        if hit.charged_fields != hits.len() as u64 {
+            return None;
+        }
+        let fragments = &hit.coverage.fragments;
+        let index = fragments
+            .binary_search_by_key(&first_row, |f| f.first_row)
+            .ok()?;
+        let batch = &fragments[index].batch;
+        (batch.rows() == rows && batch.columns() == hits.len()).then_some(batch)
+    }
+
     fn compose(
         &self,
         prepared: &PreparedColumnarSource,
@@ -248,10 +266,11 @@ impl ReaderCoverage {
             rows,
             credit,
             match newly_read {
-                Some(source) if self.hit_fields() == 0 => {
-                    crate::resident_memory_source::ColumnarIntake::Complete(source)
-                }
-                _ => crate::resident_memory_source::ColumnarIntake::Fragments(newly_read),
+                Some(source) if self.hit_fields() == 0 => ColumnarIntake::Complete(source),
+                None => self
+                    .complete_fragment(first_row, rows)
+                    .map_or(ColumnarIntake::Fragments(None), ColumnarIntake::Retained),
+                Some(_) => ColumnarIntake::Fragments(newly_read),
             },
             |metadata| {
                 let mut columns = Vec::with_capacity(names.len());

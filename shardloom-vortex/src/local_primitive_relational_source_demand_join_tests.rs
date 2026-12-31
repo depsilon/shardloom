@@ -226,19 +226,22 @@ fn retained_replay_build_uses_the_owned_batches_only_during_their_handoff() {
                 // The join builds three ordered ranges when enough lanes are
                 // available. Its probe has no parallel reduction of its own.
                 assert_eq!(result.execution.operator_workers, workers.min(3) as u64);
-                // This decimal field is eligible for query-local replay. The
-                // session does not retain it across independent executions.
+                // The completed delivery can lend the same two full fields
+                // on a warm read. The final five-row fragment is still too
+                // small to retain through either replay or the join build.
+                let served = if warm { ROWS as u64 } else { 0 };
+                assert_eq!(report.columnar_native_coverage_field_rows, 2 * served);
+                assert_eq!(
+                    report.columnar_native_coverage_regions,
+                    if warm { 3 } else { 0 }
+                );
+                assert_eq!(report.columnar_rows_decoded, ROWS as u64 - served);
+                assert_eq!(report.columnar_data_read_bytes == 0, warm);
                 assert_eq!(report.replay_rows_detached, 5);
                 assert_eq!(report.join_build_batches_detached, u64::from(!preloaded));
-                assert_eq!(report.columnar_rows_decoded, ROWS as u64);
-                let detached = if preloaded {
-                    0
-                } else {
-                    report.replay_rows_detached
-                };
                 assert_eq!(
-                    report.join_build_rows_detached, detached,
-                    "workers={workers} preloaded={preloaded} warm={warm}"
+                    report.join_build_rows_detached,
+                    if preloaded { 0 } else { 5 }
                 );
                 assert!(report.end_of_input_observed && report.output_ownership_detached);
             }
