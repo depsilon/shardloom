@@ -706,6 +706,65 @@ observations from independent C, LLVM and PyArrow experiments on x86-64
 Linux. These are hypotheses for this Rust engine. The raw package was
 not available here. Keep their numbers separate from local runs.
 
+### Universal execution contract
+
+The December 31 implementation brief supersedes the original five-step
+order. This map follows the live Rust callers after closing Series 2.
+One engine makes the physical choice. Providers prove access and implement
+the chosen operation. A sequential provider can use ordinary native
+operators immediately. Additional proofs permit specialization. A new
+provider does not need a new aggregation, join or scheduler.
+
+| Existing boundary and caller | Evidence and shared decision | Control that can disprove the choice |
+| --- | --- | --- |
+| `shardloom-plan/src/scan.rs` → `PreparedColumnarSource` in `universal_format_io/demanded.rs` | Keep `SourceDemand` semantic. Bind actual generation, projection, selection, order, validation, extent, workspace and replay at the held reader. `NativeIoCapability` in `shardloom-core/src/native_io_decisions.rs` describes finished work only. | Same file type, different frame, selection, borrowed owner or generation. Unknown evidence grants no permission. |
+| `run_aggregate_node` → `metadata_count::complete` → `Execution::consume_metadata` and the native integer totals | Complete from exact metadata first. Let compatible blocks contribute valid values, repeated codes and checked totals before dense expansion. Keep ordinary primitive intake available before committing. Use the existing aggregate finalizer for aliases, precision, overflow and NULLs. | Unused dictionary entries, malformed IDs, dictionary resets, V1/V2 levels, mixed plain pages, late corruption, short reads, selected rows, cancellation and a repeat after failure. |
+| `demanded/chunks.rs`, `parquet_decoder.rs`, `resident_columnar_coverage.rs` and bound local reads | Keep independently selected inputs under their existing physical leases. Reuse only complete evidence for the identical source, range, field and representation. Account for the full backing owner until the last borrower releases it. | Expand a projection in one session, change the generation, constrain optional credit and compare against a new session. No query answer cache or duplicate read after a cursor advances. |
+| `Join::consume_equijoin` → `Join::lookup` → `RowIndex` in `native_relational_index.rs` and `native_relational_index_adaptive.rs` | Check completed probe behavior before interleaving independent bucket loads. Keep equality, collisions, NULLs, cancellation and ordered output in the existing probe. Preserve direct, run and selective maps. | Use several index sizes and hit rates, transitions, composite and duplicate keys, skew, residuals, outer joins, semi/anti joins, short tails and a late fallible key. |
+| `demanded/independent.rs`, `generic_decoder.rs` and `batch_work.rs` → `batch_input`, `batch_parallel` and `scan_parallel` | Bind independent regions, exact frame geometry, `can_resize`, `handoff`, `select_region` and `Usage::admits_independent_read` separately. Use available estimates of bytes, selected rows and state with `shardloom-exec/src/adaptive_work.rs`. | Adjustable versus fixed batches, a stream versus an indexed source, a borrowed versus transferable buffer, ordered versus mergeable consumers. |
+| `local_primitive_relational_ranges.rs`, `range_budget`, `range_claims` and `range_assist` | Choose existing Ranges, Yielding, Claims, Batches or Assist at admission. Separate lanes, independent units, in-flight owners, decoder continuations and operator tiles. Two queued batches can mean four owners per reader including sender and receiver. Count workspace, live chunks, worker state, merge and output once. | Compare direct and ordered work, one pending batch and admitted assistance. Stall the first owner or sink, cancel, inject late failure and run a small request after a large one. No second pool or queue. |
+| `universal_format_io/first_batch_profile.rs` → `sql_local_source_runtime.rs`, `vortex_ingest.rs` and the compatibility writer | Take one bounded look at admitted values. Distinguish unknown, sampled and saturated evidence. Lower a supported objective with the same physical plan and reservations throughout `local_primitive_columnar_compat_sink.rs` and `local_primitive_columnar_compat_batches.rs`. | Compare identical, eleven-value and high-cardinality sliced decimals, NULLs, values outside i64, actual physical leaf types, empty output, memory pressure, aliases and a distribution shift. |
+| `local_primitive_relational_credit_window.rs` → prepared execution, Arrow, Python and CLI consumers | Preserve the explicit fixed memory partition. For independently held projections, prove exact cumulative rows across variable batches before the completion callback certifies success. FIFO acknowledgement and last physical release are separate events. | Under/overproduction, unexpected empty batches, remaining aliases, consumer errors, early close, both credits occupied, deadline and late source replacement. |
+| `native_relational_aggregate_integer_totals.rs` and `native_relational_expression_decimal.rs` | Check real release instructions under the existing thin LTO and one codegen unit. Require legal operand domains, exact semantics and full-pipeline exposure. | Signed extremes, arbitrary initialized NULL slots, sparse validity, selected-only errors, widened products, precision boundaries and cancellation. |
+
+The [G231 trial](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md)
+already visited original dictionary codes. Four wide scans used 97.341 ms
+less engine time together, but the complete Parquet workflow took
+193.044 ms longer. It expanded repeated IDs in scratch and supplied no
+reusable input for the next projection. The new question is whether
+preserving runs **and** reusable physical input can help. Compare visits,
+dense expansion, actual reads and reservations on the same widening
+sequence. Avoid a histogram until reuse justifies its charged counts and
+touched list. [G232](../benchmarks/overall-workload-2026-12-22/shared-mixed-column-coverage/README.md)
+tried merging independently retained decoded fields. Do not reopen that
+staging policy. Existing native coverage must retain precedence.
+
+The [earlier probe experiment](../benchmarks/overall-workload-2026-12-22/shared-probe-batches/README.md)
+batched observations and gathers. The new control must expose actual
+independent bucket reads before comparison. The [range results](../benchmarks/overall-workload-2026-12-22/shared-range-balance/README.md)
+already cover pending depth and assistance. Require a previously unavailable
+safe handoff or cost distinction. Leave broad assistance, speculative work,
+blanket balancing and PGO out. Preserve the G224–G230 decisions, including
+completed thresholds and sums, smaller reservations, conditional groups,
+whole-page handoff and mixed-field validation.
+
+The maintainer also supplied 360 independent Linux observations on a
+shared PyArrow loop. Overlap helped compressed output on three inputs,
+lost on others and hurt uncompressed IPC by up to 35.9%. These numbers
+motivate producer and consumer controls. They cannot select by provider
+name or predict a ShardLoom result. For storage, show measured write
+and reopen cost and the number of reads needed to break even when
+read savings exist. Never assume a future read count.
+
+For every decision record reached callers, declines, boundaries of
+the eligible population, work removed and added, grants, physical
+retention, exact checks, unfavorable controls, observed regressions,
+disposition and next dependency. Bound opportunity by the measured
+eligible fraction. Even doubling an entire tenth of execution gives
+at most 1.053× overall. A query's elapsed time is only an upper bound
+on any one operator. No static choice follows from a file extension,
+a benchmark identity or a prior execution certificate.
+
 ### Managed output
 
 A high-cardinality Decimal128(15, 2) column with Snappy and byte-stream

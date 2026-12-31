@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 universal execution intake on December 31
+
+- [x] Reconcile the [physical execution brief](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+  with the runtime after the eight Series 2 drops. Replace the five-item
+  order with one [ten-step checklist](phased-execution-plan.md#series-3--physical-representation-and-throughput).
+  Record the current callers, admission proofs, previous negative controls
+  and distinct decision populations. G223 stays the reference. This intake
+  changes no runtime behavior or benchmark result.
+
 #### Item 20 Series 2 closure and Series 3 intake on December 31
 
 - [x] [Drop Series 2](phased-execution-plan.md#series-2--work-between-analytical-operators)

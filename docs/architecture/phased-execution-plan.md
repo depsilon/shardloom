@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | **Start with [Series 3](#series-3--physical-representation-and-throughput).** Test encoding of new output, bounded delivery and shared execution throughput. | Use the affected end-to-end workflow, independent readback and ownership checks. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | **Start with [Series 3](#series-3--physical-representation-and-throughput).** Bind capabilities once across execution, storage and delivery. Start with original integer codes and shared reduction. | Verify the complete affected workflow, independent answers and ownership. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -288,60 +288,67 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — Series 3, per-column decimal encoding on new Parquet output.**
-The December 31 review follows [Series 2](#series-2--work-between-analytical-operators),
-which the maintainer dropped after eight complete losses. The maintainer
-included the specific format work below. These are the only active
-performance steps under item 20 and [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
-Earlier numbered sections supply controls and history. No old unchecked
-row starts work independently. G218 remains dropped. The frozen four-input
-reference is
-[G223, sealed join preparation](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
+**Current task — Series 3, universal physical execution.** The December 31
+implementation brief replaces the earlier order under item 20 and
+[RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
+[Series 2](#series-2--work-between-analytical-operators) is dropped.
+Older checklists supply evidence only. The retained runtime starts at
+[G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
+The [reuse map](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+identifies where each decision belongs and which controls distinguish it
+from an earlier loss.
 
 ##### Series 3 — physical representation and throughput
 
-- [ ] **Improve complete pipelines under the existing grant.**
-  - **Source and intake.** The [December 31 review and controls](architectural-performance-review-2026-12-30.md#series-3)
-    distinguish the supplied Linux models from ShardLoom measurements.
-    Test the producer, consumer and required checks together before
-    promoting any change. Independent kernel speed alone cannot pass.
+- [ ] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
-    - [ ] **1. Managed Parquet output.** Select the physical encoding
-      of eligible decimal leaves from a bounded existing batch. Keep
-      low-cardinality dictionaries and conservative defaults. Verify
-      actual page encodings, file size, write, reopen, dense and filtered
-      computation, negative controls, exact rows and memory ownership.
-      Never rewrite any of the 17 frozen inputs.
-    - [ ] **2. Bounded output overlap.** Extend the existing opt-in
-      two-batch, 4 MiB window to proved file projections. Check FIFO
-      acknowledgements, held arrays, late errors, file replacement and
-      cancellation. Test arithmetic, filters and larger outputs only with
-      a verified resource and final row-count contract. Measure the real
-      consumer and distinguish streaming from ordinary collection.
-    - [ ] **3. Independent hash probes.** For unchanged inputs, measure
-      high-hit exposure on sealed general indexes. Try bounded interleaving
-      only where that index survives earlier pruning. Contrast frequent
-      misses at both small and large cardinalities and changing hit rates.
-    - [ ] **4. Work on the critical path.** Check where independent
-      producers and consumers can share the same budget across a tail.
-      Prove bounded transfer of unstarted work and ordered publication.
-      Keep CPU studies paused. No general range or batch-size retuning.
-    - [ ] **5. Instruction selection.** Inspect optimized code for a
-      remaining checked multiply and the surrounding pipeline. Require a
-      proved operand range and pipeline benefit before any implementation.
-      Keep SIMD integer aggregation and general decimal specialization out.
-  - **ShardLoom technique review:** FileKernel and Chrysalis retain one
-    metadata-first Vortex-normalized runtime for SQL, DataFrames, typed
-    plans, embedded calls and CLI. Only format adapters choose encodings.
-    Share PulseWeave admission, capillary work units, live memory leases,
-    adaptive sizing, source validation and ordered completion. Keep the
-    native Vortex sink and unsupported diagnostics. Require
-    `fallback_attempted=false` and `external_engine_invoked=false`.
-  - **Acceptance.** Check each [declared measurement boundary](architectural-performance-review-2026-12-30.md#series-3-evidence)
-    with disjoint clocks. Use the unchanged [111 and 444 gate](#5-worker-settings-and-whole-workload-acceptance)
-    for changes on the shared collect path. Preserve every observation
-    and [record decisions](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-    before advancing. Keep CG-1 through CG-23 open. No public ranking.
+    - [x] **1. Map shared decisions to production owners.** Separate semantic
+      demand, physical capabilities, live grants and completed observations.
+      Bind choices at plan, operator, region or batch boundaries.
+    - [ ] **2. Consume original integer codes.** Start after exact metadata
+      and before expansion. Share checked totals across native and transient
+      blocks. Handle runs, packed codes, NULLs and plain transitions. Protect
+      repeated input reuse, independent reads and the complete cursor.
+    - [ ] **3. Overlap independent hash lookups.** Establish exposure and hit
+      rates for sealed general indexes. Compare a bounded rolling group of
+      8, 16 and 32 against ordinary probes. Preserve specialized indexes,
+      exact collisions, first errors and encounter order.
+    - [ ] **4. Admit work across operators.** Use existing independent regions,
+      transfer permissions, resource leases and consumer costs to choose
+      direct, ordered, assisted or independent work. Test pending depth,
+      reader and operator sizing separately. Do not resume worker studies.
+    - [ ] **5. Repair and qualify column evidence.** Reproduce the Decimal128
+      defect first. Observe coefficients and distinguish missing, sampled
+      and saturated evidence. Check unsupported and dictionary inputs.
+    - [ ] **6. Share physical design across writers.** Bind supported objectives
+      from existing evidence. Use one plan for physical leaves, credit,
+      construction and reporting. Keep the first charged batch exactly once.
+    - [ ] **7. Lower the first selective encoding.** Compare INT64 decimal
+      byte-stream splitting with existing Snappy output on new fixtures.
+      Verify encoding, size, write, reopen, dense and filtered reads, exact
+      round trips and breaks in the sampled distribution.
+    - [ ] **8. Extend explicit bounded streaming.** Accept proved file projections
+      with variable batches, exact completion, a held generation and a real
+      consumer. Preserve both FIFO credits, final validation, cancellation
+      and backing lifetimes. Compare fast, slow and compressed consumers.
+    - [ ] **9. Inspect release instructions in context.** Check actual arm64
+      output and the surrounding operation. Require new evidence for any
+      arithmetic specialization and preserve exact checked semantics.
+    - [ ] **10. Extend demonstrated capabilities.** Recheck favorable and
+      adverse distributions, provider declines and all public surfaces.
+      Extend only mechanisms with a production consumer and evidence.
+  - **ShardLoom technique review:** FileKernel and Chrysalis share one
+    Vortex-native execution path across SQL, Python/DataFrames, typed plans,
+    embedded workflows and CLI. Adapters supply and lower legal operations.
+    PulseWeave, capillary units, adaptive sizing and the existing live
+    grants govern admission and completion. Require `fallback_attempted=false`,
+    `external_engine_invoked=false` and `claim_gate_status=not_claim_grade`.
+  - **Acceptance.** Apply the [111 and 444 checks](#5-worker-settings-and-whole-workload-acceptance)
+    to shared analytical changes. Use the [distinct complete workflows](architectural-performance-review-2026-12-30.md#series-3-evidence)
+    for new output and opt-in streaming. Keep CPU profiling, rival reruns
+    and CSV, TSV and Avro timings paused. Preserve the frozen files, all
+    observations and [individual decisions](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+    No older trial reopens without a new mechanism and separating control.
 
 ##### Series 1 — historical decisions
 
@@ -996,7 +1003,8 @@ their original dispositions.
     Reuse the local Polars, DuckDB and DataFusion observations. Only 109
     answers are comparable across all four engines. The earlier 89, 110,
     489 and scale cohorts keep their original decisions. CSV, TSV and Avro
-    timing stays paused. Keep result delivery out of the optimization queue.
+    timing stays paused. Ordinary result conversion stays out. The explicit
+    streaming window has its own consumer and completion checks in Series 3.
 
 ##### TPC-H across shared operators
 
