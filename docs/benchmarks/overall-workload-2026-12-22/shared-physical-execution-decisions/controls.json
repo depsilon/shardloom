@@ -1,0 +1,403 @@
+{
+  "arm64": {
+    "muloti": 0,
+    "symbols": {
+      "codes": {
+        "branches": 12,
+        "instructions": 76,
+        "matched": 1,
+        "ops": {"adc":1,"adds":1,"and":2,"bl":1,"ldp":5,"stp":3},
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 4
+      },
+      "codes_extrema": {
+        "branches": 12,
+        "instructions": 93,
+        "matched": 1,
+        "ops": {"adc":1,"adds":1,"and":2,"bl":1,"ldp":8,"stp":6},
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 8
+      },
+      "copy": {
+        "branches": 404,
+        "instructions": 3435,
+        "matched": 1,
+        "ops": {"and":18,"bl":206,"blr":39,"ldp":156,"stp":137},
+        "simd_lanes": 0,
+        "sites": {"bounds":8,"copies":0,"mul":0,"operand":0},
+        "stack": 414
+      },
+      "decimal": {
+        "branches": 153,
+        "instructions": 1444,
+        "matched": 1,
+        "ops": {
+          "adc": 12,
+          "adcs": 1,
+          "adds": 13,
+          "and": 11,
+          "bl": 100,
+          "blr": 10,
+          "eor": 10,
+          "ldp": 64,
+          "madd": 6,
+          "mul": 25,
+          "smulh": 5,
+          "stp": 67,
+          "umulh": 14
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":2,"copies":0,"mul":0,"operand":4},
+        "stack": 231
+      },
+      "decimal_literal": {
+        "branches": 78,
+        "instructions": 855,
+        "matched": 1,
+        "ops": {
+          "adc": 12,
+          "adcs": 1,
+          "adds": 13,
+          "and": 5,
+          "bl": 48,
+          "blr": 5,
+          "eor": 8,
+          "ldp": 42,
+          "madd": 2,
+          "mul": 21,
+          "smulh": 5,
+          "stp": 44,
+          "umulh": 11
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":1,"copies":0,"mul":0,"operand":1},
+        "stack": 144
+      },
+      "dictionary": {
+        "branches": 165,
+        "instructions": 2114,
+        "matched": 1,
+        "ops": {"adds":1,"and":15,"bl":211,"blr":8,"ldp":77,"madd":10,"mul":2,"stp":72},
+        "simd_lanes": 0,
+        "sites": {"bounds":2,"copies":0,"mul":0,"operand":0},
+        "stack": 395
+      },
+      "hash": {
+        "branches": 61,
+        "instructions": 776,
+        "matched": 1,
+        "ops": {"and":1,"bl":39,"eor":5,"ldp":26,"madd":18,"mul":10,"stp":36,"umulh":1},
+        "simd_lanes": 0,
+        "sites": {"bounds":3,"copies":0,"mul":0,"operand":0},
+        "stack": 73
+      },
+      "integer": {
+        "branches": 500,
+        "instructions": 4832,
+        "matched": 1,
+        "ops": {"adc":80,"adds":152,"and":123,"bl":101,"blr":8,"clz":8,"ldp":113,"rbit":8,"stp":29},
+        "simd_lanes": 0,
+        "sites": {"bounds":2,"copies":0,"mul":0,"operand":0},
+        "stack": 302
+      },
+      "lookup": {
+        "branches": 46,
+        "instructions": 356,
+        "matched": 1,
+        "ops": {"and":9,"bl":13,"clz":3,"eor":1,"ldp":17,"madd":2,"mul":1,"rbit":3,"stp":17},
+        "simd_lanes": 0,
+        "sites": {"bounds":6,"copies":0,"mul":0,"operand":0},
+        "stack": 64
+      },
+      "operand": {
+        "branches": 19,
+        "instructions": 185,
+        "matched": 1,
+        "ops": {"and":1,"bl":9,"eor":2,"ldp":7,"stp":11},
+        "simd_lanes": 0,
+        "sites": {"bounds":5,"copies":0,"mul":0,"operand":0},
+        "stack": 17
+      },
+      "page": {
+        "branches": 126,
+        "instructions": 1240,
+        "matched": 1,
+        "ops": {"adc":44,"adds":44,"and":10,"bl":41,"blr":8,"ldp":52,"madd":4,"mul":4,"stp":55,"umulh":4},
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":1,"mul":0,"operand":0},
+        "stack": 130
+      },
+      "predicate": {
+        "branches": 77,
+        "instructions": 382,
+        "matched": 1,
+        "ops": {"and":4,"bl":29,"ldp":7,"stp":8},
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 19
+      },
+      "selection": {
+        "branches": 63,
+        "instructions": 623,
+        "matched": 1,
+        "ops": {"and":8,"bl":48,"blr":8,"eor":2,"ldp":30,"stp":24},
+        "simd_lanes": 0,
+        "sites": {"bounds":1,"copies":0,"mul":0,"operand":0},
+        "stack": 74
+      },
+      "validity": {
+        "branches": 4,
+        "instructions": 54,
+        "matched": 6,
+        "ops": {"and":1,"bl":1,"ldp":3,"stp":3},
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 8
+      }
+    }
+  },
+  "artifacts": {
+    "cli": "befdde964b965b95c911b94421413d0d426d2724d8e4845f4c413510a31af9d7",
+    "lib": "b2b1446c187bdedaba66eae4e6da1f6dca13f1566d4928692c94e846729c7cf0",
+    "wheel": "3dd2c3aa502d7ec89d42284d1440a6e7caaf8d33067678b4ad35e95ca22a88b8"
+  },
+  "checks": {
+    "cli": {"ignored":0,"passed":2},
+    "docs": 37,
+    "nat": {"ignored":42,"passed":5905},
+    "obsrust": {"ignored":0,"passed":57},
+    "package": {"focused":5,"harness":94,"joins":26,"ordered":1,"verify":80},
+    "test": {"ignored":0,"passed":3453},
+    "unit": {"ignored":0,"passed":67},
+    "window": 14
+  },
+  "decimal_peak": {"G245":6601107,"baseline":6601107},
+  "delivery": {
+    "source.arrow/lz4": {
+      "batches": 33,
+      "requested_policy": "ordinary_ineligible",
+      "sha256": "b5872fd73a22fc15d9368a4b43707cb4f4900339679bd5f8430489e3c1331cd4"
+    },
+    "source.arrow/uncompressed": {
+      "batches": 33,
+      "requested_policy": "ordinary_ineligible",
+      "sha256": "aadb2f37d7d1cf2aaf7486749a6dfebf6363be07eb1f98df3d90c173c0ef5c43"
+    },
+    "source.orc/lz4": {
+      "batches": 65,
+      "requested_policy": "two_batch_window",
+      "sha256": "8e60bb80ed0f1ec739ac827db13e000c7a71afbb122a37412edc1d2922ed44a6"
+    },
+    "source.orc/uncompressed": {
+      "batches": 65,
+      "requested_policy": "two_batch_window",
+      "sha256": "80f3ec288aff8a391e3031c5c352ab3077da7da754f17b936ea5a188929a8ae4"
+    },
+    "source.parquet/lz4": {
+      "batches": 43,
+      "requested_policy": "two_batch_window",
+      "sha256": "68d84ed3ac1c4211a1f0e1223fef4171aa55a53ea056dc1887b3d827cb3d33c8"
+    },
+    "source.parquet/uncompressed": {
+      "batches": 43,
+      "requested_policy": "two_batch_window",
+      "sha256": "c3e15934601e547f1b33edc592a5f3811385653dbabe21c658c5fc47e5070553"
+    }
+  },
+  "group_delivery_changes": [
+    {"G223":295,"G245":230,"group":"bucket","seed":6,"source":"orc"},
+    {"G223":295,"G245":230,"group":"k","seed":6,"source":"orc"},
+    {"G223":244,"G245":242,"group":"bucket","seed":8,"source":"orc"},
+    {"G223":244,"G245":242,"group":"k","seed":8,"source":"orc"}
+  ],
+  "integer": {
+    "G223": {"batches":1909,"decoded":12137172,"maximum":64175322,"no_batches":0,"read":197987757},
+    "G245": {"batches":337,"decoded":12401732,"maximum":65149414,"no_batches":68,"read":165644208},
+    "higher_peak": 31,
+    "lower_peak": 149
+  },
+  "movement": {
+    "delivered_rows": {
+      "q01": [4812139,4812139,4812139,4812139],
+      "q02": [1347883,1341202,1347883,1347883],
+      "q03": [3253874,3253874,3253874,3253874],
+      "q04": [4923762,4927602,4927602,4927602],
+      "q05": [5139300,5198968,5198968,5198968],
+      "q06": [4881060,4881060,4881060,4881060],
+      "q07": [1596607,2712249,2841325,2841325],
+      "q08": [4990090,5282499,5387306,5387306],
+      "q09": [6782270,6782270,6782270,6782270],
+      "q10": [1373248,1373248,1373248,1373248],
+      "q11": [1344602,1328650,1344602,1344602],
+      "q12": [1431218,1431218,1431218,1431218],
+      "q13": [1344500,1344500,1344500,1344500],
+      "q14": [227938,227938,227938,227938],
+      "q15": [191877,191877,191877,191877],
+      "q16": [266037,831653,831653,831653],
+      "q17": [9762287,9762287,9762287,9762287],
+      "q18": [10982168,11106620,11106620,11106620],
+      "q19": [180458,340578,180458,180458],
+      "q20": [756174,1413194,1413194,1413194],
+      "q21": [10355425,10363379,10363379,10363379],
+      "q22": [1469000,1469000,1469000,1469000]
+    },
+    "equal_deliveries": 11,
+    "order": ["p","v","o","i"],
+    "totals": {
+      "i": {
+        "copied": 2731100,
+        "copied_regions": 22,
+        "delivered": 80472401,
+        "out": 19147,
+        "peak": 335983805,
+        "retained": 4359506679,
+        "transferred": 4359506679,
+        "transferred_regions": 7072
+      },
+      "o": {
+        "copied": 0,
+        "copied_regions": 0,
+        "delivered": 80472401,
+        "out": 19147,
+        "peak": 342576581,
+        "retained": 4362253723,
+        "transferred": 4362253723,
+        "transferred_regions": 55738
+      },
+      "p": {
+        "copied": 103004591,
+        "copied_regions": 6490,
+        "delivered": 77411917,
+        "out": 19147,
+        "peak": 368795360,
+        "retained": 3820293583,
+        "transferred": 3820292031,
+        "transferred_regions": 44986
+      },
+      "v": {"delivered":80376005,"out":19147,"peak":203840412}
+    }
+  },
+  "source": "aa01c9dd32e71e1d4bf2621948fb71c8a0df490b",
+  "writer": {
+    "all_null": {
+      "input": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+      "parquet": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+      "read_peak": 2241680,
+      "rows": 3,
+      "vortex": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+      "write_peak": 2241680
+    },
+    "diverse": {
+      "answers": [{"n":62687,"total":"68017294460.72"},{"n":22795,"total":"24723013910.54"}],
+      "file_bytes": 97457,
+      "full_peak": 10432742,
+      "group_rows": [30720,30720,4097],
+      "groups": [["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"]],
+      "input": "640ccc95397f5b939ab3ac8f7d5840d2612e5f95873ff5a18a89d8979ef98a19",
+      "output": "b0f09dd4ecf03588449c7fdb5128b3820c116df45743fefe7d3f6590e922475d",
+      "peak": 10432742,
+      "read_peak": 10432742,
+      "selective_peak": 10432742,
+      "write_peak": 10432742
+    },
+    "empty": {
+      "input": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+      "parquet": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+      "read_peak": 2151893,
+      "rows": 0,
+      "vortex": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+      "write_peak": 2151893
+    },
+    "entropy": {
+      "answers": [{"n":62687,"total":"-138013114767955983.74"},{"n":22795,"total":"21042974236640427.66"}],
+      "file_bytes": 544847,
+      "full_peak": 10545430,
+      "group_rows": [30720,30720,4097],
+      "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+      "input": "15b8b4af4d7bc9b57a2a7d4ed0a59c470027e652e4240915c2a81e3c550e2670",
+      "output": "6dd6477d41835ef455e70d23b85b2e2df5ec331182b2f649772f58b35f5cb22a",
+      "peak": 10545430,
+      "read_peak": 10545430,
+      "selective_peak": 10545430,
+      "write_peak": 10545430
+    },
+    "late_high": {
+      "answers": [{"n":62687,"total":"88245566184.27"},{"n":22795,"total":"32078728161.86"}],
+      "file_bytes": 408977,
+      "full_peak": 10531046,
+      "group_rows": [30720,30720,4097],
+      "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+      "input": "6a23fff06a4b26de1f2c2bfbe2092c0ec795e570b08237321aa497f6cc0edb96",
+      "output": "baffead4d2782f8c0f8b93b01032abbd24294e830d6150e1121de126e38775b2",
+      "peak": 10531046,
+      "read_peak": 10531046,
+      "selective_peak": 10531046,
+      "write_peak": 10531046
+    },
+    "late_low": {
+      "answers": [{"n":62687,"total":"-20228268589.20"},{"n":22795,"total":"-7355712313.76"}],
+      "file_bytes": 31811,
+      "full_peak": 10419478,
+      "group_rows": [30720,30720,4097],
+      "groups": [["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"]],
+      "input": "533e7bc208055444fe196f0d5e0694377b2e13efb1061006b2b9f9967fa677c1",
+      "output": "d6c44b22e15f580c19cda0c8e4dde416789231086ba89b6c279cd629553e455f",
+      "peak": 10419478,
+      "read_peak": 10419478,
+      "selective_peak": 10419478,
+      "write_peak": 10419478
+    },
+    "low": {
+      "answers": [{"n":62687,"total":"3134.35"},{"n":22795,"total":"1937.56"}],
+      "file_bytes": 8056,
+      "full_peak": 10517782,
+      "group_rows": [30720,30720,4097],
+      "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+      "input": "9712a5b2c74ee5a7b0f6e6bf7d684f7ac5361b9bd7d576360bcf36df4d98c357",
+      "output": "9712a5b2c74ee5a7b0f6e6bf7d684f7ac5361b9bd7d576360bcf36df4d98c357",
+      "peak": 10517782,
+      "read_peak": 10517782,
+      "selective_peak": 10517782,
+      "write_peak": 10517782
+    },
+    "one_row": {
+      "input": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+      "parquet": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+      "read_peak": 2241520,
+      "rows": 1,
+      "vortex": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+      "write_peak": 2241520
+    },
+    "precision19": {
+      "input": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+      "parquet": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+      "read_peak": 2242194,
+      "rows": 3,
+      "vortex": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+      "write_peak": 2242194
+    },
+    "precision9": {
+      "input": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+      "parquet": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+      "read_peak": 2242194,
+      "rows": 3,
+      "vortex": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+      "write_peak": 2242194
+    },
+    "sparse": {
+      "answers": [{"n":6268,"total":"6786502850.28"},{"n":2279,"total":"2483297568.00"}],
+      "file_bytes": 51804,
+      "full_peak": 10517782,
+      "group_rows": [30720,30720,4097],
+      "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+      "input": "54ecd9c562828216c8bb17288c9c67fc88aad9552ada55f0f7fbed870ead9ddb",
+      "output": "54ecd9c562828216c8bb17288c9c67fc88aad9552ada55f0f7fbed870ead9ddb",
+      "peak": 10517782,
+      "read_peak": 10517782,
+      "selective_peak": 10517782,
+      "write_peak": 10517782
+    }
+  }
+}

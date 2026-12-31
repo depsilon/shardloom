@@ -23,6 +23,19 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Verify the shared physical execution decisions
+
+Series 3 step 10 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+closed the [inheritance checks](architectural-performance-review-2026-12-30.md#architectural-acceptance)
+at `aa01c9dd3`. Formatting, workspace and feature Clippy, 3,453
+workspace tests and 5,905 release-feature native tests passed.
+The [checks and limits](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md#verification)
+identify the ignored tests and separate installed, writer and delivery
+controls. One frozen pass verified 444 results on the same build.
+The [G245 comparison](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md) recorded
+`drop` against G223 on the 111 Parquet workflows. G223 remains the performance reference.
+Preserve the architectural changes and prior decisions. Stop for review.
+
 #### December 31, 2026 — Exercise the five public execution entry points
 
 Series 3 step 9 on [#2020](https://github.com/depsilon/shardloom/pull/2020)

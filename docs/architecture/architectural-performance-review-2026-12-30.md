@@ -977,10 +977,11 @@ behavior, correctness fixes and conditional experiments.
 
 ### Remaining decisions
 
-G244 exercised the first provider paths. The December 31 follow-up on
-[PR #2019](https://github.com/depsilon/shardloom/pull/2019) keeps those
-controls and reopens decisions that still depended on all-or-nothing
-resource thresholds or did not use the available work evidence.
+[PR #2019](https://github.com/depsilon/shardloom/pull/2019) and
+[PR #2020](https://github.com/depsilon/shardloom/pull/2020)
+resolved the decisions reopened after G244. The table records the gaps
+at review time. The [acceptance record](#architectural-acceptance)
+links them to the final controls.
 
 | Missing decision | Existing caller and extension | Verification |
 | --- | --- | --- |
@@ -988,12 +989,9 @@ resource thresholds or did not use the available work evidence.
 | Which columns benefit when only some dictionaries fit? | Extend the shared numeric probe on values already held by the writer. Lower the objective with the provider's translated schema and actual interner grants. Preserve native compression decisions for unsupported layouts. | Verify physical leaf encodings, allocation counts, single production, schema and independent readback under full, partial and denied grants. |
 | Does the consumer need a second outstanding batch? | Use the existing credit ledger and observe FIFO demand only on explicitly admitted file delivery. Keep the original fixed memory partition, alias owners and final validation. | Check immediate, delayed and changing demand, error order, cancellation, short tails, aliases and final drain. |
 
-These are separate from changing row-group boundaries, shared probe
-batches, unconditional prefetch and increasing queue depth. Preserve the
-ordinary paths when there is no evidence or grant. Complete writer and
-streaming checks without timing. Run the unchanged analytical population
-once after the remaining work and stop for review. A single integrated
-comparison cannot attribute elapsed time to any one of these decisions.
+The work kept the existing region boundaries and bounded queues. The
+writer and streaming checks were untimed. A single integrated comparison
+cannot attribute elapsed time to an individual decision.
 
 #### Inheritance criteria
 
@@ -1326,6 +1324,30 @@ two, two and five interners. Checks cover high bits, hash collisions,
 slices, NULLs, nested leaves, a distribution shift, physical column
 metadata and final release. Keep the admission change for review.
 No elapsed storage cost or change to existing input files follows.
+
+### Architectural acceptance
+
+The [final build](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md)
+closes the [ten steps](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+for the existing execution contract. Each decision below has a production
+caller and an executable control. A missing proof rules out an optional
+operation before consumption. A failure during execution ends that request.
+
+| Requirement | Evidence and boundary |
+| --- | --- |
+| Sequential access and incremental capabilities | [Five public entry points](#production-entry-points-and-providers) give a sequential IPC stream and an indexed file the same relational work. A file can independently supply addresses, costs or a funded row directory. Only the proved properties apply. |
+| Equivalent facts and shared aggregate semantics | [Scalar intake](#one-scalar-integer-input) and [independent controls](#independent-provider-controls) converge on the same native finalizer for metadata, original codes, runs and values. Test adapters supplying codes for ORC and IPC do not grant those readers production code access. |
+| Selection, completion and error order | [Priced key and payload decisions](#share-physical-evidence-region-selection-and-late-materialization) keep mappings inside readers. IPC can retrieve winning messages. Exact row retrieval needs a separate proof. A [committed failure](#source-commitment-and-reuse) cannot reopen a producer. |
+| Resource grants and lifetime | [Two readers under one grant](#source-extent-and-live-ownership) distinguish synchronous reduction from ordered delivery. Credit for a retained alias survives the last acknowledgment. |
+| Writing and delivery | [Ingestion, export and fanout](#numeric-writer-evidence-and-one-output-replay) share eligible numeric evidence. Each destination owns its encoding and reservations. [Delivery](#producer-and-consumer-delivery) requires both the original producer and an explicitly capable consumer. |
+| Engine boundaries | [Bound evidence](#source-extent-and-live-ownership) comes from the current owners. Completed observations describe what happened. The public matrix uses the existing Vortex engine, range scheduler and memory pool. No implicit conversion pass, extra scheduler or external execution was added. |
+
+The [comparison and verification](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md#verification)
+record the release build, tests, files and scope. Provider-specific
+read costs and legal physical operations still vary. A new provider must
+bind its generation, mappings and owners and demonstrate each operation.
+This work adds no file format or public transport. The CPU and worker
+studies remain paused. Public support claims are unchanged.
 
 ### Series 3 evidence
 
