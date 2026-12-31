@@ -63,6 +63,7 @@ pub(super) struct Expression {
     recipe: Option<Box<FilterRecipe>>,
     chunk_program: Option<Box<chunk::NumericChunkProgram>>,
     pub(super) reuse_output: Option<usize>,
+    coefficient_width: decimal::Width,
 }
 
 // Each bound expression already owns this admission credit. The finite program
@@ -178,7 +179,9 @@ impl Expression {
             recipe: None,
             chunk_program: None,
             reuse_output: None,
+            coefficient_width: decimal::Width::I128,
         };
+        decimal::bind_inputs(&mut expression);
         expression.recompile();
         expression
     }
@@ -552,7 +555,7 @@ impl Expression {
                 (&left_values, &left.dtype),
                 op,
                 (&right_values, &right.dtype),
-                &self.dtype,
+                (&self.dtype, self.coefficient_width),
                 context,
             )?
         {

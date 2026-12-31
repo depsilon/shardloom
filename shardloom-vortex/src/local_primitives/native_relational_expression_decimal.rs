@@ -156,6 +156,79 @@ impl Arithmetic {
     }
 }
 
+/// Only a direct arithmetic consumer can borrow a narrow, private coefficient
+/// buffer. The root and completed projection values stay at the public width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Width {
+    I32,
+    I64,
+    #[default]
+    I128,
+}
+
+fn endpoints(input: &super::Expression) -> Option<[i128; 2]> {
+    if let super::Kind::Literal(value) = &input.kind {
+        let literal = scalar::decimal_literal(value, &input.dtype)?;
+        return Some([literal.value(); 2]);
+    }
+    match &input.dtype {
+        DType::Decimal(domain, _) => {
+            let max = 10_i128
+                .checked_pow(u32::from(domain.precision()))?
+                .checked_sub(1)?;
+            Some([-max, max])
+        }
+        DType::Primitive(ptype, _) if ptype.is_int() => {
+            let span = 1_i128.checked_shl(u32::try_from(ptype.bit_width()).ok()?)?;
+            Some(if ptype.is_signed_int() {
+                [-span / 2, span / 2 - 1]
+            } else {
+                [0, span - 1]
+            })
+        }
+        _ => None,
+    }
+}
+
+fn private_width(input: &super::Expression) -> Option<Width> {
+    let super::Kind::Binary(left, op, right) = &input.kind else {
+        return None;
+    };
+    if !matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply) {
+        return None;
+    }
+    let arithmetic = Arithmetic::bind(*op, &left.dtype, &right.dtype, &input.dtype).ok()??;
+    let x = endpoints(left)?;
+    let y = endpoints(right)?;
+    // For these operations both extrema occur at corners. Use the actual
+    // checked rescaling and declared precision, even for a negative literal.
+    // A wide intermediate with possible cancellation keeps ordinary storage.
+    let mut width = Width::I32;
+    for a in x {
+        for b in y {
+            let value = arithmetic.apply(a, b)?;
+            if i32::try_from(value).is_err() {
+                i64::try_from(value).ok()?;
+                width = Width::I64;
+            }
+        }
+    }
+    Some(width)
+}
+
+pub(super) fn bind_inputs(expression: &mut super::Expression) {
+    if matches!(expression.dtype, DType::Decimal(..))
+        && let super::Kind::Binary(
+            left,
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply,
+            right,
+        ) = &mut expression.kind
+    {
+        left.coefficient_width = private_width(left).unwrap_or_default();
+        right.coefficient_width = private_width(right).unwrap_or_default();
+    }
+}
+
 pub(super) fn with_literal(
     expression: &super::Expression,
     input: &ArrayRef,
@@ -198,22 +271,28 @@ pub(super) fn with_literal(
         counts.expression_decimal_literal_rows += input.len() as u64;
     });
     arithmetic
-        .emit((lhs, rhs), &expression.dtype, input.len(), context, |row| {
-            let value = match &typed {
-                Some(values) => values.read(row)?,
-                // A wide or non-host coefficient must use the checked accessor.
-                None => match column.raw_cell(row)? {
-                    super::Cell::Null => None,
-                    super::Cell::Decimal(value, _) => Some(value),
-                    cell => Some(super::integer(&cell)?),
-                },
-            };
-            Ok(if literal_left {
-                (coefficient, value)
-            } else {
-                (value, coefficient)
-            })
-        })
+        .emit(
+            (lhs, rhs),
+            (&expression.dtype, expression.coefficient_width),
+            input.len(),
+            context,
+            |row| {
+                let value = match &typed {
+                    Some(values) => values.read(row)?,
+                    // A wide or non-host coefficient must use the checked accessor.
+                    None => match column.raw_cell(row)? {
+                        super::Cell::Null => None,
+                        super::Cell::Decimal(value, _) => Some(value),
+                        cell => Some(super::integer(&cell)?),
+                    },
+                };
+                Ok(if literal_left {
+                    (coefficient, value)
+                } else {
+                    (value, coefficient)
+                })
+            },
+        )
         .map(Some)
 }
 
@@ -221,7 +300,7 @@ pub(super) fn binary(
     (left, lhs): (&KeyColumn, &DType),
     op: BinaryOp,
     (right, rhs): (&KeyColumn, &DType),
-    dtype: &DType,
+    (dtype, width): (&DType, Width),
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
     if left.len() != right.len()
@@ -237,7 +316,7 @@ pub(super) fn binary(
         return Ok(None);
     };
     arithmetic
-        .emit((lhs, rhs), dtype, rows, context, |row| {
+        .emit((lhs, rhs), (dtype, width), rows, context, |row| {
             Ok((a.read(row)?, b.read(row)?))
         })
         .map(Some)
@@ -247,7 +326,7 @@ impl Arithmetic {
     fn emit(
         &self,
         (lhs, rhs): (&DType, &DType),
-        dtype: &DType,
+        (dtype, width): (&DType, Width),
         rows: usize,
         context: &NativeExecutionContext<'_>,
         read: impl Fn(usize) -> Result<(Option<i128>, Option<i128>)>,
@@ -256,24 +335,29 @@ impl Arithmetic {
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.expression_decimal_rows += rows as u64;
         });
-        result_batch::build_decimal(
-            dtype,
-            rows,
-            &context.native_session().host_allocator(),
-            |row| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                let (Some(x), Some(y)) = read(row)? else {
-                    return Ok(None);
-                };
-                if let Some(value) = self.apply(x, y) {
-                    return Ok(Some(value));
-                }
-                let value = scalar::decimal_operand(x, lhs)?
-                    .checked_binary(self.op, scalar::decimal_operand(y, rhs)?)?;
-                Ok(Some(value.value()))
-            },
-        )
+        let allocator = context.native_session().host_allocator();
+        let evaluate = |row: usize| {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let (Some(x), Some(y)) = read(row)? else {
+                return Ok(None);
+            };
+            if let Some(value) = self.apply(x, y) {
+                return Ok(Some(value));
+            }
+            let value = scalar::decimal_operand(x, lhs)?
+                .checked_binary(self.op, scalar::decimal_operand(y, rhs)?)?;
+            Ok(Some(value.value()))
+        };
+        match width {
+            Width::I32 => {
+                result_batch::build_private_decimal::<i32>(dtype, rows, &allocator, evaluate)
+            }
+            Width::I64 => {
+                result_batch::build_private_decimal::<i64>(dtype, rows, &allocator, evaluate)
+            }
+            Width::I128 => result_batch::build_decimal(dtype, rows, &allocator, evaluate),
+        }
     }
 }
