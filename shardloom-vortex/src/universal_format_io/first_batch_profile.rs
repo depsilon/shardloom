@@ -27,6 +27,54 @@ const EPOCH_SECONDS_MAX: i64 = 4_102_444_800;
 /// indexing even when sampled lengths happen to match.
 const LONG_UTF8_BYTE_THRESHOLD: usize = 16;
 
+/// Bounded value evidence. A sampled hash is a hint, never a uniqueness
+/// proof. A saturated table reports only a lower bound within the prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardinalityEvidence {
+    Unknown,
+    Sampled {
+        non_null_rows: usize,
+        distinct_hashes: usize,
+    },
+    Saturated {
+        non_null_rows: usize,
+        minimum_distinct: usize,
+    },
+}
+
+impl CardinalityEvidence {
+    #[must_use]
+    pub fn suggests_high_cardinality(self) -> bool {
+        let (rows, lower_bound) = match self {
+            Self::Unknown => return false,
+            Self::Sampled {
+                non_null_rows,
+                distinct_hashes,
+            } => (non_null_rows, distinct_hashes),
+            Self::Saturated {
+                non_null_rows,
+                minimum_distinct,
+            } => (non_null_rows, minimum_distinct),
+        };
+        rows >= 2 && lower_bound > rows / 2
+    }
+
+    #[must_use]
+    pub fn sampled_ratio(self) -> Option<f64> {
+        let Self::Sampled {
+            non_null_rows,
+            distinct_hashes,
+        } = self
+        else {
+            return None;
+        };
+        (non_null_rows != 0).then(|| {
+            f64::from(u32::try_from(distinct_hashes).unwrap_or(u32::MAX))
+                / f64::from(u32::try_from(non_null_rows).unwrap_or(u32::MAX))
+        })
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FirstBatchColumnProfile {
@@ -42,8 +90,9 @@ pub struct FirstBatchColumnProfile {
     pub is_native_timestamp: bool,
     pub looks_like_timestamp_text: bool,
     pub looks_like_epoch_seconds: bool,
+    /// Number of hash slots actually filled. Consult cardinality before using it.
     pub distinct_count_sample: usize,
-    pub distinct_ratio: f64,
+    pub cardinality: CardinalityEvidence,
     pub dictionary_candidate: bool,
     pub parquet_dictionary_encoded: bool,
 }
@@ -123,7 +172,7 @@ impl FirstBatchProfile {
                     looks_like_timestamp_text: false,
                     looks_like_epoch_seconds: false,
                     distinct_count_sample: 0,
-                    distinct_ratio: 0.0,
+                    cardinality: CardinalityEvidence::Unknown,
                     dictionary_candidate: false,
                     parquet_dictionary_encoded: false,
                 }
@@ -327,7 +376,7 @@ impl ParquetMetadataProfileAccumulator {
                     looks_like_timestamp_text,
                     looks_like_epoch_seconds,
                     distinct_count_sample: 0,
-                    distinct_ratio: if non_null_count > 0 { 1.0 } else { 0.0 },
+                    cardinality: CardinalityEvidence::Unknown,
                     dictionary_candidate: parquet_dictionary_encoded,
                     parquet_dictionary_encoded,
                 }
@@ -428,6 +477,7 @@ struct ColumnAccumulator {
     epoch_failures: usize,
     distinct_hashes: HashSet<u64>,
     distinct_saturated: bool,
+    unknown_values: bool,
 }
 
 impl ColumnAccumulator {
@@ -447,18 +497,26 @@ impl ColumnAccumulator {
             epoch_failures: 0,
             distinct_hashes: HashSet::new(),
             distinct_saturated: false,
+            unknown_values: false,
         }
     }
 
     fn record_hash(&mut self, bytes: &[u8]) {
-        if self.distinct_saturated {
+        if self.distinct_saturated || self.unknown_values {
             return;
         }
-        if self.distinct_hashes.len() >= MAX_DISTINCT_HASH_SAMPLE {
-            self.distinct_saturated = true;
-            return;
+        let hash = fnv1a64(bytes);
+        if self.distinct_hashes.len() == MAX_DISTINCT_HASH_SAMPLE {
+            self.distinct_saturated = !self.distinct_hashes.contains(&hash);
+        } else {
+            self.distinct_hashes.insert(hash);
         }
-        self.distinct_hashes.insert(fnv1a64(bytes));
+    }
+
+    fn observe_unknown(&mut self) {
+        self.row_count += 1;
+        self.non_null_count += 1;
+        self.unknown_values = true;
     }
 
     fn observe_null(&mut self) {
@@ -530,7 +588,14 @@ impl ColumnAccumulator {
             ScalarValue::Boolean(b) => self.observe_other_non_null(&[u8::from(*b)]),
             ScalarValue::Float64(f) => self.observe_other_non_null(&f.to_le_bytes()),
             ScalarValue::Binary(b) => self.observe_other_non_null(b),
-            other => self.observe_other_non_null(format!("{other:?}").as_bytes()),
+            ScalarValue::Decimal128 { value, .. } => {
+                self.observe_other_non_null(&value.to_le_bytes());
+            }
+            ScalarValue::Date32(value) => self.observe_other_non_null(&value.to_le_bytes()),
+            ScalarValue::Temporal(value) => {
+                self.observe_other_non_null(&value.value().to_le_bytes());
+            }
+            ScalarValue::List(_) | ScalarValue::Struct(_) => self.observe_unknown(),
         }
     }
 
@@ -549,16 +614,24 @@ impl ColumnAccumulator {
         let looks_like_timestamp_text = self.timestamp_hits > 0 && self.timestamp_failures == 0;
         let looks_like_epoch_seconds = self.epoch_hits > 0 && self.epoch_failures == 0;
         let distinct_count_sample = self.distinct_hashes.len();
-        let distinct_ratio = if self.non_null_count > 0 {
-            f64::from(u32::try_from(distinct_count_sample).unwrap_or(u32::MAX))
-                / f64::from(u32::try_from(self.non_null_count).unwrap_or(u32::MAX))
+        let cardinality = if self.unknown_values || self.row_count == 0 {
+            CardinalityEvidence::Unknown
+        } else if self.distinct_saturated {
+            CardinalityEvidence::Saturated {
+                non_null_rows: self.non_null_count,
+                minimum_distinct: distinct_count_sample + 1,
+            }
         } else {
-            0.0
+            CardinalityEvidence::Sampled {
+                non_null_rows: self.non_null_count,
+                distinct_hashes: distinct_count_sample,
+            }
         };
-        let dictionary_candidate = !self.distinct_saturated
-            && self.non_null_count >= 2
-            && distinct_ratio <= 0.5
-            && distinct_count_sample <= 128;
+        let dictionary_candidate = self.non_null_count >= 2
+            && distinct_count_sample <= 128
+            && cardinality
+                .sampled_ratio()
+                .is_some_and(|ratio| ratio <= 0.5);
 
         FirstBatchColumnProfile {
             name: self.name,
@@ -574,7 +647,7 @@ impl ColumnAccumulator {
             looks_like_timestamp_text,
             looks_like_epoch_seconds,
             distinct_count_sample,
-            distinct_ratio,
+            cardinality,
             dictionary_candidate,
             parquet_dictionary_encoded: false,
         }
@@ -645,146 +718,112 @@ impl FirstBatchProfileBuilder {
 }
 
 fn observe_arrow_array(acc: &mut ColumnAccumulator, array: &ArrayRef, take: usize) {
-    match array.data_type() {
-        DataType::Utf8 => {
-            let typed = array.as_string::<i32>();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_utf8(typed.value(row));
-                }
-            }
+    // Bind to the original values for each dictionary generation. Only
+    // referenced, valid keys count. Never allocate a decoded column.
+    let array = array.as_ref();
+    arrow_array::downcast_dictionary_array! {
+        array => {
+            observe_values(acc, array.values().as_ref(), array.keys_iter().take(take));
         }
-        DataType::LargeUtf8 => {
-            let typed = array.as_string::<i64>();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_utf8(typed.value(row));
-                }
-            }
-        }
-        DataType::Utf8View => {
-            let typed = array.as_string_view();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_utf8(typed.value(row));
-                }
-            }
-        }
-        DataType::Dictionary(key_dtype, value_dtype) if is_utf8_like(value_dtype) => {
-            observe_utf8_dictionary(acc, array, key_dtype, take);
-        }
-        DataType::Int64 => {
-            let typed = array.as_primitive::<Int64Type>();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_signed_int(typed.value(row));
-                }
-            }
-        }
-        DataType::UInt64 => {
-            let typed = array.as_primitive::<UInt64Type>();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_unsigned_int(typed.value(row));
-                }
-            }
-        }
-        DataType::Int32 => {
-            let typed = array.as_primitive::<Int32Type>();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_signed_int(i64::from(typed.value(row)));
-                }
-            }
-        }
-        DataType::UInt32 => {
-            let typed = array.as_primitive::<UInt32Type>();
-            for row in 0..take {
-                if typed.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_unsigned_int(u64::from(typed.value(row)));
-                }
-            }
-        }
-        _ => {
-            for row in 0..take {
-                if array.is_null(row) {
-                    acc.observe_null();
-                } else {
-                    acc.observe_other_non_null(&row.to_le_bytes());
-                }
-            }
-        }
+        _ => observe_values(acc, array, (0..take).map(Some)),
     }
 }
 
-fn observe_utf8_dictionary(
+fn observe_values(
     acc: &mut ColumnAccumulator,
-    array: &ArrayRef,
-    key_dtype: &DataType,
-    take: usize,
+    values: &dyn Array,
+    rows: impl Iterator<Item = Option<usize>>,
 ) {
-    macro_rules! scan_dict {
-        ($key_ty:ty) => {{
-            let dict = array.as_dictionary::<$key_ty>();
-            let values = dict.values();
-            for row in 0..take {
-                if dict.is_null(row) {
-                    acc.observe_null();
-                    continue;
-                }
-                let key = usize::try_from(dict.keys().value(row)).unwrap_or(usize::MAX);
-                let text = match values.data_type() {
-                    DataType::Utf8 => values
-                        .as_string::<i32>()
-                        .is_valid(key)
-                        .then(|| values.as_string::<i32>().value(key)),
-                    DataType::LargeUtf8 => values
-                        .as_string::<i64>()
-                        .is_valid(key)
-                        .then(|| values.as_string::<i64>().value(key)),
-                    DataType::Utf8View => values
-                        .as_string_view()
-                        .is_valid(key)
-                        .then(|| values.as_string_view().value(key)),
-                    _ => None,
-                };
-                match text {
-                    Some(s) => acc.observe_utf8(s),
+    use arrow_array::types::{
+        Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, Float16Type,
+        Float32Type, Float64Type, Int8Type, Int16Type, TimestampMicrosecondType,
+        TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type,
+        UInt16Type,
+    };
+    use arrow_schema::TimeUnit;
+
+    // A physical key can select a NULL dictionary value. In either case
+    // preserve its logical position but do not count a distinct value.
+    macro_rules! visit {
+        ($array:expr, |$v:ident| $observe:expr) => {{
+            let typed = $array;
+            for row in rows {
+                match row {
                     None => acc.observe_null(),
+                    Some(row) if row >= typed.len() => acc.observe_unknown(),
+                    Some(row) if typed.is_null(row) => acc.observe_null(),
+                    Some(row) => {
+                        let $v = typed.value(row);
+                        $observe;
+                    }
                 }
             }
         }};
     }
-
-    match key_dtype {
-        DataType::Int8 => scan_dict!(arrow_array::types::Int8Type),
-        DataType::Int16 => scan_dict!(arrow_array::types::Int16Type),
-        DataType::Int32 => scan_dict!(Int32Type),
-        DataType::Int64 => scan_dict!(Int64Type),
-        DataType::UInt8 => scan_dict!(arrow_array::types::UInt8Type),
-        DataType::UInt16 => scan_dict!(arrow_array::types::UInt16Type),
-        DataType::UInt32 => scan_dict!(UInt32Type),
-        DataType::UInt64 => scan_dict!(UInt64Type),
+    macro_rules! coefficient {
+        ($ty:ty) => {
+            visit!(values.as_primitive::<$ty>(), |v| acc
+                .observe_other_non_null(&v.to_le_bytes()))
+        };
+    }
+    macro_rules! signed {
+        ($ty:ty) => {
+            visit!(values.as_primitive::<$ty>(), |v| acc
+                .observe_signed_int(i64::from(v)))
+        };
+    }
+    macro_rules! unsigned {
+        ($ty:ty) => {
+            visit!(values.as_primitive::<$ty>(), |v| acc
+                .observe_unsigned_int(u64::from(v)))
+        };
+    }
+    match values.data_type() {
+        DataType::Utf8 => visit!(values.as_string::<i32>(), |v| acc.observe_utf8(v)),
+        DataType::LargeUtf8 => visit!(values.as_string::<i64>(), |v| acc.observe_utf8(v)),
+        DataType::Utf8View => visit!(values.as_string_view(), |v| acc.observe_utf8(v)),
+        DataType::Binary => visit!(values.as_binary::<i32>(), |v| acc.observe_other_non_null(v)),
+        DataType::LargeBinary => {
+            visit!(values.as_binary::<i64>(), |v| acc.observe_other_non_null(v));
+        }
+        DataType::BinaryView => visit!(values.as_binary_view(), |v| acc.observe_other_non_null(v)),
+        DataType::FixedSizeBinary(_) => visit!(values.as_fixed_size_binary(), |v| acc
+            .observe_other_non_null(v)),
+        DataType::Boolean => visit!(values.as_boolean(), |v| acc
+            .observe_other_non_null(&[u8::from(v)])),
+        DataType::Int8 => signed!(Int8Type),
+        DataType::Int16 => signed!(Int16Type),
+        DataType::Int32 => signed!(Int32Type),
+        DataType::Int64 => visit!(values.as_primitive::<Int64Type>(), |v| acc
+            .observe_signed_int(v)),
+        DataType::UInt8 => unsigned!(UInt8Type),
+        DataType::UInt16 => unsigned!(UInt16Type),
+        DataType::UInt32 => unsigned!(UInt32Type),
+        DataType::UInt64 => visit!(values.as_primitive::<UInt64Type>(), |v| acc
+            .observe_unsigned_int(v)),
+        DataType::Float16 => coefficient!(Float16Type),
+        DataType::Float32 => coefficient!(Float32Type),
+        DataType::Float64 => coefficient!(Float64Type),
+        DataType::Date32 => coefficient!(Date32Type),
+        DataType::Date64 => coefficient!(Date64Type),
+        DataType::Timestamp(TimeUnit::Second, _) => coefficient!(TimestampSecondType),
+        DataType::Timestamp(TimeUnit::Millisecond, _) => coefficient!(TimestampMillisecondType),
+        DataType::Timestamp(TimeUnit::Microsecond, _) => coefficient!(TimestampMicrosecondType),
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => coefficient!(TimestampNanosecondType),
+        DataType::Decimal32(_, _) => coefficient!(Decimal32Type),
+        DataType::Decimal64(_, _) => coefficient!(Decimal64Type),
+        DataType::Decimal128(_, _) => coefficient!(Decimal128Type),
+        DataType::Null => {
+            for _ in rows {
+                acc.observe_null();
+            }
+        }
         _ => {
-            for row in 0..take {
-                if array.is_null(row) {
+            for row in rows {
+                if row.is_none_or(|i| i < values.len() && values.is_null(i)) {
                     acc.observe_null();
                 } else {
-                    acc.observe_other_non_null(&row.to_le_bytes());
+                    acc.observe_unknown();
                 }
             }
         }
@@ -845,6 +884,221 @@ mod tests {
     use shardloom_core::ScalarValue;
 
     use super::{FirstBatchProfile, MAX_PROFILE_SAMPLE_ROWS};
+
+    fn decimal_sample(
+        values: impl IntoIterator<Item = Option<i128>>,
+        precision: u8,
+        scale: i8,
+    ) -> super::FirstBatchColumnProfile {
+        let array = arrow_array::Decimal128Array::from_iter(values)
+            .with_precision_and_scale(precision, scale)
+            .unwrap();
+        let batch =
+            RecordBatch::try_from_iter([("value", Arc::new(array) as arrow_array::ArrayRef)])
+                .unwrap();
+        FirstBatchProfile::from_record_batch(&batch)
+            .columns
+            .remove(0)
+    }
+
+    #[test]
+    fn repeated_decimal_coefficients_do_not_acquire_row_identities() {
+        let repeated = decimal_sample(std::iter::repeat_n(Some(-417), 512), 15, 2);
+        assert_eq!(repeated.distinct_count_sample, 1);
+        assert!(repeated.dictionary_candidate);
+        let varied = decimal_sample((0..1536).map(|i| Some(i % 11 - 5)), 18, 5);
+        assert_eq!(varied.row_count, MAX_PROFILE_SAMPLE_ROWS);
+        assert_eq!(varied.distinct_count_sample, 11);
+        assert!(varied.dictionary_candidate);
+    }
+
+    #[test]
+    fn hash_budget_distinguishes_a_full_table_from_saturation_and_unknowns() {
+        use super::CardinalityEvidence::{Sampled, Saturated, Unknown};
+        let all_null = decimal_sample([None; 32], 7, 0);
+        assert_eq!(
+            all_null.cardinality,
+            Sampled {
+                non_null_rows: 0,
+                distinct_hashes: 0
+            }
+        );
+        assert_eq!(all_null.cardinality.sampled_ratio(), None);
+        assert_eq!(all_null.null_count, 32);
+        assert!(!all_null.dictionary_candidate);
+        let full = decimal_sample((0..1024).map(|i| Some(i % 256)), 10, 3);
+        assert_eq!(
+            full.cardinality,
+            Sampled {
+                non_null_rows: 1024,
+                distinct_hashes: 256
+            }
+        );
+        assert_eq!(full.cardinality.sampled_ratio(), Some(0.25));
+        let overflow = decimal_sample((0..1536).map(Some), 10, 3);
+        assert_eq!(
+            overflow.cardinality,
+            Saturated {
+                non_null_rows: 1024,
+                minimum_distinct: 257
+            }
+        );
+        assert_eq!(overflow.cardinality.sampled_ratio(), None);
+        assert!(!overflow.dictionary_candidate);
+        assert!(!overflow.cardinality.suggests_high_cardinality());
+        let short = decimal_sample((0..385).map(Some), 10, 3);
+        assert!(short.cardinality.suggests_high_cardinality());
+        assert!(!Unknown.suggests_high_cardinality());
+        let values = arrow_array::ListArray::from_iter_primitive::<
+            arrow_array::types::Int32Type,
+            _,
+            _,
+        >([Some(vec![Some(2)]), None, Some(vec![Some(2)])]);
+        let batch =
+            RecordBatch::try_from_iter([("items", Arc::new(values) as arrow_array::ArrayRef)])
+                .unwrap();
+        let profile = FirstBatchProfile::from_record_batch(&batch);
+        let col = &profile.columns[0];
+        assert_eq!(
+            (col.row_count, col.null_count, col.non_null_count),
+            (3, 1, 2)
+        );
+        assert_eq!(col.cardinality, Unknown);
+        assert!(!col.dictionary_candidate);
+        assert_eq!(
+            FirstBatchProfile::from_parquet_metadata(batch.schema_ref(), None).columns[0]
+                .cardinality,
+            Unknown
+        );
+    }
+
+    #[test]
+    fn decimal_profile_preserves_slices_high_bits_and_dictionary_generations() {
+        use super::CardinalityEvidence::Sampled;
+        use arrow_array::{ArrayRef, Decimal128Array, DictionaryArray, Int8Array};
+        let big = (1_i128 << 79) + 5;
+        let new_values = |values: Vec<Option<i128>>| {
+            Decimal128Array::from(values)
+                .with_precision_and_scale(31, 9)
+                .unwrap()
+        };
+        let values = new_values(vec![
+            Some(8),
+            Some(big),
+            Some(5),
+            None,
+            Some(-big),
+            Some(big),
+            Some(9),
+        ]);
+        let batch =
+            RecordBatch::try_from_iter([("v", Arc::new(values.slice(1, 5)) as ArrayRef)]).unwrap();
+        let profile = FirstBatchProfile::from_record_batch(&batch);
+        let col = &profile.columns[0];
+        assert_eq!((col.non_null_count, col.null_count), (4, 1));
+        assert_eq!(
+            col.cardinality,
+            Sampled {
+                non_null_rows: 4,
+                distinct_hashes: 3
+            }
+        );
+        assert_eq!(col.arrow_dtype, DataType::Decimal128(31, 9));
+        let dict = |first| {
+            let keys = Int8Array::from(vec![
+                Some(3),
+                Some(0),
+                Some(1),
+                None,
+                Some(2),
+                Some(0),
+                Some(3),
+            ]);
+            let values = new_values(vec![Some(first), Some(first), None, Some(27)]);
+            let dict = DictionaryArray::try_new(keys, Arc::new(values)).unwrap();
+            RecordBatch::try_from_iter([("v", Arc::new(dict.slice(1, 5)) as ArrayRef)]).unwrap()
+        };
+        let one = dict(-big);
+        let mut builder = super::FirstBatchProfileBuilder::new(one.schema_ref());
+        builder.observe_record_batch(&one);
+        builder.observe_record_batch(&dict(big));
+        let col = builder.finish().columns.remove(0);
+        assert_eq!(
+            col.cardinality,
+            Sampled {
+                non_null_rows: 6,
+                distinct_hashes: 2
+            }
+        );
+        assert_eq!(col.null_count, 4);
+        assert!(col.dictionary_candidate);
+
+        let scalar = |value| {
+            Some(ScalarValue::Decimal128 {
+                value,
+                precision: 31,
+                scale: 9,
+            })
+        };
+        let scalar = FirstBatchProfile::from_scalar_rows(
+            batch.schema_ref(),
+            &[
+                vec![scalar(big)],
+                vec![None],
+                vec![scalar(5)],
+                vec![scalar(-big)],
+                vec![scalar(big)],
+            ],
+        );
+        assert_eq!(scalar, profile);
+    }
+
+    #[test]
+    fn primitive_evidence_is_value_based_and_respects_nulls() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "flag",
+                Arc::new(arrow_array::BooleanArray::from(vec![
+                    Some(true),
+                    None,
+                    Some(true),
+                    Some(false),
+                ])) as arrow_array::ArrayRef,
+            ),
+            (
+                "bytes",
+                Arc::new(arrow_array::BinaryArray::from(vec![
+                    Some(&b"foo"[..]),
+                    None,
+                    Some(&b"foo"[..]),
+                    Some(&b"bar"[..]),
+                ])),
+            ),
+            (
+                "days",
+                Arc::new(arrow_array::Date32Array::from(vec![
+                    Some(5),
+                    None,
+                    Some(-3),
+                    Some(5),
+                ])),
+            ),
+            (
+                "short",
+                Arc::new(arrow_array::Int16Array::from(vec![
+                    Some(-8),
+                    None,
+                    Some(11),
+                    Some(-8),
+                ])),
+            ),
+        ])
+        .unwrap();
+        let profile = FirstBatchProfile::from_record_batch(&batch);
+        for column in &profile.columns {
+            assert_eq!((column.distinct_count_sample, column.null_count), (2, 1));
+        }
+    }
 
     #[test]
     fn first_batch_profile_detects_urls_timestamps_epoch_seconds_and_dict_candidates() {

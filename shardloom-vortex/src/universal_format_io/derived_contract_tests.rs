@@ -30,7 +30,10 @@ fn append(source: ArrayRef, nullable: bool) -> Result<RecordBatch> {
                 looks_like_timestamp_text: false,
                 looks_like_epoch_seconds: !matches!(dtype, DataType::Timestamp(_, _)),
                 distinct_count_sample: batch.num_rows(),
-                distinct_ratio: 1.0,
+                cardinality: first_batch_profile::CardinalityEvidence::Sampled {
+                    non_null_rows: batch.num_rows(),
+                    distinct_hashes: batch.num_rows(),
+                },
                 dictionary_candidate: false,
                 parquet_dictionary_encoded: false,
             },

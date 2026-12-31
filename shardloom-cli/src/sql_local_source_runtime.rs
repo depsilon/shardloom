@@ -4590,7 +4590,7 @@ fn layout_source_has_high_cardinality_key_columns(source: &VortexIngestSourceDat
             !column.name.starts_with("__shardloom_derived_")
                 && is_wide_integer_arrow_dtype(&column.arrow_dtype)
                 && !column.looks_like_epoch_seconds
-                && !column.dictionary_candidate
+                && column.cardinality.suggests_high_cardinality()
         });
     }
     source.header.iter().enumerate().any(|(index, column)| {
