@@ -7,10 +7,10 @@ use super::{
 };
 use super::{Node, NodeKind, source_path::WorkerSteps};
 use crate::local_primitives::{
-    native_relational_aggregate::ProductDomain,
+    native_relational_aggregate::{ProbeGroups, ProductDomain},
     native_relational_batch::Batch,
     native_relational_join::{BuildRows, NullableBuild},
-    native_relational_matches::{Checked, Frame, Input, ProbeRows, RepeatVisits},
+    native_relational_matches::{BoundKeys, Checked, Frame, Input, ProbeRows, RepeatVisits},
 };
 
 #[path = "local_primitive_relational_join_measure_page.rs"]
@@ -316,6 +316,25 @@ impl Reduction {
         ProductDomain::bind(&self.measures, stages[0].join.right_table().rows(), context)
     }
 
+    /// A physical probe row can lend a group ordinal across fanout only
+    /// if every additional group source is single-valued on that row.
+    /// The projected page has already excluded residuals and outer joins.
+    fn probe_determines_groups(&self, stages: &[BoundStage]) -> bool {
+        let fields = &self.groups.values;
+        fields.len() > 1
+            && fields.iter().any(|field| field.source == 0)
+            && stages
+                .iter()
+                .any(|stage| !stage.join.at_most_one_position())
+            && fields.iter().all(|field| {
+                field.source == 0
+                    || stages.get(field.source - 1).is_some_and(|stage| {
+                        stage.join.unique_inner_positions()
+                            && stage.keys.values.iter().all(|key| key.source == 0)
+                    })
+            })
+    }
+
     /// A representation decline returns the original probe to its completed
     /// join without starting another scan or preparing any key twice.
     fn consume(
@@ -352,9 +371,16 @@ impl Reduction {
         else {
             return Ok(Some(array));
         };
+        let mut probe_groups = None;
         if self.page.is_some() && !page::lendable_groups(&self.groups.values, 0, &fact, array.len())
         {
-            return Ok(Some(array));
+            if !self.probe_determines_groups(stages) {
+                return Ok(Some(array));
+            }
+            probe_groups = ProbeGroups::try_new(&self.groups.values, array.len(), context)?;
+            if probe_groups.is_none() {
+                return Ok(Some(array));
+            }
         }
         work.merge(NativeJoinAggregateWork {
             source_batches_direct: 1,
@@ -383,9 +409,64 @@ impl Reduction {
             return Ok(None);
         }
         self.matches(
-            0, stages, &keys, None, &fact, aggregate, context, batch_rows, work,
+            0,
+            stages,
+            &keys,
+            None,
+            &fact,
+            probe_groups.as_mut(),
+            aggregate,
+            context,
+            batch_rows,
+            work,
         )?;
         Ok(None)
+    }
+
+    fn reduce_frame(
+        &self,
+        input: &BoundKeys<'_>,
+        checked: Checked<'_>,
+        probe_groups: Option<&mut ProbeGroups<'_>>,
+        aggregate: &mut Aggregate<'_>,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        if let Some(page) = &self.page {
+            let values = page.evaluate(input, context)?;
+            return if let Some(groups) = probe_groups {
+                groups.consume(
+                    aggregate,
+                    checked,
+                    &values,
+                    &self.dtype,
+                    context,
+                    batch_rows,
+                )
+            } else {
+                aggregate.consume_projected_matches(
+                    input,
+                    &values,
+                    &self.dtype,
+                    context,
+                    batch_rows,
+                )
+            };
+        }
+        if let Some(domain) = &self.products
+            && aggregate.try_group_products(
+                domain,
+                checked.frame().source_rows(1)?,
+                input,
+                &self.measures,
+                &self.dtype,
+                context,
+                batch_rows,
+            )?
+        {
+            return Ok(());
+        }
+        aggregate.consume_matches(input, &self.measures, &self.dtype, context, batch_rows)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -396,6 +477,7 @@ impl Reduction {
         keys: &impl ProbeRows,
         parent: Option<Checked<'_>>,
         fact: &Source,
+        mut probe_groups: Option<&mut ProbeGroups<'_>>,
         aggregate: &mut Aggregate<'_>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
@@ -416,8 +498,11 @@ impl Reduction {
                 fact,
                 &self.dimensions.values,
                 &frame,
-                rest.first()
-                    .map_or(&self.groups.values[..], |next| &next.keys.values),
+                match rest.first() {
+                    Some(next) => &next.keys.values,
+                    None if probe_groups.is_some() => &[],
+                    None => &self.groups.values,
+                },
                 context,
             )?;
             let checked = input.validate_after(
@@ -435,30 +520,15 @@ impl Reduction {
                 u64::try_from(frame.len()).map_err(|_| failed("direct join row count overflow"))?;
             record_matches(work, 1, rows, validation.len(), terminal)?;
             let input = input.bind_keys()?;
-            if let Some(page) = self.page.as_ref().filter(|_| terminal) {
-                let values = page.evaluate(&input, context)?;
-                aggregate.consume_projected_matches(
+            if terminal {
+                self.reduce_frame(
                     &input,
-                    &values,
-                    &self.dtype,
+                    checked,
+                    probe_groups.as_deref_mut(),
+                    aggregate,
                     context,
                     batch_rows,
                 )
-            } else if terminal {
-                if let Some(domain) = &self.products
-                    && aggregate.try_group_products(
-                        domain,
-                        frame.source_rows(1)?,
-                        &input,
-                        &self.measures,
-                        &self.dtype,
-                        context,
-                        batch_rows,
-                    )?
-                {
-                    return Ok(());
-                }
-                aggregate.consume_matches(&input, &self.measures, &self.dtype, context, batch_rows)
             } else {
                 self.matches(
                     index + 1,
@@ -466,6 +536,7 @@ impl Reduction {
                     &input,
                     Some(checked),
                     fact,
+                    probe_groups.as_deref_mut(),
                     aggregate,
                     context,
                     batch_rows,

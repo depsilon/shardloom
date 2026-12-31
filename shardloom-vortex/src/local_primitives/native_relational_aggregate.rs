@@ -81,6 +81,7 @@ mod match_fold;
 #[path = "native_relational_aggregate_matches.rs"]
 mod matches;
 pub(super) use group_products::ProductDomain;
+pub(super) use matches::ProbeGroups;
 
 #[cfg(test)]
 #[path = "native_relational_aggregate_compact_tests.rs"]
