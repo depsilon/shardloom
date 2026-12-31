@@ -52,6 +52,11 @@ sealed pair directory with the scan. The narrower lookup helped Q09
 on Parquet, but the full workflow increased. G223 remains the reference.
 [All 444 comparisons](shared-parent-suffix-lookup/comparison.md) use G223 as the parent.
 
+[G234, group identity on repeated matches](shared-probe-group-identity/README.md) kept the full equality
+test on distinct source records. Avoiding repeated group lookups in one
+probe batch saved little on Q10. G223 remains the reference.
+[All 444 comparisons](shared-probe-group-identity/comparison.md) use G223 as the parent.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -212,6 +217,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Integer dictionary totals](shared-integer-code-totals/README.md) | Sealed join preparation | 4.007541 | 4.534707 | Drop |
 | [Mixed column coverage](shared-mixed-column-coverage/README.md) | Sealed join preparation | 4.493514 | 5.188904 | Drop |
 | [Parent ordinal suffix lookup](shared-parent-suffix-lookup/README.md) | Sealed join preparation | 3.998038 | 4.398650 | Drop |
+| [Probe group identity](shared-probe-group-identity/README.md) | Sealed join preparation | 4.012865 | 4.414326 | Drop |
 
 ### CPU and parallelism
 

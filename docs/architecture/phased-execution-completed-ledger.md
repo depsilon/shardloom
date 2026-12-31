@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 group identity on repeated matches on December 30
+
+- [x] [Series 2 item 2, G234](../benchmarks/overall-workload-2026-12-22/shared-probe-group-identity/README.md).
+  On the independent Q10 control the 31 source batches could use exact
+  probe positions. There were 62,234 fewer full group lookups. All 192
+  independent answers matched. Q10 saved only 0.442 ms of Parquet engine
+  time and its separate peak reservation rose by 3,763,661 bytes.
+  The 111 Parquet workflows rose by 72.664 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 parent ordinal suffix lookup on December 30
 
 - [x] [Series 2 item 1, G233](../benchmarks/overall-workload-2026-12-22/shared-parent-suffix-lookup/README.md).

@@ -11,10 +11,6 @@ use crate::local_primitives::{
 };
 use vortex::array::dtype::{DType, PType};
 
-#[path = "native_relational_aggregate_probe_groups.rs"]
-mod probe_groups;
-pub(in crate::local_primitives) use probe_groups::ProbeGroups;
-
 impl Spec {
     fn fixed_range_totals(&self) -> bool {
         self.groups.is_empty()

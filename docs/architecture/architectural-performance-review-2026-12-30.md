@@ -500,6 +500,13 @@ all fields and finalize losing totals before gathering display fields.
 Test unmatched NULLs, several keys with the same attributes, duplicates,
 late errors, unexpectedly large pinned owners and equal ranks.
 
+[Drop G234](../benchmarks/overall-workload-2026-12-22/shared-probe-group-identity/README.md). The independent Q10 control replaced 62,234
+of 93,253 full-key resolutions with a same-batch probe ordinal. It
+still validated 2,049,146 cells. Without a global dependency proof,
+different probe records must compare full keys. All 192 additional
+answers matched. The Q10 engine saving was 0.442 ms on Parquet, and
+the full workflow increased.
+
 ### 3. Weighted conditional joins
 
 The [crossed-filter control](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md)

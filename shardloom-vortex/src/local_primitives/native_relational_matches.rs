@@ -175,26 +175,6 @@ impl<'a> Checked<'a> {
     pub(super) fn covers(self, field: &Origin) -> bool {
         self.columns.contains(field)
     }
-
-    /// The full inner frame has already paid for validation, in column
-    /// order. Materialize deferred keys only for the selected representatives.
-    pub(super) fn with_selected_keys<T>(
-        self,
-        positions: &[usize],
-        keys: &[Origin],
-        context: &NativeExecutionContext<'_>,
-        consume: impl FnOnce(&BoundKeys<'_>) -> Result<T>,
-    ) -> Result<T> {
-        if keys.iter().any(|key| !self.covers(key)) {
-            return Err(failed("representative group source was not validated"));
-        }
-        let frame = Frame::select(Some(self.frame), positions, None, context, |source| {
-            keys.iter().any(|key| key.source == source)
-        })?;
-        let mut input = Input::new(self.fact, self.dimensions, &frame, keys, context)?;
-        input.validate_after(Some(self), keys, &[], None, context)?;
-        consume(&input.bind_keys()?)
-    }
 }
 
 pub(super) struct Input<'a> {

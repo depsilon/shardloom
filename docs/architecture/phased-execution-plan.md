@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — Series 2, group identity through fanout.**
+**Current task — Series 2, weighted conditional joins.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -359,10 +359,12 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Establish which source positions determine every
-    grouped field after fanout. Preserve full equality across unrelated
-    records and workers. Keep the original validation barriers and rank
-    completed totals only after all losing groups have been checked.
+  - **Next outcome.** Resolve the exact detail key and group once
+    for eligible conditional sums. Compare a selective weighted domain
+    against the cost of building every opposite key. Preserve duplicates,
+    unknown conditions, zero-valued matched groups, original encounter
+    order and every validation obligation. Decline broad or unproved
+    domains before committing to a different representation.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -420,8 +422,8 @@ only once. Retain and drop apply to the named mechanism.
 | Order | Priority | Change in the shared Rust engine | Controls | Decision |
 | ---: | --- | --- | --- | --- |
 | 1 | P0 | [Reuse an exact parent ordinal for composite suffix lookup](architectural-performance-review-2026-12-30.md#1-composite-suffix-lookup) | Q09, Q05, Q20 | [Drop G233](../benchmarks/overall-workload-2026-12-22/shared-parent-suffix-lookup/README.md) |
-| 2 | P0 | [Group by a proved determinant and defer display fields](architectural-performance-review-2026-12-30.md#2-determined-group-fields) | Q10, Q03, Q18, Q16 | Active |
-| 3 | P0 | [Reverse selective joins into weighted conditional contributions](architectural-performance-review-2026-12-30.md#3-weighted-conditional-joins) | Q12, Q04, Q22 | Queued |
+| 2 | P0 | [Group by a proved determinant and defer display fields](architectural-performance-review-2026-12-30.md#2-determined-group-fields) | Q10, Q03, Q18, Q16 | [Drop G234](../benchmarks/overall-workload-2026-12-22/shared-probe-group-identity/README.md) |
+| 3 | P0 | [Reverse selective joins into weighted conditional contributions](architectural-performance-review-2026-12-30.md#3-weighted-conditional-joins) | Q12, Q04, Q22 | Active |
 | 4 | P0 | [Evaluate decimal filter segments in error order](architectural-performance-review-2026-12-30.md#4-ordered-decimal-predicates) | Q06, Q19, Q14 | Queued |
 | 5 | P1 | [Narrow private decimal coefficients under exact bounds](architectural-performance-review-2026-12-30.md#5-private-decimal-width) | Q01, Q03, Q05, Q07–Q10, Q14, Q15, Q19 | Queued |
 | 6 | P1 | [Restrict inputs before recording a shared replay](architectural-performance-review-2026-12-30.md#6-restrict-before-recording) | Q17, Q20, Q18 | Queued |
