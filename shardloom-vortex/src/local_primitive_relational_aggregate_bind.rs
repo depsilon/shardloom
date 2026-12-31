@@ -302,7 +302,11 @@ impl Binder<'_> {
             return self.grouping_aggregate(input, spec, grouping);
         }
         self.orient_existence_probe(&mut input);
-        Ok(plain_aggregate(input, spec))
+        let mut result = plain_aggregate(input, spec);
+        if let NodeKind::Aggregate { spec, .. } = &mut result.kind {
+            spec.unordered_count = self.product_order == super::cross::Order::Commutative;
+        }
+        Ok(result)
     }
 
     /// Ordering consumes every row before publishing. Only cross this

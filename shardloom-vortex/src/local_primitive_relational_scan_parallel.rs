@@ -990,8 +990,10 @@ impl Admitted<'_> {
     }
 }
 
+/// Blocking join reductions can run even on one lane. Only the later
+/// scan and probe range plans require additional workers.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_parallel_aggregate(
+pub(super) fn try_reduce(
     prepared: &PreparedVortexRelational,
     input: &Node,
     spec: &AggregateProgram,
@@ -1001,6 +1003,17 @@ pub(super) fn run_parallel_aggregate(
     metrics: &Metrics<'_>,
     batch_rows: usize,
 ) -> Result<Option<Reduction>> {
+    if domain.is_none()
+        && let Some(state) =
+            super::join_contributions::reduce(prepared, input, spec, context, metrics, batch_rows)?
+    {
+        return Ok(Some(Reduction::Single(state)));
+    }
+    if let Some(plan) = super::join_aggregate::Plan::admit(input, spec, context)? {
+        return plan
+            .run(prepared, spec, context, metrics, batch_rows, count_partial)
+            .map(|state| Some(Reduction::Single(state)));
+    }
     if context.cpu_lanes() <= 1 {
         return Ok(None);
     }

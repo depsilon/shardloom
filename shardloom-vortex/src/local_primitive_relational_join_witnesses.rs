@@ -20,7 +20,7 @@ pub(super) struct Pair<'a> {
     pub(super) reversed: bool,
 }
 
-fn simple(path: &ScanPath<'_, '_>) -> bool {
+pub(super) fn simple(path: &ScanPath<'_, '_>) -> bool {
     let plan = path.plan;
     plan.filter.is_none()
         && plan.pushdown_predicate.is_none()
@@ -45,7 +45,7 @@ fn simple(path: &ScanPath<'_, '_>) -> bool {
             .all(|step| matches!(step, Step::ProjectionKernel(_)))
 }
 
-fn unfiltered(right: &Node) -> Option<(&Node, &BoundPredicate)> {
+pub(super) fn unfiltered(right: &Node) -> Option<(&Node, &BoundPredicate)> {
     match &right.kind {
         NodeKind::Filter { input, predicate } => Some((input, predicate)),
         NodeKind::Pipeline { input, stages } if stages.len() == 1 => {

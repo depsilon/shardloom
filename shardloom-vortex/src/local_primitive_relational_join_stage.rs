@@ -30,13 +30,14 @@ enum Consumer<'a> {
         filters: &'a [ProbeRuntimeFilter],
     },
     Positions(Option<CountTarget>),
+    Contributions(&'a super::BoundPredicate),
 }
 
 impl<'a> Consumer<'a> {
     fn downstream(self) -> &'a [ProbeRuntimeFilter] {
         match self {
             Self::Rows { filters, .. } => filters,
-            Self::Positions(_) => &[],
+            Self::Positions(_) | Self::Contributions(_) => &[],
         }
     }
 }
@@ -209,7 +210,9 @@ impl Execution<'_, '_, '_> {
             && matches!(left.kind, NodeKind::Join { .. })
             && !matches!(
                 consumer,
-                Consumer::Rows { pair: Some(_), .. } | Consumer::Positions(Some(_))
+                Consumer::Rows { pair: Some(_), .. }
+                    | Consumer::Positions(Some(_))
+                    | Consumer::Contributions(_)
             ) {
             super::group_domain::schedule(self.prepared, left, right, spec, consumer.downstream())
         } else {
@@ -224,7 +227,7 @@ impl Execution<'_, '_, '_> {
                     pair: None,
                     filters: &[],
                 },
-                Consumer::Positions(_) => Consumer::Positions(None),
+                Consumer::Positions(_) | Consumer::Contributions(_) => Consumer::Positions(None),
             };
             let mut stage =
                 self.build(choice.detail, choice.dimension, choice.inner, first, None)?;
@@ -242,6 +245,41 @@ impl Execution<'_, '_, '_> {
         Ok((sealed, earlier))
     }
 
+    /// Seal the complete population before applying any dimensional
+    /// restriction. The original inner joins still own their validations,
+    /// exact indexes, fanout and final publication.
+    pub(super) fn seal_contributions<'a>(
+        &self,
+        pair: &'a join_witnesses::Pair<'a>,
+        fields: &[(String, super::DType); 2],
+    ) -> Result<(Join<'a>, super::join_aggregate::Probe)> {
+        use crate::local_primitives::native_capacity::ReservedVec;
+        let owner = self.build(
+            pair.probe,
+            pair.build,
+            &pair.combined,
+            Consumer::Contributions(pair.predicate),
+            None,
+        )?;
+        let mut joins = ReservedVec::new(self.context.memory())?;
+        let mut probe = pair.probe;
+        while let NodeKind::Join { left, right, spec } = &probe.kind {
+            self.context.check_cancelled()?;
+            native_pipeline::record_operator(self.metrics)?;
+            let stage = self.build(left, right, spec, Consumer::Positions(None), None)?;
+            joins.push(stage.join.into_shared(&left.fields, self.context)?)?;
+            probe = left;
+        }
+        let execution = super::join_aggregate::Probe::from_values(
+            joins,
+            fields,
+            source_path::WorkerSteps::default(),
+            false,
+            self.context,
+        )?;
+        Ok((owner.join, execution))
+    }
+
     fn bind_input(
         &self,
         join: &mut Join<'_>,
@@ -256,6 +294,14 @@ impl Execution<'_, '_, '_> {
                 None,
                 join_probe::input_filters(self.prepared, self.metrics, left, right, spec, filters),
             )),
+            Consumer::Contributions(predicate) => {
+                join.count_selected(predicate.clone(), self.context.memory())?;
+                Ok((
+                    JoinBuildInput::Consume,
+                    None,
+                    join_probe::Filters::default(),
+                ))
+            }
             Consumer::Positions(target) => {
                 let deferred = match target {
                     Some(target) => join.bind_counts(target, self.context)?,
@@ -607,7 +653,7 @@ impl Execution<'_, '_, '_> {
         if !std::ptr::eq(fact, source) {
             return Err(super::failed("sealed join lost its admitted probe source"));
         }
-        let execution = Probe::from_values(joins, source, after, count_partial, context)?;
+        let execution = Probe::from_values(joins, &source.fields, after, count_partial, context)?;
         Ok(Some(SealedProbe {
             fact: source,
             filters,

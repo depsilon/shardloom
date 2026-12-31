@@ -83,6 +83,8 @@ mod cyclic_exists;
 mod group_completion;
 #[path = "local_primitive_relational_group_domain.rs"]
 mod group_domain;
+#[path = "local_primitive_relational_join_contributions.rs"]
+mod join_contributions;
 #[path = "local_primitive_relational_join_stage.rs"]
 mod join_stage;
 #[path = "local_primitive_relational_join_witnesses.rs"]
@@ -2562,12 +2564,7 @@ impl PreparedVortexRelational {
                 metrics.record_unary(usage.items, usage.all_input_retained)?;
                 return finish(aggregate);
             }
-            if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
-                let aggregate =
-                    plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
-                return finish(aggregate);
-            }
-            if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
+            if let Some(aggregate) = scan_parallel::try_reduce(
                 self,
                 input,
                 spec,

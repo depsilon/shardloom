@@ -77,6 +77,13 @@ impl<T: Copy> Witnesses<T> {
         self.entries.values.len()
     }
 
+    pub(super) fn entries(&self) -> impl Iterator<Item = (i64, T)> + '_ {
+        self.entries
+            .values
+            .iter()
+            .map(|entry| (entry.key, entry.value))
+    }
+
     pub(super) fn prepare(
         &mut self,
         index: &mut RowIndex,

@@ -379,3 +379,215 @@ fn ordered_existence_keeps_distinct_sources_limits_and_predicates_separate() {
         assert_eq!(json_rows(&result), expected);
     }
 }
+
+fn counted_plan(
+    fixture: &ParquetFixture,
+    ordered: bool,
+    other_op: ComparisonOp,
+) -> VortexRelationalPlan {
+    let include = existence(
+        filtered(fixture),
+        fixture.scan(&["n", "other"], None),
+        JoinKind::LeftSemi,
+        ComparisonOp::NotEq,
+    );
+    let exclude = existence(include, filtered(fixture), JoinKind::LeftAnti, other_op);
+    group_witnesses(exclude, ordered)
+}
+
+fn group_witnesses(exclude: VortexRelationalPlan, ordered: bool) -> VortexRelationalPlan {
+    use crate::relational_query::{
+        VortexRelationalNullOrder, VortexRelationalOrderKey, VortexRelationalSort,
+    };
+    let VortexRelationalPlan::Aggregate(mut agg) = aggregate(exclude, false) else {
+        unreachable!()
+    };
+    agg.group_by = vec![ColumnRef::new("n").unwrap()];
+    let input = VortexRelationalPlan::Aggregate(agg);
+    if !ordered {
+        return input;
+    }
+    VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input,
+        keys: vec![VortexRelationalOrderKey {
+            column: ColumnRef::new("n").unwrap(),
+            descending: false,
+            nulls: Some(VortexRelationalNullOrder::Last),
+        }],
+    }))
+}
+
+#[test]
+fn counted_witnesses_preserve_split_weights_and_require_all_ordered_keys() {
+    use super::super::track_a_tests::with_parallelism;
+    // Every pair has two identities. Exactly one is above its own
+    // equality key. One late key crosses every physical page.
+    const ROWS: usize = 32_768;
+    let keys: Vec<_> = (0..ROWS)
+        .map(|i| {
+            if i == 0 || i == ROWS - 1 {
+                Some(0)
+            } else if i % 7 == 0 {
+                None
+            } else {
+                Some(i64::try_from(i - ((i - 1) % 2)).unwrap())
+            }
+        })
+        .collect();
+    let fixture = grouped_key_fixture(&keys, 2048);
+    let expected = std::iter::once(json!({"n":0,"rows":1}))
+        .chain(
+            (1..ROWS - 2)
+                .step_by(2)
+                .filter(|i| keys[*i].is_some() && keys[*i + 1].is_some())
+                .map(|i| json!({"n":i,"rows":1})),
+        )
+        .collect::<Vec<_>>();
+    for lanes in [1, 4] {
+        for (ordered, op, compact) in [
+            (true, ComparisonOp::NotEq, true),
+            (false, ComparisonOp::NotEq, false),
+            (true, ComparisonOp::Lt, false),
+        ] {
+            let plan = counted_plan(&fixture, ordered, op);
+            let prepared = fixture.prepare_with_policy(&plan, with_parallelism(lanes, 128 << 20));
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert!(prepared.collect_jsonl(&cancelled).is_err());
+            for repeat in [false, true] {
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let mut rows = json_rows(&result);
+                if !ordered {
+                    rows.sort_by_key(|row| row["n"].as_i64());
+                }
+                assert_eq!(rows.len(), expected.len());
+                assert_eq!(rows, expected);
+                let report = result.execution.input.as_ref().unwrap();
+                assert_eq!(report.replay_rows, if compact { 0 } else { ROWS as u64 });
+                assert_eq!(report.rows, ROWS as u64);
+                assert_eq!(
+                    (
+                        report.columnar_rows_decoded,
+                        report.columnar_native_coverage_field_rows
+                    ),
+                    if repeat {
+                        (0, 2 * ROWS as u64)
+                    } else {
+                        (ROWS as u64, 0)
+                    }
+                );
+                assert!(result.execution.native_io_certificate.is_certified());
+                drop(result);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    baseline
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn counted_witnesses_keep_replay_for_an_independent_fourth_reader() {
+    use crate::relational_query::{VortexRelationalSet, VortexRelationalSetKind};
+    let fixture = key_fixture(&[Some(0), Some(0), None, Some(3), Some(3), Some(5)]);
+    let left = counted_plan(&fixture, true, ComparisonOp::NotEq);
+    let VortexRelationalPlan::Aggregate(mut right) =
+        aggregate(fixture.scan(&["n", "other"], None), false)
+    else {
+        unreachable!()
+    };
+    right.group_by = vec![ColumnRef::new("n").unwrap()];
+    let set = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left,
+        right: VortexRelationalPlan::Aggregate(right),
+        kind: VortexRelationalSetKind::UnionAll,
+    }));
+    let operation = fixture.prepare(&set);
+    let result = operation
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let report = result.execution.input.as_ref().unwrap();
+    assert_eq!(
+        (report.rows, report.replay_rows, report.replay_passes),
+        (6, 12, 2)
+    );
+    let rows = json_rows(&result);
+    assert_eq!(
+        rows,
+        [
+            json!({"n":0,"rows":1}),
+            json!({"n":3,"rows":1}),
+            json!({"n":0,"rows":2}),
+            json!({"n":null,"rows":1}),
+            json!({"n":3,"rows":2}),
+            json!({"n":5,"rows":1}),
+        ]
+    );
+}
+
+#[test]
+fn counted_witnesses_consume_repeated_identity_once_then_release_on_cancel() {
+    let source = ordered_file(&[
+        (3, 7),
+        (2, 9),
+        (3, 1),
+        (2, 9),
+        (2, 0),
+        (3, 7),
+        (4, 6),
+        (4, 7),
+        (5, 8),
+    ]);
+    let selected = || {
+        VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+            input: source.scan(),
+            predicate: compare("other", ComparisonOp::Gt, "n"),
+        }))
+    };
+    let paired = existence(
+        existence(
+            selected(),
+            source.scan(),
+            JoinKind::LeftSemi,
+            ComparisonOp::NotEq,
+        ),
+        selected(),
+        JoinKind::LeftAnti,
+        ComparisonOp::NotEq,
+    );
+    let operation = prepare(&[], &group_witnesses(paired, true));
+    let baseline = operation.snapshot().reserved_without_source_segment_cache();
+    let token = CancellationToken::default();
+    let error = operation
+        .for_each_batch(&token, |_, _| {
+            token.cancel();
+            Ok(())
+        })
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert_eq!(operation.snapshot().completed_executions, 0);
+    let result = operation
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&result),
+        [json!({"n":2,"rows":2}), json!({"n":3,"rows":2})]
+    );
+    let scans = &result.execution.native_io_certificate.file_scans.contracts;
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].delivered_rows, 9);
+    drop(result);
+    operation
+        .session
+        .shared_memory_pool()
+        .reclaim_optional_memory();
+    assert_eq!(
+        operation.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
