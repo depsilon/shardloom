@@ -330,6 +330,57 @@ fn one_cursor_hands_off_a_single_stripe_without_more_reads() {
 }
 
 #[test]
+fn one_ordered_stripe_can_feed_a_nonmergeable_consumer_without_splitting_it() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    use crate::local_primitives::prepared_relational::ranges::observe_handoffs;
+    let rows = 131_081;
+    let batch = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter((0..rows).map(|i| {
+            (i % 19 != 0).then_some(i64::try_from(i % 513).unwrap() - 211)
+        }))) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let fixture = Fixture::striped(batch, true, rows);
+    let run = |lanes| {
+        let input = scan(&fixture.path, None);
+        let plan = aggregate(
+            input,
+            &[],
+            vec![measure("stddev_pop", Some("n"), "deviation")],
+        );
+        let prepared = prepare_lanes(&fixture.path, plan, lanes, 256 << 20);
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let (result, sent) = observe_handoffs(|attempts, _| {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            (result, attempts.try_iter().count())
+        });
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_rows_decoded, rows as u64);
+        assert_eq!(report.parallel_range_tasks, 0);
+        assert_eq!(report.source_workers, 1);
+        assert_eq!(report.operator_workers, 1);
+        if lanes == 1 {
+            assert_eq!(sent, 0);
+        } else {
+            assert!(sent > 1);
+            assert_eq!(sent as u64, report.payload_batches);
+        }
+        let read = (
+            json_rows(&result),
+            report.columnar_data_read_requests,
+            report.columnar_data_read_bytes,
+        );
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        read
+    };
+    assert_eq!(run(1), run(4));
+}
+
+#[test]
 fn orc_stripe_bytes_do_not_authorize_a_second_top_k_payload_read() {
     use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};
 

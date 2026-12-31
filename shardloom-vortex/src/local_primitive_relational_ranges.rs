@@ -287,7 +287,7 @@ impl Admission {
         context: &NativeExecutionContext<'_>,
     ) -> Result<(usize, Option<MemoryLease>)> {
         let Schedule::Yielding { pages, page_bytes } = self.schedule else {
-            return Ok((BOUNDED_CHANNEL_DEPTH, None));
+            return Ok((self.budget.pending, None));
         };
         if page_bytes == 0 || pages == 0 {
             return Ok((0, None));
@@ -409,6 +409,10 @@ impl Admission {
             return self.task_count() - extra;
         }
         self.task_count()
+    }
+
+    pub(super) fn ordered_owners(&self) -> u64 {
+        self.budget.pending as u64 + 2
     }
 
     pub(super) fn task_count(&self) -> usize {

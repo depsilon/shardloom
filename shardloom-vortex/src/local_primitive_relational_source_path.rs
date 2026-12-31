@@ -345,6 +345,28 @@ pub(super) fn projected_batch(input: &Node) -> Option<usize> {
     }
 }
 
+impl Metrics<'_> {
+    /// Scope the handoff to the direct producer of a blocking operator.
+    /// Do not infer it from the root query or pass a tuning hint into demand.
+    pub(super) fn with_ordered_input<T>(
+        &self,
+        input: &Node,
+        eligible: bool,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if eligible && let Some(index) = projected_batch(input) {
+            let previous = self.ordered_input.replace(Some(index));
+            let result = run();
+            self.ordered_input.set(previous);
+            return result;
+        }
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let _ = (input, eligible);
+        run()
+    }
+}
+
 /// A single scan accounts for its source rows in u64. Projection and filters
 /// can remove rows but never duplicate one. Retained and expanding producers
 /// need their own proof before an aggregate can omit any contribution.

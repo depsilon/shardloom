@@ -17,6 +17,7 @@ pub(in crate::local_primitives) struct Budget {
     limit: u64,
     shared: u64,
     private: u64,
+    pub(super) pending: usize,
 }
 
 impl Budget {
@@ -27,6 +28,7 @@ impl Budget {
             limit: u64::MAX,
             shared: 0,
             private: 0,
+            pending: super::BOUNDED_CHANNEL_DEPTH,
         }
     }
 
@@ -35,6 +37,33 @@ impl Budget {
             batch.saturating_mul(super::ORDERED_BATCHES_PER_READER),
             reader_limit,
         )
+    }
+
+    /// Only an ordered receiver can exchange one queued slot for another
+    /// independently readable unit. Keep the deeper queue on a tie. Both
+    /// grants include the blocked sender and the batch being consumed.
+    pub(in crate::local_primitives) fn delivery(
+        batch: u64,
+        reader_limit: u64,
+        units: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Self {
+        let full = Self::ordered(batch, reader_limit);
+        let readers = full.capacity(units, context);
+        if readers < units.min(context.compute_lanes()) {
+            let shallow = Self::one_pending(batch, reader_limit);
+            if shallow.capacity(units, context) > readers {
+                return shallow;
+            }
+        }
+        full
+    }
+
+    fn one_pending(batch: u64, reader_limit: u64) -> Self {
+        Self {
+            pending: 1,
+            ..Self::new(batch.saturating_mul(3), reader_limit)
+        }
     }
 
     /// A bounded operator can have a tighter working set than the parent.
@@ -140,6 +169,47 @@ impl Budget {
         };
         plan.schedule = Schedule::Batches;
         Ok(Some(plan))
+    }
+
+    /// A single physical region cannot be split. An owned continuation
+    /// can still cross to a full-input consumer on the caller. There is
+    /// one reader, one task and one pending batch. Leave half the live
+    /// grant for the blocking operator and its retained state.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn pipeline(
+        session: &ResidentVortexSession,
+        rows: u64,
+        batch_rows: usize,
+        workspace: u64,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Admission>> {
+        if context.compute_lanes() < 2
+            || batch_rows == 0
+            || rows < (MIN_PARALLEL_ROWS * 4).max((batch_rows as u64).saturating_mul(4))
+            || workspace == 0
+        {
+            return Ok(None);
+        }
+        let budget = Self::one_pending(workspace, u64::MAX);
+        if budget.lane() > budget.available(context) / 2 {
+            return Ok(None);
+        }
+        session.validate_execution_context(context)?;
+        let Some(pool) = context.shared_compute_pool(2)? else {
+            return Ok(None);
+        };
+        if pool.active_worker_limit() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Admission {
+            pool,
+            workers: 2,
+            rows,
+            mean_rows: usize::try_from(rows).unwrap_or(usize::MAX),
+            ranges: split(1, 1),
+            schedule: Schedule::Ranges,
+            budget,
+        }))
     }
 
     pub(in crate::local_primitives) fn admit(

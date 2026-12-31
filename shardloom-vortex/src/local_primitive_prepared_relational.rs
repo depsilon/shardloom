@@ -1376,6 +1376,8 @@ struct Metrics<'a> {
     metadata_integer_rows: Cell<u64>,
     table_batch_converted: Cell<bool>,
     file_scan_batching: Cell<FileScanBatching>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    ordered_input: Cell<Option<usize>>,
     residual_batches: Cell<u64>,
     unary_stages: Cell<u64>,
     last_unary: Cell<Option<(super::prepared_unary::StateUsage, usize)>>,
@@ -2590,11 +2592,13 @@ impl PreparedVortexRelational {
             }
         }
         let mut aggregate = spec.start(context.memory())?;
-        produce(&mut |array| {
-            let Some(array) = group_domain::select(domain, array, context)? else {
-                return Ok(());
-            };
-            aggregate.consume_batch(&array, context, batch_rows, count_partial)
+        metrics.with_ordered_input(input, direct && domain.is_none() && !spec.mergeable, || {
+            produce(&mut |array| {
+                let Some(array) = group_domain::select(domain, array, context)? else {
+                    return Ok(());
+                };
+                aggregate.consume_batch(&array, context, batch_rows, count_partial)
+            })
         })?;
         finish(aggregate)
     }

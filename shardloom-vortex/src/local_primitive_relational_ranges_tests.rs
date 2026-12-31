@@ -304,6 +304,127 @@ fn a_fixed_reader_budget_never_turns_more_lanes_into_an_all_or_nothing_decline()
 }
 
 #[test]
+fn ordered_delivery_shortens_only_when_an_additional_range_fits() {
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let batch = 512 << 10;
+            for (limit, depth, capacity) in [
+                (6 * batch - 1, 2, 1),
+                (6 * batch, 1, 2),
+                (8 * batch - 1, 1, 2),
+                (8 * batch, 2, 2),
+            ] {
+                let budget = Budget::delivery(batch, limit, 2, ctx);
+                assert_eq!(budget.capacity(2, ctx), capacity);
+                assert_eq!(budget.pending, depth);
+                let plan = budget.admit(&session, 65_536, 2, 1, ctx)?;
+                if capacity < 2 {
+                    assert!(plan.is_none());
+                } else {
+                    let plan = plan.unwrap();
+                    assert_eq!(plan.output_window::<usize>(ctx)?.0, depth);
+                    assert_eq!(plan.ordered_owners(), depth as u64 + 2);
+                }
+            }
+            let memory = ctx.memory();
+            let before = memory.snapshot();
+            let minimum = 2 * (3 * batch + TASK_RESERVATION_BYTES);
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - minimum)?;
+            let budget = Budget::delivery(batch, u64::MAX, 2, ctx);
+            assert_eq!(budget.pending, 1);
+            assert_eq!(budget.capacity(2, ctx), 2);
+            let denied = memory.reserve(1)?;
+            assert!(Budget::delivery(batch, u64::MAX, 2, ctx).capacity(2, ctx) < 2);
+            drop((pressure, denied));
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_ordered_cursor_has_one_pending_batch_and_drains_on_each_exit() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    for exit in 0..3 {
+        let token = CancellationToken::default();
+        let completed = session.with_native_execution_context(&token, |ctx| {
+            let batch = 64 << 10;
+            let admit = |rows, bytes| Budget::pipeline(&session, rows, 8192, bytes, ctx);
+            assert!(admit(65_535, batch)?.is_none());
+            assert!(admit(65_536, 0)?.is_none());
+            assert!(admit(65_536, u64::MAX)?.is_none());
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let memory = ctx.memory();
+            let before = memory.snapshot();
+            let minimum = 2 * (3 * batch + TASK_RESERVATION_BYTES);
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - minimum)?;
+            let plan = admit(65_536, batch)?.unwrap();
+            assert_eq!(
+                (plan.workers, plan.task_count(), plan.ordered_owners()),
+                (2, 1, 3)
+            );
+            let denied = memory.reserve(1)?;
+            assert!(admit(65_536, batch)?.is_none());
+            drop((pressure, denied));
+            let mut seen = 0;
+            let result = plan.run(
+                &session,
+                ctx,
+                |unit, worker, send| {
+                    assert_eq!(unit, 0..1);
+                    for i in 0..16 {
+                        worker.check_cancelled()?;
+                        send((i, worker.memory().reserve(4096)?))?;
+                    }
+                    Ok(())
+                },
+                Some(&mut |(i, _owner)| {
+                    assert_eq!(seen, i);
+                    seen += 1;
+                    if exit == 0 {
+                        return Err(failed("ordered consumer stopped"));
+                    }
+                    if exit == 1 {
+                        token.cancel();
+                    }
+                    Ok(())
+                }),
+                |()| Ok(()),
+            );
+            assert_eq!(result.is_ok(), exit == 2);
+            if exit == 2 {
+                assert_eq!(seen, 16);
+            }
+            if exit == 0 {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("ordered consumer stopped")
+                );
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        });
+        if token.is_cancelled() {
+            assert!(matches!(
+                completed,
+                Err(shardloom_core::ShardLoomError::Cancelled(_))
+            ));
+        } else {
+            completed.unwrap();
+        }
+    }
+}
+
+#[test]
 fn reader_credit_and_request_credit_limit_different_parts_of_the_same_grant() {
     let session = ResidentVortexSession::new(64 << 20, 10).unwrap();
     session

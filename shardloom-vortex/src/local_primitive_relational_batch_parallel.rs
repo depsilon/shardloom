@@ -203,7 +203,10 @@ pub(super) enum Consumer<'a> {
         recording: Option<&'a replay::Schema>,
         spilling: bool,
     },
-    Ordered(Option<&'a replay::Schema>),
+    Ordered {
+        recording: Option<&'a replay::Schema>,
+        blocking: bool,
+    },
 }
 
 pub(super) fn admit_ranges(
@@ -217,7 +220,19 @@ pub(super) fn admit_ranges(
         return Ok(None);
     }
     let (sink, schema, ordered, lends_batches) = match consumer {
-        Consumer::Ordered(schema) => (RangeSink::Streaming, schema, true, false),
+        Consumer::Ordered {
+            recording,
+            blocking,
+        } => (
+            if blocking {
+                RangeSink::Blocking
+            } else {
+                RangeSink::Streaming
+            },
+            recording,
+            true,
+            false,
+        ),
         Consumer::Operator {
             sink,
             recording,
@@ -241,22 +256,35 @@ pub(super) fn admit_ranges(
         return Ok(None);
     };
     let mut directory_bytes = 0;
-    let budget =
-        |bytes: u64, limit| sink.budget(ranges::Budget::ordered(bytes.max(64 * 1024), limit));
-    if lends_batches
+    let budget = |bytes: u64, limit, units| {
+        let batch = bytes.max(64 * 1024);
+        if ordered {
+            ranges::Budget::delivery(batch, limit, units, context)
+        } else {
+            sink.budget(ranges::Budget::ordered(batch, limit))
+        }
+    };
+    // A single bound region is not two independently readable regions.
+    // An exact consumer can lend batches. A blocking ordered consumer can
+    // drain a single producer without changing its order of evaluation.
+    let pipeline = ordered && sink == RangeSink::Blocking && replay.is_none();
+    if (lends_batches || pipeline)
         && prepared.has_bound_regions()
         && prepared.row_group_count() == 1
         && prepared.max_rows().is_none()
     {
-        // One physical cursor can supply owned batches. The scheduler
-        // sets the minimum useful work and the number of live summaries.
         let rows = prepared.total_selected_rows();
-        return Ok(budget(prepared.bound_workspace(context)?, u64::MAX)
-            .admit_batches(&execution.prepared.session, rows, scan::SCAN_ROWS, context)?
-            .map(|plan| (plan, Arc::clone(prepared))));
+        let workspace = prepared.bound_workspace(context)?;
+        let session = &execution.prepared.session;
+        let plan = if pipeline {
+            ranges::Budget::pipeline(session, rows, scan::SCAN_ROWS, workspace, context)?
+        } else {
+            budget(workspace, u64::MAX, 1).admit_batches(session, rows, scan::SCAN_ROWS, context)?
+        };
+        return Ok(plan.map(|plan| (plan, Arc::clone(prepared))));
     }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
-        budget(bytes, u64::MAX).capacity(units, context) >= 2
+        budget(bytes, u64::MAX, units).capacity(units, context) >= 2
     })?;
     execution.record_directory(state, directory_bytes)?;
     let Some(read) = read else {
@@ -266,7 +294,7 @@ pub(super) fn admit_ranges(
     let reader_budget = replay.map_or(u64::MAX, |schema| {
         schema.parallel_reader_budget(rows, context)
     });
-    let admission = budget(read.workspace, reader_budget).admit(
+    let admission = budget(read.workspace, reader_budget, read.source.row_group_count()).admit(
         &execution.prepared.session,
         rows,
         read.source.row_group_count(),
@@ -402,6 +430,13 @@ pub(super) fn run_streaming_ranges(
         }),
         |report| merge_read(&mut reads, report),
     )?;
+    if tasks == 1 {
+        // Overlap does not make the sole cursor or its receiver parallel
+        // ranges. Each still executes on one lane.
+        let report = reads.ok_or_else(|| failed("ordered reader yielded no report"))?;
+        prepared.complete_region_selection(context)?;
+        return execution.record_columnar_input(report);
+    }
     record_ranges(execution, prepared, workers, tasks, 1, reads, context)
 }
 

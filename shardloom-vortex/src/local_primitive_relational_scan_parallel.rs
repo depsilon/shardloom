@@ -35,6 +35,10 @@ pub(super) use prefix::Partial as PrefixPartial;
 pub(super) use prefix::try_prefix;
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
+
+fn split_count(rows: u64) -> usize {
+    usize::try_from(rows.div_ceil(SPLIT_ROWS)).unwrap_or(usize::MAX)
+}
 pub(super) const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
 enum Target<'a> {
@@ -65,14 +69,19 @@ impl RangeSink {
     /// Widen a filtered read only for an exact reduction or a blocking
     /// ordered consumer. Streaming and order-sensitive reductions keep
     /// their original page boundaries, as do explicit smaller requests.
-    pub(super) fn filtered_slots(self, requested: usize, workers: u64, ordered: bool) -> u64 {
+    pub(super) fn filtered_slots(
+        self,
+        requested: usize,
+        workers: u64,
+        ordered: Option<u64>,
+    ) -> u64 {
         if requested != super::BATCH_ROWS {
             return 0;
         }
         match self {
             Self::ExactReduction(_) => workers,
-            Self::Blocking if ordered => workers.saturating_mul(ranges::ORDERED_BATCHES_PER_READER),
-            _ => 0,
+            Self::Blocking => workers.saturating_mul(ordered.unwrap_or(0)),
+            Self::Streaming => 0,
         }
     }
 
@@ -135,7 +144,7 @@ impl ScanPath<'_, '_> {
             return Ok(None);
         }
         let vortex = |rows: u64| {
-            let splits = usize::try_from(rows.div_ceil(SPLIT_ROWS)).unwrap_or(usize::MAX);
+            let splits = split_count(rows);
             sink.budget(reader)
                 .admit(&prepared.session, rows, splits, 1, context)
         };
@@ -864,7 +873,8 @@ impl Admitted<'_> {
         };
         match target {
             Target::File(source, sink) => {
-                let slots = sink.filtered_slots(requested, workers, O::ORDERED_CONSUMER);
+                let owners = O::ORDERED_CONSUMER.then(|| ranges.ordered_owners());
+                let slots = sink.filtered_slots(requested, workers, owners);
                 scan::with_file(
                     source,
                     chain,
@@ -942,9 +952,10 @@ pub(super) fn try_ordered_scan(
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
         return Ok(false);
     };
-    if !matches!(chain.source, ScanSource::File(_)) {
+    let ScanSource::File(index) = chain.source else {
         return Ok(false);
-    }
+    };
+    let units = split_count(prepared.sources[*index].file().row_count());
     // Use the scan's schema cost, including metadata and validity. This
     // estimates scheduling headroom only. The same allocator still admits
     // actual variable values and decode workspace on every range.
@@ -958,7 +969,12 @@ pub(super) fn try_ordered_scan(
         context,
         metrics,
         RangeSink::Blocking,
-        ranges::Budget::ordered(estimate, optional_headroom(context.memory())),
+        ranges::Budget::delivery(
+            estimate,
+            optional_headroom(context.memory()),
+            units,
+            context,
+        ),
     )?
     else {
         return Ok(false);

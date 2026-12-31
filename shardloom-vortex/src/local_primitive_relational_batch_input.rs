@@ -1289,7 +1289,12 @@ impl Execution<'_, '_> {
                     self,
                     state,
                     prepared_input,
-                    parallel::Consumer::Ordered(recording),
+                    parallel::Consumer::Ordered {
+                        recording,
+                        blocking: metrics.ordered_input.get() == Some(index)
+                            && metrics.spill.is_none()
+                            && consumption == Consumption::Query,
+                    },
                     context,
                 )?
             {
