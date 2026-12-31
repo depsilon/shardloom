@@ -8,6 +8,7 @@ use super::{
     Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, ResidentVortexSession, Result, Schedule,
     TASK_RESERVATION_BYTES, split,
 };
+use crate::native_work_sizing::ReaderCost;
 use shardloom_exec::pulseweave::flow_inventory_capacity;
 
 #[derive(Clone, Copy)]
@@ -32,26 +33,23 @@ impl Budget {
         }
     }
 
-    pub(in crate::local_primitives) fn ordered(batch: u64, reader_limit: u64) -> Self {
-        Self::new(
-            batch.saturating_mul(super::ORDERED_BATCHES_PER_READER),
-            reader_limit,
-        )
+    pub(in crate::local_primitives) fn ordered(cost: ReaderCost, reader_limit: u64) -> Self {
+        Self::new(cost.live(super::ORDERED_BATCHES_PER_READER), reader_limit)
     }
 
     /// Only an ordered receiver can exchange one queued slot for another
     /// independently readable unit. Keep the deeper queue on a tie. Both
     /// grants include the blocked sender and the batch being consumed.
     pub(in crate::local_primitives) fn delivery(
-        batch: u64,
+        cost: ReaderCost,
         reader_limit: u64,
         units: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Self {
-        let full = Self::ordered(batch, reader_limit);
+        let full = Self::ordered(cost, reader_limit);
         let readers = full.capacity(units, context);
         if readers < units.min(context.compute_lanes()) {
-            let shallow = Self::one_pending(batch, reader_limit);
+            let shallow = Self::one_pending(cost, reader_limit);
             if shallow.capacity(units, context) > readers {
                 return shallow;
             }
@@ -59,10 +57,10 @@ impl Budget {
         full
     }
 
-    fn one_pending(batch: u64, reader_limit: u64) -> Self {
+    fn one_pending(cost: ReaderCost, reader_limit: u64) -> Self {
         Self {
             pending: 1,
-            ..Self::new(batch.saturating_mul(3), reader_limit)
+            ..Self::new(cost.live(3), reader_limit)
         }
     }
 
@@ -152,6 +150,21 @@ impl Budget {
         flow_inventory_capacity(pages, pages, remaining, round)
     }
 
+    /// A lending reader releases the oldest task before advancing after
+    /// a full window. Each task can own one batch, with one physical cursor
+    /// for the entire window and no ordered output queue. Opaque batches
+    /// keep the ordinary conservative owner estimate.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn lending(cost: ReaderCost, summary: Option<u64>) -> Self {
+        let state = summary.unwrap_or(0);
+        let reader = if cost.cursor == 0 {
+            Self::ordered(cost, u64::MAX)
+        } else {
+            Self::new(cost.batch, u64::MAX)
+        };
+        reader.with_state(cost.cursor.saturating_add(state), state)
+    }
+
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(in crate::local_primitives) fn admit_batches(
         self,
@@ -180,13 +193,13 @@ impl Budget {
         session: &ResidentVortexSession,
         rows: u64,
         batch_rows: usize,
-        workspace: u64,
+        workspace: ReaderCost,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Admission>> {
         if context.compute_lanes() < 2
             || batch_rows == 0
             || rows < (MIN_PARALLEL_ROWS * 4).max((batch_rows as u64).saturating_mul(4))
-            || workspace == 0
+            || workspace.batch == 0
         {
             return Ok(None);
         }

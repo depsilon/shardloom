@@ -8,7 +8,7 @@ use super::{
     replay, verify_released,
 };
 use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
-use crate::native_work_sizing::{Owner, Rows};
+use crate::native_work_sizing::{Owner, ReaderCost, Rows};
 use crate::resident_session::{NativeExecutionContext, ResidentVortexSession};
 use crate::universal_format_io::demanded::{
     ColumnarReadReport, OwnedSourceBatch, PreparedColumnarSource,
@@ -256,12 +256,12 @@ pub(super) fn admit_ranges(
         return Ok(None);
     };
     let mut directory_bytes = 0;
-    let budget = |bytes: u64, limit, units| {
-        let batch = bytes.max(64 * 1024);
+    let budget = |mut cost: ReaderCost, limit, units| {
+        cost.batch = cost.batch.max(64 * 1024);
         if ordered {
-            ranges::Budget::delivery(batch, limit, units, context)
+            ranges::Budget::delivery(cost, limit, units, context)
         } else {
-            sink.budget(ranges::Budget::ordered(batch, limit))
+            sink.budget(ranges::Budget::ordered(cost, limit))
         }
     };
     // A single bound region is not two independently readable regions.
@@ -278,13 +278,20 @@ pub(super) fn admit_ranges(
         let session = &execution.prepared.session;
         let plan = if pipeline {
             ranges::Budget::pipeline(session, rows, scan::SCAN_ROWS, workspace, context)?
+        } else if let RangeSink::ExactReduction(summary) = sink {
+            ranges::Budget::lending(workspace, summary).admit_batches(
+                session,
+                rows,
+                scan::SCAN_ROWS,
+                context,
+            )?
         } else {
-            budget(workspace, u64::MAX, 1).admit_batches(session, rows, scan::SCAN_ROWS, context)?
+            return Ok(None);
         };
         return Ok(plan.map(|plan| (plan, Arc::clone(prepared))));
     }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
-        budget(bytes, u64::MAX, units).capacity(units, context) >= 2
+        budget(bytes.into(), u64::MAX, units).capacity(units, context) >= 2
     })?;
     execution.record_directory(state, directory_bytes)?;
     let Some(read) = read else {

@@ -529,8 +529,8 @@ fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
     assert_eq!(json_rows(&single), vec![json!({"n":0})]);
     assert_work(&single, 1, STRIPE as u64);
 
-    // Only the unselected payload is wide. The reader's conservative
-    // per-stripe allowance must decline concurrency without decoding it.
+    // Only the unselected payload is wide. Its wire stripe still counts
+    // once per reader. The queue holds only the numeric projection.
     let rows = 4 * STRIPE;
     let batch = RecordBatch::try_from_iter([
         (
@@ -548,20 +548,40 @@ fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
     ])
     .unwrap();
     let wide = Fixture::striped(batch, true, STRIPE);
-    let limited = prepare_lanes(&wide.path, scan(&wide.path, None), 4, 24 << 20);
-    let mut delivered = 0;
-    let result = limited
-        .for_each_batch(&CancellationToken::default(), |batch, _| {
-            delivered += batch.len();
-            Ok(())
-        })
-        .unwrap();
-    let input = result.input.unwrap();
-    assert_eq!(delivered, rows);
-    assert_eq!(input.parallel_range_tasks, 0);
-    assert_eq!(input.parallel_range_declined_sources, 1);
-    assert_eq!(input.columnar_rows_decoded, rows as u64);
-    assert!(input.columnar_data_read_bytes < 1024 * 1024);
+    let mut physical = None;
+    for (limit, tasks, declined) in [(24 << 20, 4, 0), (8 << 20, 0, 1)] {
+        let limited = prepare_lanes(&wide.path, scan(&wide.path, None), 4, limit);
+        let before = limited.snapshot().memory.reserved_bytes;
+        let mut delivered = 0;
+        let result = limited
+            .for_each_batch(&CancellationToken::default(), |batch, context| {
+                let mut execution = context.native_session().create_execution_ctx();
+                let values = crate::local_primitives::logical_field_from_native_array(&batch, "n")?
+                    .execute::<PrimitiveArray>(&mut execution)
+                    .unwrap();
+                for &value in values.as_slice::<i64>() {
+                    assert_eq!(value, i64::try_from(delivered).unwrap());
+                    delivered += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(result.native_io_certificate.is_certified());
+        let input = result.input.as_ref().unwrap();
+        assert_eq!(delivered, rows);
+        assert_eq!(input.parallel_range_tasks, tasks);
+        assert_eq!(input.parallel_range_declined_sources, declined);
+        assert_eq!(input.columnar_rows_decoded, rows as u64);
+        assert!(input.columnar_data_read_bytes < 1024 * 1024);
+        assert_eq!(
+            *physical.get_or_insert(input.columnar_data_read_bytes),
+            input.columnar_data_read_bytes
+        );
+        drop(result);
+        let after = limited.snapshot().memory;
+        assert_eq!(after.reserved_bytes, before);
+        assert!(after.peak_reserved_bytes <= limit);
+    }
 }
 
 #[test]

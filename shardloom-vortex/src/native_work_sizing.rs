@@ -8,6 +8,28 @@ use shardloom_exec::adaptive_work::{
 };
 use vortex::array::dtype::DType;
 
+/// Extra bytes for a live reader and each simultaneously held batch.
+/// Keep a combined estimate per owner unless the provider can distinguish
+/// cursor storage from batches that outlive its next read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ReaderCost {
+    pub(crate) cursor: u64,
+    pub(crate) batch: u64,
+}
+
+impl ReaderCost {
+    pub(crate) fn live(self, owners: u64) -> u64 {
+        self.cursor
+            .saturating_add(self.batch.saturating_mul(owners))
+    }
+}
+
+impl From<u64> for ReaderCost {
+    fn from(batch: u64) -> Self {
+        Self { cursor: 0, batch }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
     Scan,

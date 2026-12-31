@@ -123,6 +123,10 @@ fn parquet_design_binds_one_plan_to_the_first_validated_batch_and_preserves_ever
     let memory = prepared.plan.session.memory().clone();
     let work = write_batches(&prepared, &path, &input);
     assert_eq!(work.parquet_physical_columns, 6);
+    assert_eq!(
+        work.parquet_page_bytes,
+        ((32_u64 << 20) / 64 / work.parquet_physical_columns).clamp(1024, 64 * 1024)
+    );
     assert_eq!(work.parquet_byte_stream_split_columns, 1);
     assert_eq!(work.parquet_dictionary_columns, 4);
     assert_eq!(
@@ -134,6 +138,7 @@ fn parquet_design_binds_one_plan_to_the_first_validated_batch_and_preserves_ever
     );
     let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap();
     assert_eq!(builder.schema(), &prepared.schema);
+    assert_eq!(builder.metadata().num_row_groups(), 1);
     let group = builder.metadata().row_group(0);
     assert_eq!(group.num_columns(), 6);
     assert_eq!(group.column(0).column_type(), Type::INT64);
@@ -213,6 +218,12 @@ fn parquet_design_declines_empty_short_low_and_late_diverse_inputs_and_limits_in
             budget,
         );
         let work = write_batches(&prepared, &path, input);
+        assert_eq!(work.parquet_physical_columns, 6, "{name}");
+        assert_eq!(
+            work.parquet_page_bytes,
+            (budget / 64 / work.parquet_physical_columns).clamp(1024, 64 * 1024),
+            "{name}"
+        );
         assert_eq!(work.parquet_byte_stream_split_columns, 0, "{name}");
         assert_eq!(
             work.parquet_dictionary_columns,

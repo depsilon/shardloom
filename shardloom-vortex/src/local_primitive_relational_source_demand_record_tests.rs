@@ -171,7 +171,7 @@ fn avro_directory_declines_pressure_releases_cancellation_and_rejects_replacemen
                 admission.source.total_selected_rows(),
                 (BLOCKS * ROWS) as u64
             );
-            assert!(admission.workspace > 2 << 20);
+            assert!(admission.workspace.live(1) > 2 << 20);
             assert_eq!(bytes, BLOCKS as u64 * 25);
             let mut reader =
                 admission

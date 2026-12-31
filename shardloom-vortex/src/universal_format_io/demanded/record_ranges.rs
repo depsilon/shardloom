@@ -97,7 +97,7 @@ impl PreparedColumnarSource {
                 region_selection: self.region_selection,
                 prefer_dictionary_on_miss: false,
             }),
-            workspace,
+            workspace: workspace.into(),
         }))
     }
 

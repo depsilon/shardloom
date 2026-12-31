@@ -455,29 +455,6 @@ impl PreparedColumnarSource {
         self.max_rows
     }
 
-    #[must_use]
-    pub(crate) fn max_selected_row_group_workspace_estimate(&self) -> u64 {
-        if !self.source.has_column_chunks() {
-            return 0;
-        }
-        let mut max_bytes = 64 * 1024_u64;
-        for groups in self.row_groups.chunk_by(|a, b| a.file == b.file) {
-            let file = self.source.parquet_file(groups[0].file);
-            let projection = self.source.projection_for(&file, &self.projection);
-            let mask =
-                ProjectionMask::roots(file.metadata.parquet_schema(), projection.iter().copied());
-            for group in groups {
-                if let Ok(workspace) = batch_work::parquet_workspace(
-                    file.metadata.metadata().row_group(group.index),
-                    &mask,
-                ) {
-                    max_bytes = max_bytes.max(workspace);
-                }
-            }
-        }
-        max_bytes
-    }
-
     pub(crate) fn complete_region_selection(
         &self,
         context: &NativeExecutionContext<'_>,

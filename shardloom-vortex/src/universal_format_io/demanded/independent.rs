@@ -4,6 +4,7 @@ use super::{
     Arc, CancellationToken, NativeExecutionContext, PreparedColumnarSource, ResidentVortexSession,
     Result, SourceGroup, failed, ipc,
 };
+use crate::native_work_sizing::ReaderCost;
 use arrow_ipc::Block;
 use std::mem::size_of;
 
@@ -12,7 +13,7 @@ mod records;
 
 pub(crate) struct IndependentRead {
     pub(crate) source: Arc<PreparedColumnarSource>,
-    pub(crate) workspace: u64,
+    pub(crate) workspace: ReaderCost,
 }
 
 /// An execution-time index is billed by its requesting operator. A
@@ -229,7 +230,7 @@ impl PreparedColumnarSource {
             }
             return Ok(directory.workspace.map(|workspace| IndependentRead {
                 source: Arc::clone(self),
-                workspace,
+                workspace: workspace.into(),
             }));
         }
         if self.source.regions == super::source::RegionAccess::Records {
@@ -282,19 +283,22 @@ impl PreparedColumnarSource {
                 region_selection: self.region_selection,
                 prefer_dictionary_on_miss: false,
             }),
-            workspace,
+            workspace: workspace.into(),
         }))
     }
 
     /// A bound cursor can lend decoded batches without opening the same
     /// region twice. Use exactly the physical range owner's memory estimate.
-    pub(crate) fn bound_workspace(&self, context: &NativeExecutionContext<'_>) -> Result<u64> {
+    pub(crate) fn bound_workspace(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ReaderCost> {
         context.check_cancelled()?;
         if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
             return Err(failed("bound input changed its directory or memory owner"));
         }
         if self.source.has_column_chunks() {
-            Ok(self.max_selected_row_group_workspace_estimate())
+            super::batch_work::column_chunks(self, context.cancellation())
         } else {
             super::orc::range_workspace(self, context.cancellation())
         }

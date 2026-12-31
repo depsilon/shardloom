@@ -970,7 +970,7 @@ pub(super) fn try_ordered_scan(
         metrics,
         RangeSink::Blocking,
         ranges::Budget::delivery(
-            estimate,
+            estimate.into(),
             optional_headroom(context.memory()),
             units,
             context,

@@ -25,6 +25,53 @@ fn input() -> (ParquetFixture, PathBuf) {
 }
 
 #[test]
+fn projected_reader_cost_uses_held_fields_and_releases_the_session() {
+    let (fixture, path) = input();
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let pool = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |ctx| {
+            for (file, format, name) in [(&path, "orc", "n"), (&fixture.path, "parquet", "k")] {
+                let local = LocalColumnarSource::admit(file, format, &pool, &token)?;
+                let narrow = local.prepare(
+                    &SourceDemand {
+                        projection: ProjectionRequest::Columns(vec![ColumnRef::new(name)?]),
+                        ..SourceDemand::default()
+                    },
+                    &session,
+                    &token,
+                )?;
+                let full = local.prepare(&SourceDemand::default(), &session, &token)?;
+                let before = pool.snapshot().reserved_bytes;
+                let selected = narrow.bound_workspace(ctx)?;
+                let all = full.bound_workspace(ctx)?;
+                assert!(selected.cursor > 0);
+                assert!(selected.batch > 0);
+                if format == "orc" {
+                    assert_eq!(selected.cursor, all.cursor);
+                    assert!(selected.batch < all.batch, "{selected:?} vs {all:?}");
+                } else {
+                    assert_eq!(all.cursor, 0, "text backing has no separate lifetime proof");
+                    let group = local.parquet_file(0);
+                    let physical = group.metadata.metadata().row_group(0);
+                    let column = physical.column(0);
+                    assert_eq!(
+                        selected.cursor,
+                        8192 + chunks::SelectedChunks::directory_bytes(1)?
+                            + u64::try_from(column.uncompressed_size()).unwrap()
+                            + u64::try_from(column.compressed_size()).unwrap()
+                    );
+                }
+                assert_eq!(pool.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn physical_access_requires_held_coordinates_and_separate_payload_proof() {
     use super::source::RegionAccess as Access;
     let (fixture, path) = input();

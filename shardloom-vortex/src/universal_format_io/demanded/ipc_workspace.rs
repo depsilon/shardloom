@@ -121,7 +121,12 @@ pub(super) fn decoded_block(
             let Ok(decoded) = u64::try_from(decoded) else {
                 return Ok(u64::MAX);
             };
-            extent = extent.saturating_add(decoded);
+            // AdmittedBuffer rounds the backing allocation to a cache line.
+            // Its boxed credit survives the decoder alongside that allocation.
+            let capacity = decoded.checked_next_multiple_of(64).unwrap_or(u64::MAX);
+            extent = extent
+                .saturating_add(capacity)
+                .saturating_add(super::memory::reservation_metadata() as u64);
             if length > 8 || decoded != 0 {
                 // Each buffer is decompressed in turn. The reader retains
                 // the output, while codec scratch is reused or released.

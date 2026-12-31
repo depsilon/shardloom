@@ -26,11 +26,11 @@ impl Execution<'_, '_> {
             return Ok(None);
         }
         let session = &self.prepared.session;
-        let batch = source.phase.max_selected_row_group_workspace_estimate();
+        let cost = source.phase.bound_workspace(context)?;
         let budget = if payload {
-            ranges::Budget::delivery(batch, u64::MAX, source.phase.row_group_count(), context)
+            ranges::Budget::delivery(cost, u64::MAX, source.phase.row_group_count(), context)
         } else {
-            ranges::Budget::ordered(batch, u64::MAX)
+            ranges::Budget::ordered(cost, u64::MAX)
         };
         let Some(mut admission) = budget.admit(
             session,

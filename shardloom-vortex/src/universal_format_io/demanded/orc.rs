@@ -4,6 +4,7 @@
 use super::{
     LocalColumnarSource, OwnedLocalRead, PredicateExpr, Result, SourceGroup, failed, statistics,
 };
+use crate::native_work_sizing::ReaderCost;
 use arrow_schema::{DataType, Schema};
 use orc_rust::{
     reader::metadata::FileMetadata,
@@ -102,9 +103,9 @@ pub(super) fn prepare_groups(
 pub(super) fn range_workspace(
     prepared: &super::PreparedColumnarSource,
     cancellation: &CancellationToken,
-) -> Result<u64> {
+) -> Result<ReaderCost> {
     let source = &prepared.source;
-    let mut peak = 0;
+    let mut peak = ReaderCost::default();
     for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
         let index = groups[0].file;
         let file = &source.files[index];
@@ -112,30 +113,37 @@ pub(super) fn range_workspace(
             .orc
             .as_ref()
             .ok_or_else(|| failed("ORC metadata owner missing"))?;
-        // A projected file and the aligned result can differ under union
-        // by name or Hive partitions. Include both schema widths.
-        let Ok(cost) = super::batch_work::cost(
+        let fixed = super::batch_work::fixed_projection(prepared, index);
+        let cost = if let Some(cost) = fixed {
+            cost
+        } else if let Ok(cost) = super::batch_work::cost(
             &file.schema,
             &source.schema,
             &source.collection.files[index].partitions,
-        ) else {
-            // Unselected fields can exceed the estimator's depth or width
-            // limits. Decline extra workers and price the real projection
-            // when opening the ordered reader.
+        ) {
+            cost
+        } else {
             cancellation.check()?;
-            return Ok(u64::MAX);
+            return Ok(u64::MAX.into());
         };
         for group in groups {
             cancellation.check()?;
             let stripe = &metadata.stripe_metadatas()[group.index];
-            let rows = group.rows.min(super::batch_work::MAX_ROWS as u64);
             let bytes = stripe
                 .data_length()
                 .saturating_add(stripe.index_length())
-                .saturating_add(stripe.footer_length())
-                .saturating_add(cost.fixed_bytes)
-                .saturating_add(rows.saturating_mul(cost.bytes_per_unit));
-            peak = peak.max(bytes);
+                .saturating_add(stripe.footer_length());
+            if fixed.is_some() {
+                super::batch_work::include_region(&mut peak, bytes, cost, group.rows);
+            } else {
+                // Unproven retention keeps the entire old envelope per owner.
+                let rows = group.rows.min(super::batch_work::MAX_ROWS as u64);
+                peak.batch = peak.batch.max(
+                    bytes
+                        .saturating_add(cost.fixed_bytes)
+                        .saturating_add(rows.saturating_mul(cost.bytes_per_unit)),
+                );
+            }
         }
     }
     Ok(peak)

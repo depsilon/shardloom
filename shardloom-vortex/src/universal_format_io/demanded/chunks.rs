@@ -26,6 +26,14 @@ pub(super) struct SelectedChunks {
 }
 
 impl SelectedChunks {
+    pub(super) fn directory_bytes(count: usize) -> Result<u64> {
+        count
+            .checked_mul(std::mem::size_of::<Block>())
+            .and_then(|n| n.checked_add(4096))
+            .map(|n| n as u64)
+            .ok_or_else(|| failed("column chunk metadata capacity overflow"))
+    }
+
     pub(super) const fn total_bytes(&self) -> u64 {
         self.bytes
     }
@@ -44,11 +52,7 @@ impl SelectedChunks {
         let count = (0..group.num_columns())
             .filter(|&index| mask.leaf_included(index))
             .count();
-        let capacity = count
-            .checked_mul(std::mem::size_of::<Block>())
-            .and_then(|n| n.checked_add(4096))
-            .ok_or_else(|| failed("column chunk metadata capacity overflow"))?;
-        let credit = memory.reserve(capacity as u64)?;
+        let credit = memory.reserve(Self::directory_bytes(count)?)?;
         let mut chunks = Vec::new();
         chunks.try_reserve_exact(count).map_err(failed)?;
         if chunks.capacity() > count {
