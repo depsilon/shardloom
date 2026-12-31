@@ -1,4 +1,5 @@
 use super::*;
+use crate::writer_physical::more_than_half_distinct;
 use vortex::{
     VortexSessionDefault as _,
     array::{
@@ -267,17 +268,17 @@ fn integer_probe_requires_an_exact_lower_bound_and_keeps_ineligible_samples() {
 
     let nulls =
         PrimitiveArray::from_option_iter((0..4096).map(|n| (n != 10).then_some(n))).into_array();
-    assert!(!excludes_integer_dictionary(&nulls).unwrap());
+    assert!(!excludes_numeric_dictionary(&nulls).unwrap());
     let floats = PrimitiveArray::new(
         (0..4096).map(f64::from).collect::<Vec<_>>(),
         Validity::NonNullable,
     )
     .into_array();
-    assert!(!excludes_integer_dictionary(&floats).unwrap());
+    assert!(!excludes_numeric_dictionary(&floats).unwrap());
     let array =
         PrimitiveArray::new((0..5000_i64).collect::<Vec<_>>(), Validity::AllValid).into_array();
     let slice = array.slice(321..4417).unwrap();
-    assert!(excludes_integer_dictionary(&slice).unwrap());
+    assert!(excludes_numeric_dictionary(&slice).unwrap());
     let mixed = PrimitiveArray::new(
         (0..4096_i64)
             .chain(std::iter::repeat_n(7, 1024))
@@ -285,15 +286,15 @@ fn integer_probe_requires_an_exact_lower_bound_and_keeps_ineligible_samples() {
         Validity::NonNullable,
     )
     .into_array();
-    assert!(!excludes_integer_dictionary(&mixed.slice(4096..5120).unwrap()).unwrap());
-    assert!(excludes_integer_dictionary(&mixed.slice(1..4096).unwrap()).unwrap());
+    assert!(!excludes_numeric_dictionary(&mixed.slice(4096..5120).unwrap()).unwrap());
+    assert!(excludes_numeric_dictionary(&mixed.slice(1..4096).unwrap()).unwrap());
     let chunked = vortex::array::arrays::ChunkedArray::try_new(
         vec![slice.clone(), slice.clone()],
         slice.dtype().clone(),
     )
     .unwrap()
     .into_array();
-    assert!(!excludes_integer_dictionary(&chunked).unwrap());
+    assert!(!excludes_numeric_dictionary(&chunked).unwrap());
 }
 
 #[test]
@@ -328,11 +329,11 @@ fn integer_probe_matches_provider_decisions_for_all_integer_widths_and_dictionar
         .compress(&low, &mut ctx)
         .unwrap();
     assert!(dictionary.is::<Dict>());
-    assert!(!excludes_integer_dictionary(&dictionary).unwrap());
+    assert!(!excludes_numeric_dictionary(&dictionary).unwrap());
     samples.extend([low, dictionary]);
     let mut bypassed = 0;
     for sample in samples {
-        let skip = excludes_integer_dictionary(&sample).unwrap();
+        let skip = excludes_numeric_dictionary(&sample).unwrap();
         let expected = original.compress(&sample, &mut ctx).unwrap();
         let actual = candidate.compress_chunk(&sample, &mut ctx).unwrap();
         assert_eq!(actual.is::<Dict>(), expected.is::<Dict>());
@@ -345,6 +346,34 @@ fn integer_probe_matches_provider_decisions_for_all_integer_widths_and_dictionar
         }
     }
     assert!(bypassed >= 8);
+}
+
+#[test]
+fn decimal_probe_preserves_provider_dictionary_choice_and_borrows_only_proven_values() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let session = VortexSession::default();
+    let candidate = default_layout_probe(&session);
+    let original = BtrBlocksCompressor::from_session(&session);
+    let mut ctx = session.create_execution_ctx();
+    let dtype = DecimalDType::new(15, 2);
+    let high = DecimalArray::from_iter(-2048..2048_i64, dtype).into_array();
+    let low = DecimalArray::from_iter((0..4096_i64).map(|n| n % 11), dtype).into_array();
+    let sparse =
+        DecimalArray::from_option_iter((0..4096_i64).map(|n| (n % 5 != 0).then_some(n)), dtype)
+            .into_array();
+    let wide = DecimalArray::from_iter(0..4096_i128, DecimalDType::new(30, 3)).into_array();
+    for (sample, omitted) in [(high, true), (low, false), (sparse, false), (wide, false)] {
+        assert_eq!(excludes_numeric_dictionary(&sample).unwrap(), omitted);
+        let expected = original.compress(&sample, &mut ctx).unwrap();
+        let actual = candidate.compress_chunk(&sample, &mut ctx).unwrap();
+        assert_eq!(actual.is::<Dict>(), expected.is::<Dict>());
+        if omitted {
+            assert!(ArrayRef::ptr_eq(&sample, &actual));
+            assert!(!expected.is::<Dict>());
+        } else {
+            assert_eq!(actual.encoding_id(), expected.encoding_id());
+        }
+    }
 }
 
 fn text_probe_inputs(len: usize) -> Vec<ArrayRef> {
@@ -463,7 +492,7 @@ fn integer_probe_preserves_the_default_writer_bytes_and_readback() {
         let probe = default_layout_probe(&session);
         let tracing_probe = move |chunk: &ArrayRef, ctx: &mut ExecutionCtx| {
             let output = probe.compress_chunk(chunk, ctx)?;
-            if excludes_integer_dictionary(chunk)? {
+            if excludes_numeric_dictionary(chunk)? {
                 assert!(ArrayRef::ptr_eq(chunk, &output));
                 observed.store(true, Ordering::Relaxed);
             }

@@ -25,6 +25,8 @@ use vortex::{
 
 #[path = "local_primitive_columnar_compat_adaptive_tests.rs"]
 mod adaptive_tests;
+#[path = "local_primitive_columnar_compat_design_tests.rs"]
+mod design_tests;
 
 struct Fixture(PathBuf);
 impl Fixture {

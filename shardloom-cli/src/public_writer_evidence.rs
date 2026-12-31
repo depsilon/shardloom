@@ -220,6 +220,23 @@ fn append_columnar_compatibility_sink_fields(
         ),
         ("max_arrow_batch_bytes", evidence.max_arrow_batch_bytes),
         (
+            "parquet_physical_columns",
+            evidence.parquet_physical_columns,
+        ),
+        (
+            "parquet_dictionary_columns",
+            evidence.parquet_dictionary_columns,
+        ),
+        (
+            "parquet_byte_stream_split_columns",
+            evidence.parquet_byte_stream_split_columns,
+        ),
+        ("parquet_page_bytes", evidence.parquet_page_bytes),
+        (
+            "parquet_encoder_reserved_bytes",
+            evidence.parquet_encoder_reserved_bytes,
+        ),
+        (
             "max_observed_parquet_in_progress_bytes",
             evidence.max_observed_parquet_in_progress_bytes,
         ),

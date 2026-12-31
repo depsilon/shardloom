@@ -37,73 +37,15 @@ fn orc_encoder_overhead(dtype: &DType) -> Result<u64> {
 }
 
 impl PreparedCompatibilityExport {
-    fn parquet_columns(&self) -> usize {
-        // Parquet creates one page/dictionary writer per physical leaf. Lists
-        // and structs add levels and schema nodes, not another value writer.
-        // Keep every node in the independent schema/footer admission below.
-        let mut count = 0_usize;
-        let mut stack = vec![self.plan.dtype.clone()];
-        while let Some(current) = stack.pop() {
-            match &current {
-                DType::Struct(fields, _) => stack.extend(fields.fields()),
-                DType::List(child, _) | DType::FixedSizeList(child, _, _) => {
-                    stack.push(child.as_ref().clone());
-                }
-                _ => count += 1,
-            }
-        }
-        count
-    }
-
-    pub(super) fn parquet_dictionary_enabled(&self) -> bool {
-        // The pinned provider's dictionary interner allocates 4096 entries at
-        // construction, independent of the dictionary-page target. Admit that
-        // fixed hash-table workspace before enabling it for every column. Wide
-        // schemas retain Snappy and statistics without thousands of mostly
-        // empty dictionary tables.
-        u64::try_from(self.parquet_columns())
-            .ok()
-            .and_then(|fields| fields.checked_mul(96 * 1024))
-            .is_some_and(|bytes| bytes <= self.plan.session.memory().snapshot().limit_bytes / 8)
-    }
-
-    pub(super) fn parquet_page_bytes(&self) -> u64 {
-        // The per-column page/dictionary target must shrink for wide schemas.
-        // Otherwise a tiny wide result reserves the full narrow-file policy
-        // thousands of times before seeing its first value.
-        (self.plan.session.memory().snapshot().limit_bytes
-            / 64
-            / u64::try_from(self.parquet_columns().max(1)).unwrap_or(u64::MAX))
-        .clamp(1024, 64 * 1024)
-    }
-
     pub(super) fn writer_overhead(&self) -> Result<u64> {
-        // IPC/Avro construct schema/encoder objects and size payload buffers from
-        // the current batch. ORC retains small RLE staging arrays per stream.
-        // Parquet additionally has bounded data and dictionary page targets.
-        // Payload growth and compression overlap are charged separately below.
-        let per_field = match self.format {
-            VortexLocalPrimitiveRowExportFormat::Parquet => {
-                8192 + self.parquet_page_bytes() * 2
-                    + if self.parquet_dictionary_enabled() {
-                        96 * 1024
-                    } else {
-                        0
-                    }
-            }
-            _ => 4096,
-        };
-        let columns = if self.format == VortexLocalPrimitiveRowExportFormat::Parquet {
-            self.parquet_columns()
-        } else {
-            self.schema_fields
-        };
-        let field_bytes = if self.format == VortexLocalPrimitiveRowExportFormat::Orc {
-            orc_encoder_overhead(&self.plan.dtype)?
-        } else {
-            usize_to_u64(columns)?
-                .checked_mul(per_field)
-                .ok_or_else(|| error("writer overhead admission overflow"))?
+        let field_bytes = match self.format {
+            // Page targets require the translated schema. Pending::prepare
+            // admits them before requesting any producer input.
+            VortexLocalPrimitiveRowExportFormat::Parquet => 0,
+            VortexLocalPrimitiveRowExportFormat::Orc => orc_encoder_overhead(&self.plan.dtype)?,
+            _ => usize_to_u64(self.schema_fields)?
+                .checked_mul(4096)
+                .ok_or_else(|| error("writer overhead admission overflow"))?,
         };
         field_bytes
             .checked_add(64 * 1024)
@@ -133,7 +75,6 @@ impl PreparedCompatibilityExport {
         work: &mut CompatibilityWork,
         owner: &mut MemoryLease,
         metadata: &mut u64,
-        initial: u64,
         rows: &mut u64,
         after_batch: &mut impl FnMut(u64) -> Result<()>,
     ) -> Result<()> {
@@ -160,7 +101,8 @@ impl PreparedCompatibilityExport {
             .reserve(sizing::canonical_metadata(&self.plan.dtype, execution)?)?;
         let (validated, validated_bytes) =
             admitted_canonical(array, &self.plan.dtype, ctx, &limits, execution.memory())?;
-        let window = sizing::ConversionWindow::new(self, initial, array.len(), execution)?;
+        writer.bind(self, Some(&validated), owner, work)?;
+        let window = sizing::ConversionWindow::new(self, writer, array.len(), execution)?;
         let mut width = validated_bytes.div_ceil(array.len() as u64).max(1);
         let mut start = 0;
         while start < array.len() {

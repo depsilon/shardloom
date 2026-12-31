@@ -229,6 +229,15 @@ pub mod vortex_ingest;
 pub mod vortex_operational_facets;
 pub mod vortex_scan_compatibility;
 pub mod write_intent;
+#[cfg(any(
+    feature = "vortex-write",
+    all(
+        feature = "universal-format-io",
+        feature = "vortex-local-primitives",
+        unix
+    )
+))]
+mod writer_physical;
 
 // Report-only compatibility, provider-boundary, runtime-utilization, and
 // benchmark-matrix surfaces.

@@ -42,14 +42,14 @@ pub(super) struct ConversionWindow<'a> {
 impl<'a> ConversionWindow<'a> {
     pub(super) fn new(
         export: &'a PreparedCompatibilityExport,
-        initial: u64,
+        writer: &Writer<'_>,
         source_rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         Ok(Self {
             export,
-            initial,
-            overhead: export.writer_overhead()?,
+            initial: writer.initial,
+            overhead: writer.overhead,
             source_rows,
             schema_bytes: crate::native_payload_schema::schema_bytes(&export.plan.dtype, context)?,
             gather_scratch: crate::local_primitives::native_payload::gather_scratch_per_row(

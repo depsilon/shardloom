@@ -3444,6 +3444,48 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     for result in self.all_surfaces(frame, typed, sql, checks, file_binding=(path, "parquet")):
                         self.assertEqual(result.to_pylist(), expected)
 
+    def test_numeric_writer_design_survives_reopen_dense_and_selected_reads(self):
+        from decimal import Decimal
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        rows = 8195
+        costs = [None if i % 19 == 0 else Decimal((i - 4097) * 103).scaleb(-2)
+                 for i in range(rows)]
+        rates = [Decimal(i % 11).scaleb(-2) for i in range(rows)]
+        dtype = self.pa.decimal128(15, 2)
+        data = self.pa.table({"cost": self.pa.array(costs, type=dtype),
+                              "rate": self.pa.array(rates, type=dtype)})
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=64 << 20, max_parallelism=2,
+        ) as ctx:
+            source = Path(folder) / "source.arrow"
+            with self.pa.ipc.new_file(str(source), data.schema) as writer:
+                writer.write_table(data, max_chunksize=2048)
+            path = Path(folder) / "output.parquet"
+            ctx.read_arrow_ipc(source).write_parquet(path, check=True)
+            independent = parquet.ParquetFile(path)
+            self.assertEqual(independent.read(), data)
+            for i in range(independent.num_row_groups):
+                group = independent.metadata.row_group(i)
+                self.assertIn("BYTE_STREAM_SPLIT", group.column(0).encodings)
+                self.assertIn("RLE_DICTIONARY", group.column(1).encodings)
+                self.assertEqual(group.column(0).compression, "SNAPPY")
+            frame = ctx.read_parquet(path)
+            self.assertEqual(frame.collect(check=True).to_arrow(), data)
+            for predicate in ("", " WHERE rate >= 0.07"):
+                with self.subTest(predicate=predicate):
+                    result = ctx.sql(
+                        f"SELECT SUM(cost) AS total, COUNT(cost) AS n FROM sales{predicate}",
+                        relations={"sales": frame},
+                    ).collect(check=True, reuse=False)
+                    self.assertFalse(result.fallback_attempted or result.external_engine_invoked)
+                    included = [v for v, r in zip(costs, rates)
+                                if v is not None and (not predicate or r >= Decimal("0.07"))]
+                    self.assertEqual(result.to_arrow().to_pylist(), [
+                        {"total": sum(included), "n": len(included)},
+                    ])
+
     def test_direct_parquet_metadata_count_all_five_surfaces_and_owned_outputs(self):
         if __package__:
             from .native_metadata_count_cases import check_counts_and_outputs

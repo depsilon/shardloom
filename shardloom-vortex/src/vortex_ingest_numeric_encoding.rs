@@ -178,63 +178,12 @@ pub(super) fn restricted_compressor(
         .build()
 }
 
-/// `DictStrategy` uses only the root encoding of a discarded probe. In the
-/// pinned provider, `IntDictScheme` cannot win above half distinct non-nulls.
-/// Count occupied bits as a lower bound: collisions can only defer to the
-/// original compressor. Never infer eligibility from approximate statistics.
-fn more_than_half_distinct<T: std::hash::Hash>(values: &[T]) -> bool {
-    use std::hash::BuildHasher as _;
-
-    // One KiB of stack, independent of the row count and key width. Restrict
-    // this to the ordinary bounded writer's samples.
-    const BITS: usize = 8192;
-    if !(64..=BITS).contains(&values.len()) {
-        return false;
-    }
-    let mut occupied = [0_u64; BITS / 64];
-    let mut count = 0;
-    let threshold = values.len() / 2;
-    for value in values {
-        let [a, b, ..] = rustc_hash::FxBuildHasher.hash_one(value).to_le_bytes();
-        let index = usize::from(u16::from_le_bytes([a, b])) & (BITS - 1);
-        let word = &mut occupied[index / 64];
-        let bit = 1_u64 << (index % 64);
-        count += usize::from(*word & bit == 0);
-        *word |= bit;
-        if count > threshold {
-            return true;
-        }
-    }
-    false
-}
-
-fn excludes_integer_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
-    use vortex::array::{match_each_integer_ptype, validity::Validity};
-
-    use vortex::array::arrays::{Slice, slice::SliceArraySlotsExt as _};
-
-    // A lazy slice carries the same integer proof only over its actual
-    // range. Inspect the child without executing any encoded expression.
-    let (leaf, range) = chunk.as_opt::<Slice>().map_or_else(
-        || (chunk, 0..chunk.len()),
-        |slice| (slice.child(), slice.slice_range().clone()),
-    );
-    let Some(array) = leaf.as_opt::<Primitive>() else {
-        return Ok(false);
-    };
-    let ptype = array.data().ptype();
-    if !ptype.is_int()
-        || !chunk.is_host()
-        || !matches!(
-            chunk.validity()?,
-            Validity::AllValid | Validity::NonNullable
-        )
-    {
-        return Ok(false);
-    }
-    Ok(match_each_integer_ptype!(ptype, |P| {
-        more_than_half_distinct(&array.as_slice::<P>()[range])
-    }))
+/// Only the root encoding of the provider probe is used. The pinned
+/// integer and decimal dictionary schemes both skip a population whose
+/// distinct lower bound exceeds half its non-NULL values.
+fn excludes_numeric_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
+    use crate::writer_physical::{Objective, Scope, numeric_objective};
+    Ok(numeric_objective(chunk, Scope::CompleteProbe)? == Objective::AvoidDictionary)
 }
 
 #[path = "vortex_ingest_layout_probe.rs"]
@@ -257,7 +206,7 @@ pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPl
     });
     let provider = layout_probe::compressor(session);
     move |chunk: &ArrayRef, ctx: &mut ExecutionCtx| {
-        if known_dictionary_rules && excludes_integer_dictionary(chunk)? {
+        if known_dictionary_rules && excludes_numeric_dictionary(chunk)? {
             Ok(chunk.clone())
         } else {
             provider.compress(chunk, ctx)

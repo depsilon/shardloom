@@ -13,11 +13,7 @@ use super::{
 };
 use arrow_array::{Array as _, RecordBatch, StructArray as ArrowStructArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
-use parquet::{
-    arrow::ArrowWriter,
-    basic::Compression,
-    file::properties::{EnabledStatistics, WriterProperties},
-};
+use parquet::arrow::ArrowWriter;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::{
     fs::File,
@@ -41,6 +37,8 @@ use vortex::{
 use crate::native_arrow_conversion as nested;
 #[path = "local_primitive_columnar_compat_batches.rs"]
 mod batches;
+#[path = "local_primitive_columnar_compat_design.rs"]
+mod design;
 #[path = "local_primitive_columnar_compat_sizing.rs"]
 mod sizing;
 #[cfg(all(test, feature = "vortex-write"))]
@@ -439,6 +437,9 @@ impl Write for CappedWriter<'_> {
 }
 
 enum CodecWriter<'a> {
+    // The sink owns no encoder until the first validated native batch, or
+    // completion of an empty producer. It can be taken exactly once.
+    PendingParquet(Option<design::Pending<'a>>),
     Ipc(Box<arrow_ipc::writer::FileWriter<CappedWriter<'a>>>),
     Parquet(Box<ArrowWriter<CappedWriter<'a>>>),
     Avro(Box<arrow_avro::writer::AvroWriter<CappedWriter<'a>>>),
@@ -446,6 +447,8 @@ enum CodecWriter<'a> {
 }
 struct Writer<'a> {
     codec: CodecWriter<'a>,
+    initial: u64,
+    overhead: u64,
     // Conservative input-size envelope for the complete unflushed file unit.
     // This is neither a provider allocation count nor process RSS.
     buffered_input_bytes: u64,
@@ -454,14 +457,13 @@ struct Writer<'a> {
 }
 impl<'a> Writer<'a> {
     fn new(
-        format: VortexLocalPrimitiveRowExportFormat,
-        schema: SchemaRef,
+        export: &'a PreparedCompatibilityExport,
         file: &'a mut File,
-        limits: &'a CompatibilityLimits,
         target_bytes: u64,
-        parquet_page_bytes: usize,
-        parquet_dictionary_enabled: bool,
+        owner: &mut shardloom_exec::live_memory::MemoryLease,
+        mut overhead: u64,
     ) -> Result<Self> {
+        let (format, schema, limits) = (export.format, Arc::clone(&export.schema), &export.limits);
         let sink = CappedWriter {
             file,
             limits,
@@ -483,25 +485,15 @@ impl<'a> Writer<'a> {
             VortexLocalPrimitiveRowExportFormat::ArrowIpc => CodecWriter::Ipc(Box::new(
                 arrow_ipc::writer::FileWriter::try_new(sink, &schema).map_err(vortex_error)?,
             )),
-            VortexLocalPrimitiveRowExportFormat::Parquet => {
-                let properties = WriterProperties::builder()
-                    .set_compression(Compression::SNAPPY)
-                    .set_dictionary_enabled(parquet_dictionary_enabled)
-                    .set_dictionary_page_size_limit(parquet_page_bytes)
-                    .set_data_page_size_limit(parquet_page_bytes)
-                    .set_statistics_enabled(EnabledStatistics::Chunk)
-                    .set_write_batch_size(limits.batch_rows)
-                    .set_max_row_group_row_count(Some(65_536))
-                    .set_data_page_row_count_limit(8192)
-                    .build();
-                CodecWriter::Parquet(Box::new(
-                    ArrowWriter::try_new(sink, schema, Some(properties)).map_err(vortex_error)?,
-                ))
-            }
+            VortexLocalPrimitiveRowExportFormat::Parquet => CodecWriter::PendingParquet(Some(
+                design::Pending::prepare(export, sink, owner, &mut overhead)?,
+            )),
             _ => return Err(error("unsupported compatibility writer")),
         };
         Ok(Self {
             codec,
+            initial: owner.bytes(),
+            overhead,
             buffered_input_bytes: 0,
             target_bytes,
             sizing: shardloom_exec::adaptive_work::AdaptiveWorkSizer::default(),
@@ -509,6 +501,7 @@ impl<'a> Writer<'a> {
     }
     fn units(&self, batches: u64) -> Result<usize> {
         Ok(match &self.codec {
+            CodecWriter::PendingParquet(_) => return Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(_) => usize::try_from(batches).map_err(vortex_error)?,
             CodecWriter::Avro(_) => 1,
             CodecWriter::Parquet(writer) => {
@@ -524,6 +517,7 @@ impl<'a> Writer<'a> {
         // Reserve its actual maximum resulting footer count, not another copy
         // of every column descriptor for each conversion batch.
         let (completed, pending) = match &self.codec {
+            CodecWriter::PendingParquet(_) => return Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(_) => (usize::try_from(batches).map_err(vortex_error)?, 1),
             CodecWriter::Avro(_) => (0, 1),
             CodecWriter::Parquet(writer) => (
@@ -568,6 +562,7 @@ impl<'a> Writer<'a> {
     ) -> Result<()> {
         let retains = matches!(self.codec, CodecWriter::Parquet(_) | CodecWriter::Orc(_));
         match &mut self.codec {
+            CodecWriter::PendingParquet(_) => return Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(writer) => writer.write(batch).map_err(vortex_error)?,
             CodecWriter::Avro(writer) => writer.write(batch).map_err(vortex_error)?,
             CodecWriter::Orc(writer) => {
@@ -612,6 +607,7 @@ impl<'a> Writer<'a> {
     }
     fn finish(self) -> Result<()> {
         match self.codec {
+            CodecWriter::PendingParquet(_) => Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(mut writer) => writer.finish().map_err(vortex_error),
             CodecWriter::Parquet(writer) => (*writer).close().map(|_| ()).map_err(vortex_error),
             CodecWriter::Avro(mut writer) => writer.finish().map_err(vortex_error),
@@ -680,10 +676,10 @@ impl PreparedCompatibilityExport {
         self.limits.check()?;
         self.plan.validate_destination(output_path)?;
         let mut metadata = self.limits.metadata_reservation(self.schema_fields)?;
-        // Admit bounded page/dictionary and codec scratch before construction.
-        // Actual retained state is additionally sampled inside this envelope.
-        let initial = self
-            .writer_overhead()?
+        // Cover pages, schema and scratch before the first source handoff.
+        // The optional interner grant follows the actual physical decisions.
+        let overhead = self.writer_overhead()?;
+        let initial = overhead
             .checked_add(metadata)
             .ok_or_else(|| error("writer admission overflow"))?;
         let target_bytes = (self.plan.session.memory().snapshot().limit_bytes / 64)
@@ -706,13 +702,11 @@ impl PreparedCompatibilityExport {
             |file, execution| {
                 let session = execution.native_session();
                 let mut writer = Writer::new(
-                    self.format,
-                    Arc::clone(&self.schema),
+                    self,
                     &mut output.file,
-                    &self.limits,
                     target_bytes,
-                    usize::try_from(self.parquet_page_bytes()).map_err(vortex_error)?,
-                    self.parquet_dictionary_enabled(),
+                    &mut work_owner,
+                    overhead,
                 )?;
                 let mut ctx = session.create_execution_ctx();
                 if self.plan.source.is_produced()
@@ -766,7 +760,6 @@ impl PreparedCompatibilityExport {
                                 &mut work,
                                 &mut work_owner,
                                 &mut metadata,
-                                initial,
                                 &mut rows,
                                 &mut after_batch,
                             )?;
@@ -778,6 +771,7 @@ impl PreparedCompatibilityExport {
                         },
                     )?;
                 }
+                writer.bind(self, None, &mut work_owner, &mut work)?;
                 work.output_file_units = usize_to_u64(writer.units(work.arrow_batches)?)?;
                 writer.finish()?;
                 self.limits.check()?;

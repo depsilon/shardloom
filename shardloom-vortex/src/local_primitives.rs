@@ -3037,6 +3037,15 @@ pub struct VortexColumnarCompatibilitySinkEvidence {
     pub arrow_batches: u64,
     pub admitted_arrow_expansion_bytes: u64,
     pub max_arrow_batch_bytes: u64,
+    /// Physical leaves and selected per-leaf encoders in the bound writer.
+    /// These count planned columns, independent of the final page count.
+    pub parquet_physical_columns: u64,
+    pub parquet_dictionary_columns: u64,
+    pub parquet_byte_stream_split_columns: u64,
+    /// Page target per leaf and the fixed writer grant, excluding footer
+    /// metadata and the variable conversion and buffered input envelope.
+    pub parquet_page_bytes: u64,
+    pub parquet_encoder_reserved_bytes: u64,
     pub max_observed_parquet_in_progress_bytes: u64,
     pub max_observed_orc_in_progress_bytes: u64,
     pub writer_flushes: u64,
