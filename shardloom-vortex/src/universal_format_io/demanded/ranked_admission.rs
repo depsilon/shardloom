@@ -53,7 +53,12 @@ impl PreparedColumnarSource {
     fn rank_group_count(&self) -> Option<usize> {
         // Ranking needs the per-column byte proof from the Parquet or IPC
         // directory. Stripe totals alone cannot price a second payload read.
-        if !self.source.physical_parquet && self.source.format != "arrow-ipc" {
+        if !self.source.physical_parquet
+            && !matches!(
+                self.source.regions,
+                super::super::source::RegionAccess::Messages(_)
+            )
+        {
             return None;
         }
         self.independent_group_count()

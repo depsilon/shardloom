@@ -23,6 +23,39 @@ pub(super) struct PhysicalParquetFile<'a> {
     pub(super) partitions: &'a [(String, Option<String>)],
 }
 
+/// Coordinates justified by *all* the held physical owners. Independently
+/// addressing a message does not imply that its decoded length is known.
+/// Only the retained directory variants already own exact region extents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RegionAccess {
+    Sequential,
+    /// A stream of records may supply verified offsets under a separate grant.
+    Records,
+    /// File messages have addresses. Their lengths require an admitted read.
+    Messages(usize),
+    /// Full stripe reads with per-region statistics.
+    Stripes,
+    /// Per-column byte ranges with row selection on independent payloads.
+    ColumnChunks,
+}
+
+impl RegionAccess {
+    pub(super) fn held(self) -> bool {
+        matches!(self, Self::Stripes | Self::ColumnChunks)
+    }
+
+    /// We never combine dissimilar providers into a single coordinate system.
+    pub(super) fn common(self, other: Self) -> Self {
+        if let (Self::Messages(a), Self::Messages(b)) = (self, other) {
+            a.checked_add(b).map_or(Self::Sequential, Self::Messages)
+        } else if self == other {
+            self
+        } else {
+            Self::Sequential
+        }
+    }
+}
+
 /// A checked inventory of one local source and its file-level metadata.
 /// Query demand and full preparation retain the same generations.
 pub struct LocalColumnarSource {
@@ -37,6 +70,7 @@ pub struct LocalColumnarSource {
     // Only unmodified Parquet fields have physical column ordinals. A
     // preparation schema, partitions or a name map require logical binding.
     pub(super) physical_parquet: bool,
+    pub(super) regions: RegionAccess,
     pub(super) metadata_read_bytes: u64,
     pub(super) metadata_credit: MemoryLease,
     pub(super) row_groups_total: usize,
@@ -60,8 +94,8 @@ impl LocalColumnarSource {
         self.files.iter().filter_map(|file| file.parquet.as_ref())
     }
 
-    pub(super) fn is_parquet(&self) -> bool {
-        self.format == "parquet" && self.table.is_none()
+    pub(super) fn has_column_chunks(&self) -> bool {
+        self.regions == RegionAccess::ColumnChunks && self.table.is_none()
     }
 
     pub(super) fn projection_for<'a>(

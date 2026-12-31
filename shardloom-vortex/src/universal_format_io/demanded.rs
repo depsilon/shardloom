@@ -189,7 +189,7 @@ impl LocalColumnarSource {
         projection: &[usize],
         cancellation: &CancellationToken,
     ) -> Result<Vec<SourceGroup>> {
-        if self.format == "orc" {
+        if self.regions == source::RegionAccess::Stripes {
             return orc::prepare_groups(self, max_rows, predicates, cancellation);
         }
         let mut row_groups = Vec::new();
@@ -377,7 +377,7 @@ impl PreparedColumnarSource {
             active: None,
             rows: 0,
             ended: false,
-            import_reader: (!self.is_parquet()).then(|| {
+            import_reader: (!self.source.has_column_chunks()).then(|| {
                 // ORC already owns its stripe coordinates from admission.
                 // Indexed streams acquire those coordinates at range planning.
                 if self.has_bound_regions() || self.indexed_file_batches.is_some() {
@@ -417,15 +417,21 @@ impl PreparedColumnarSource {
         })
     }
 
-    #[must_use]
-    pub(crate) fn is_parquet(&self) -> bool {
-        self.source.is_parquet()
+    /// A staged read needs an independent payload column and unrestricted
+    /// input order. The provider still has to prove each key, payload type,
+    /// selection and physical mapping before it can skip any values.
+    pub(crate) fn can_stage_payload(&self) -> bool {
+        self.source.has_column_chunks()
+            && self.max_rows.is_none()
+            // A runtime key need not appear in the projected payload.
+            && self.source.schema.fields().len() > 1
+            && !self.row_groups.is_empty()
     }
 
     /// The physical row groups or stripes were bound at source admission.
     /// Other readers acquire their directory separately for an admitted take.
     pub(crate) fn has_bound_regions(&self) -> bool {
-        self.is_parquet() || (self.source.format == "orc" && self.source.table.is_none())
+        self.source.regions.held() && self.source.table.is_none()
     }
 
     #[must_use]
@@ -451,7 +457,7 @@ impl PreparedColumnarSource {
 
     #[must_use]
     pub(crate) fn max_selected_row_group_workspace_estimate(&self) -> u64 {
-        if !self.is_parquet() {
+        if !self.source.has_column_chunks() {
             return 0;
         }
         let mut max_bytes = 64 * 1024_u64;

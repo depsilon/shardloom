@@ -25,7 +25,7 @@ impl PreparedColumnarSource {
         self.source
             .validate_generation_controlled(context.cancellation())?;
         let mut metadata_read_bytes = self.source.metadata_read_bytes;
-        let (rows, format) = if self.source.is_parquet() {
+        let (rows, format) = if self.source.has_column_chunks() {
             (
                 count_files(
                     self.source
@@ -35,7 +35,7 @@ impl PreparedColumnarSource {
                 )?,
                 "parquet",
             )
-        } else if self.source.format == "orc" {
+        } else if self.source.regions == super::source::RegionAccess::Stripes {
             let mut rows = 0_u64;
             for file in &self.source.files {
                 context.check_cancelled()?;
@@ -49,7 +49,11 @@ impl PreparedColumnarSource {
                 rows = add_rows(rows, count)?;
             }
             (rows, "orc")
-        } else if self.source.format == "arrow-ipc" && self.source.table.is_none() {
+        } else if matches!(
+            self.source.regions,
+            super::source::RegionAccess::Messages(_)
+        ) && self.source.table.is_none()
+        {
             let Some((rows, headers)) = super::ipc::count_files(&self.source.files, context)?
             else {
                 return Ok(None);
@@ -69,7 +73,7 @@ impl PreparedColumnarSource {
         let report = ColumnarReadReport {
             format,
             table_snapshot: None,
-            parquet_selected_chunks: self.source.is_parquet(),
+            parquet_selected_chunks: self.source.has_column_chunks(),
             projected_columns: 0,
             available_columns: self.source.schema().fields().len(),
             physical_leaf_columns: 0,

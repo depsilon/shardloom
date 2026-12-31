@@ -300,25 +300,17 @@ enum BatchRead {
 }
 
 impl Metadata {
+    pub(super) fn independent_batches(&self) -> Option<usize> {
+        match &self.layout {
+            Layout::File { batches, .. } if self.supports_metadata_count() => Some(batches.len()),
+            _ => None,
+        }
+    }
+
     fn supports_metadata_count(&self) -> bool {
         matches!(&self.layout, Layout::File { dictionaries, .. } if dictionaries.is_empty())
             && self.schema.dictionary_field_count() == 0
     }
-}
-
-/// Only indexed, dictionary-free files have independently readable blocks.
-/// Check the entire collection before opening its first directory.
-pub(super) fn file_batch_count(files: &[super::generic::File]) -> Option<usize> {
-    files.iter().try_fold(0usize, |count, file| {
-        let metadata = file.ipc_metadata().ok()?;
-        let Layout::File { batches, .. } = &metadata.layout else {
-            return None;
-        };
-        if !metadata.supports_metadata_count() {
-            return None;
-        }
-        count.checked_add(batches.len())
-    })
 }
 
 /// This wire estimate only screens out unproductive directory opens.

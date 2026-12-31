@@ -129,7 +129,7 @@ pub(in crate::universal_format_io::demanded) fn preparation_layout_with_row_coun
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<LocalColumnarSource>> {
-    if !source.is_parquet() || source.physical_parquet {
+    if !source.has_column_chunks() || source.physical_parquet {
         return Ok(source);
     }
     cancellation.check()?;
@@ -627,8 +627,7 @@ impl Reader {
                 }
                 self.active.take();
             }
-            self.active_region = if matches!(source.format, "parquet" | "orc")
-                || prepared.indexed_file_batches.is_some()
+            self.active_region = if source.regions.held() || prepared.indexed_file_batches.is_some()
             {
                 let Some(&region) = prepared
                     .row_groups
@@ -664,7 +663,7 @@ impl Reader {
                 schema::local_projection(&file.schema, &source.schema, &prepared.projection)
             };
             let input = open(Arc::clone(&file.identity))?;
-            let record_range = if file.text.is_some() || source.format == "avro" {
+            let record_range = if source.regions == super::source::RegionAccess::Records {
                 self.record_range(prepared, &input)?
             } else {
                 None
@@ -672,7 +671,7 @@ impl Reader {
             let target = self
                 .binding
                 .target(prepared, &prepared.projection, memory)?;
-            self.cost = if matches!(source.format, "parquet" | "orc" | "avro") {
+            self.cost = if file.parquet.is_some() || file.orc.is_some() || file.avro.is_some() {
                 let cost = super::batch_work::projected_cost(
                     &file.schema,
                     &projection,

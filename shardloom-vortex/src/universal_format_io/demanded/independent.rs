@@ -99,7 +99,10 @@ impl PreparedColumnarSource {
 
     fn indexed_group_count(&self) -> Option<usize> {
         let source = &self.source;
-        if source.format != "arrow-ipc" || source.table.is_some() {
+        let super::source::RegionAccess::Messages(count) = source.regions else {
+            return None;
+        };
+        if count == 0 || source.table.is_some() {
             return None;
         }
         // The directory uses physical root ordinals. Virtual columns and
@@ -115,7 +118,7 @@ impl PreparedColumnarSource {
         }) {
             return None;
         }
-        ipc::file_batch_count(&source.files).filter(|&n| n != 0)
+        Some(count)
     }
 
     /// Only a complete static demand can hold row coordinates. Unknown
@@ -229,7 +232,7 @@ impl PreparedColumnarSource {
                 workspace,
             }));
         }
-        if matches!(self.source.format, "avro" | "csv" | "tsv") {
+        if self.source.regions == super::source::RegionAccess::Records {
             return self.record_ranges(context, directory_bytes, can_open);
         }
         let Some(count) = self.independent_group_count() else {
@@ -290,7 +293,7 @@ impl PreparedColumnarSource {
         if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
             return Err(failed("bound input changed its directory or memory owner"));
         }
-        if self.is_parquet() {
+        if self.source.has_column_chunks() {
             Ok(self.max_selected_row_group_workspace_estimate())
         } else {
             super::orc::range_workspace(self, context.cancellation())

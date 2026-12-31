@@ -87,7 +87,8 @@ impl IntegerFacts {
 
 impl PreparedColumnarSource {
     pub(super) fn supports_integer_metadata(&self) -> bool {
-        (self.source.physical_parquet || self.source.format == "orc")
+        (self.source.physical_parquet
+            || self.source.regions == super::source::RegionAccess::Stripes)
             && self.source.table.is_none()
             && self.source.schema_discovery_read_bytes == 0
             && self

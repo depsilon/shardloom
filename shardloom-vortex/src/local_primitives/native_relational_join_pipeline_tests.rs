@@ -21,15 +21,18 @@ fn rows(keys: &[(Option<i64>, Option<i64>)]) -> ArrayRef {
 fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_order() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();
-    for (size, rate, duplicate, admitted) in [
-        (1023, 64, false, false),
-        (2048, 0, false, false),
-        (2048, 32, false, false),
-        (2048, 55, false, false),
-        (2048, 56, false, true),
-        (2048, 64, false, true),
-        (2048, 64, true, false),
-        (65001, 64, false, true),
+    for (size, rate, duplicate, skew_tail, admitted) in [
+        (1023, 64, false, false, false),
+        (2048, 0, false, false, false),
+        (2048, 3, false, false, false),
+        (2048, 32, false, false, false),
+        (2048, 55, false, false, false),
+        (2048, 56, false, false, true),
+        (2048, 64, false, false, true),
+        (2048, 64, false, true, true),
+        (2048, 64, true, false, false),
+        (2048, 64, true, true, false),
+        (65001, 64, false, false, true),
     ] {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
@@ -61,7 +64,12 @@ fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_orde
                         if row == 112 {
                             return (Some(0), None);
                         }
-                        let target = if row >= 700 { 0 } else { row * 311 % size };
+                        let skew_start = if skew_tail { 388 } else { 700 };
+                        let target = if row >= skew_start {
+                            0
+                        } else {
+                            row * 311 % size
+                        };
                         expected.push((Some(row as u64), Some(target as u64)));
                         if duplicate && target == 0 {
                             expected.push((Some(row as u64), Some(size as u64)));
@@ -107,6 +115,70 @@ fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_orde
             .unwrap();
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
+}
+
+#[test]
+fn admitted_rolling_probe_cancellation_preserves_build_for_a_short_retry() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cancellation = CancellationToken::default();
+    let retry_cancellation = CancellationToken::default();
+    let size = 2048;
+    let pair = |i: usize| {
+        (
+            Some(i64::try_from(i / 17).unwrap() - 400),
+            Some(i64::try_from(i % 17).unwrap() - 9),
+        )
+    };
+    let right = (0..size).map(pair).collect::<Vec<_>>();
+    let mut spec = signed_spec(Kind::Inner);
+    spec.left_keys.push("zone".into());
+    spec.right_keys.push("zone".into());
+    let mut join = Join::new(&spec, &memory).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            join.build(rows(&right), context, 2048)?;
+            join.finish_build(None, context)
+        })
+        .unwrap();
+    let built = memory.snapshot().reserved_bytes;
+
+    let mut delivered = 0;
+    let work = Session::start();
+    let cancelled = session.with_native_execution_context(&cancellation, |context| {
+        join.consume_shared(rows(&right), context, 128, &mut |page| {
+            delivered += page.len();
+            if delivered >= 128 {
+                cancellation.cancel();
+            }
+            Ok(())
+        })
+    });
+    assert!(matches!(
+        cancelled,
+        Err(shardloom_core::ShardLoomError::Cancelled(_))
+    ));
+    assert!((128..size).contains(&delivered));
+    assert_eq!(work.finish().join_interleaved_rows, 2048 - 64);
+    assert_eq!(memory.snapshot().reserved_bytes, built);
+
+    let short_probe = &right[..31];
+    let mut actual = Vec::new();
+    session
+        .with_native_execution_context(&retry_cancellation, |context| {
+            join.consume_shared(rows(short_probe), context, 128, &mut |page| {
+                actual.extend(pairs(&page));
+                Ok(())
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        actual,
+        (0..31).map(|i| (Some(i), Some(i))).collect::<Vec<_>>()
+    );
+    assert_eq!(memory.snapshot().reserved_bytes, built);
+    drop(join);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

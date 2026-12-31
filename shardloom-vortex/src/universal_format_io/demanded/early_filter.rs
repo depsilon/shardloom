@@ -175,8 +175,7 @@ pub(super) fn plan(
         MissingNull(DType),
     }
 
-    if !prepared.is_parquet()
-        || prepared.max_rows.is_some()
+    if !prepared.can_stage_payload()
         || (mandatory_predicate.is_none()
             && runtime_predicate.is_none()
             && probe_filters.is_empty())

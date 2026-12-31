@@ -1,6 +1,7 @@
 //! Admit one ordered inventory. Only provider metadata and the requested
 //! field mapping differ across formats and preparation modes.
 
+use super::super::source::RegionAccess;
 use super::super::{OwnedLocalRead, Result, failed, ipc, orc, source};
 use super::{
     File, LocalColumnarSource, TextFactory, add, bind_encoded_parquet_metadata, decoder, schema,
@@ -210,6 +211,7 @@ fn admit_collection(
             .map_err(failed)?;
     }
     let mut row_groups_total = 0_usize;
+    let mut access: Option<RegionAccess> = None;
     let mut table_rows = 0_u64;
     for collected in &collection.files {
         cancellation.check()?;
@@ -228,19 +230,29 @@ fn admit_collection(
         if let Some(text) = &file.text {
             schema_discovery_read_bytes = add(schema_discovery_read_bytes, text.discovery_bytes())?;
         }
-        let regions = if let Some(metadata) = &file.parquet {
+        let (coordinates, regions) = if let Some(metadata) = &file.parquet {
             let count = metadata.metadata().num_row_groups();
             // Preparation chooses its final string representation after the
             // row count is known. Build only the view the consumer can use.
             if table.is_none() && matches!(admission, Admission::Query) {
                 bind_encoded_parquet_metadata(&mut file, memory, cancellation, &mut credit)?;
             }
-            count
-        } else {
-            file.orc
+            (RegionAccess::ColumnChunks, count)
+        } else if let Some(metadata) = &file.orc {
+            (RegionAccess::Stripes, metadata.stripe_metadatas().len())
+        } else if let Some(n) = file.ipc.as_ref().and_then(|m| m.independent_batches()) {
+            (RegionAccess::Messages(n), 0)
+        } else if file.avro.is_some()
+            || file
+                .text
                 .as_ref()
-                .map_or(0, |metadata| metadata.stripe_metadatas().len())
+                .is_some_and(|t| t.record_offsets().is_some())
+        {
+            (RegionAccess::Records, 0)
+        } else {
+            (RegionAccess::Sequential, 0)
         };
+        access = Some(access.map_or(coordinates, |current| current.common(coordinates)));
         row_groups_total = row_groups_total
             .checked_add(regions)
             .ok_or_else(|| failed("source region count overflow"))?;
@@ -319,6 +331,7 @@ fn admit_collection(
         collection,
         invalidated: AtomicBool::new(false),
         physical_parquet,
+        regions: access.unwrap_or(RegionAccess::Sequential),
         format,
         schema: schema.ok_or_else(|| failed("source inventory is empty"))?,
         files,

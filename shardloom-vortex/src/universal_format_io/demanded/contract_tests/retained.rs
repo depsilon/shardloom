@@ -25,6 +25,57 @@ fn input() -> (ParquetFixture, PathBuf) {
 }
 
 #[test]
+fn physical_access_requires_held_coordinates_and_separate_payload_proof() {
+    use super::source::RegionAccess as Access;
+    let (fixture, path) = input();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    for (file, format, rows, access) in [
+        (&fixture.path, "parquet", 4, Access::ColumnChunks),
+        (&path, "orc", 64, Access::Stripes),
+    ] {
+        let local = LocalColumnarSource::admit(file, format, &pool, &token).unwrap();
+        assert_eq!(local.regions, access);
+        for prefix in [None, Some(1)] {
+            let demand = SourceDemand {
+                max_rows: prefix,
+                ..SourceDemand::default()
+            };
+            let source = local.prepare(&demand, &session, &token).unwrap();
+            assert!(source.has_bound_regions());
+            assert_eq!(source.bound_extent(), Some(prefix.unwrap_or(rows)));
+            assert_eq!(
+                source.can_stage_payload(),
+                prefix.is_none() && access == Access::ColumnChunks
+            );
+            assert_eq!(source.supports_ordered_replay(), prefix.is_none());
+            assert_eq!(
+                source.complete_output_rows(),
+                prefix.is_none().then_some(rows as usize)
+            );
+        }
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+    assert_eq!(
+        Access::Messages(2).common(Access::Messages(4)),
+        Access::Messages(6)
+    );
+    assert_eq!(
+        Access::Messages(1).common(Access::Sequential),
+        Access::Sequential
+    );
+    assert_eq!(
+        Access::Messages(usize::MAX).common(Access::Messages(1)),
+        Access::Sequential
+    );
+    assert_eq!(
+        Access::Stripes.common(Access::ColumnChunks),
+        Access::Sequential
+    );
+}
+
+#[test]
 fn native_owned_credited_payload_denial_and_cancel_leave_the_same_session_reusable() {
     let (_fixture, path) = input();
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
