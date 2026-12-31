@@ -77,7 +77,7 @@ impl Usage {
     /// still require separate application of their predicates and limits.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn records_complete_read(self) -> bool {
-        self.uses >= 2
+        self.uses == 2
             && self.replay == ReplayRequirement::Record
             && !self.detach_before_consume
             && !self.validate_if_unread
@@ -93,7 +93,7 @@ impl Usage {
     /// scans became one physical scan under a complete static consumer.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn shared_read(self) -> Option<Self> {
-        (self.uses == 2 && self.records_complete_read()).then_some(Self {
+        self.records_complete_read().then_some(Self {
             uses: 1,
             ..Self::default()
         })
@@ -115,9 +115,7 @@ impl Usage {
     }
 
     fn combine(mut self, other: Self) -> Self {
-        // Keep a pair distinct from three or more readers. A shared
-        // predicate is safe only when it covers every source occurrence.
-        let uses = (self.uses + other.uses).min(3);
+        let uses = (self.uses + other.uses).min(2);
         self.extend(other);
         self.uses = uses;
         if uses > 1 {
@@ -743,8 +741,6 @@ struct SourceState {
     usage: Cell<Usage>,
     replay: RefCell<Option<replay::Completed>>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    domain: RefCell<Option<std::sync::Arc<replay::domain::Domain>>>,
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     resident_delivery: Cell<bool>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     local_reader: RefCell<Option<crate::universal_format_io::demanded::ColumnarReader>>,
@@ -817,8 +813,6 @@ impl<'p, 'i> Execution<'p, 'i> {
                 usage: Cell::new(source.usage),
                 replay: RefCell::new(None),
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                domain: RefCell::new(None),
-                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 resident_delivery: Cell::new(false),
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 local_reader: RefCell::new(None),
@@ -833,34 +827,6 @@ impl<'p, 'i> Execution<'p, 'i> {
             states,
             report: RefCell::new(ExecutedVortexBatchInput::default()),
         })
-    }
-
-    /// Arm only the original execution that owns the two complete scans.
-    /// A dynamic rebind can introduce another consumer after this point.
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn restrict_replay(
-        &self,
-        index: usize,
-        filter: &super::native_relational_probe_filter::ProbeRuntimeFilter,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        if let super::PreparedRoot::Bound(_) = &self.prepared.root
-            && let Some(state) = self.states.values.get(index)
-            && !state.started()
-            && state.domain.borrow().is_none()
-            && let Some(declaration) = self.prepared.batch_sources.get(index)
-            && !declaration.external()
-            && declaration.usage.shared_read().is_some()
-        {
-            let proof = replay::domain::Domain::bind(
-                filter,
-                declaration.schema.dtype(),
-                state.usage.get(),
-                context,
-            )?;
-            *state.domain.borrow_mut() = proof;
-        }
-        Ok(())
     }
 
     fn record_input(
@@ -1210,8 +1176,6 @@ impl Execution<'_, '_> {
                 checked_add(&mut report.subquery_validation_sources, 1)?;
             }
         }
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        state.domain.borrow_mut().take();
         state.phase.set(ProducerPhase::Complete);
         Ok(())
     }
@@ -1437,37 +1401,21 @@ impl Execution<'_, '_> {
         let released = source.batch_release_witness()?;
         self.record_input(&source, context)?;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        let source = if !declaration.external()
+        // Prefill never invokes a nested consumer while the producer is
+        // active. The recorder takes ownership before the next source read.
+        if !declaration.external()
             && (consumption == Consumption::Prefill || !usage.detach_before_consume)
             && let Some(recorder) = recorder.as_mut()
+            && recorder.accepts_local_batch(&source)
         {
-            use replay::domain::Delivery;
-            let mut copied = replay::CopyStats::default();
-            let domain = state.domain.borrow();
-            match recorder.admit_local(
-                source,
-                domain.as_deref(),
-                &released,
-                &mut copied,
-                context,
-            )? {
-                Delivery::Raw(source) => source,
-                Delivery::Empty => return state.advance(),
-                Delivery::Held(array) => {
-                    if copied.rows != 0 {
-                        self.record_copied(&copied, context)?;
-                    }
-                    if consumption == Consumption::Query {
-                        let _owner = state.lending_replay();
-                        consume(filter_status, array)?;
-                    }
-                    drop(owner);
-                    return state.advance();
-                }
+            let array = recorder.record_local_batch(source, context)?;
+            if consumption == Consumption::Query {
+                let _owner = state.lending_replay();
+                consume(filter_status, array)?;
             }
-        } else {
-            source
-        };
+            drop(owner);
+            return state.advance();
+        }
         let array = source.batch_array(context)?;
         if let Some(recorder) = recorder.as_mut() {
             let mut copied = replay::CopyStats::default();
@@ -1530,7 +1478,7 @@ pub(super) fn record_replay_capture(
     Ok(())
 }
 
-pub(super) fn verify_released(
+fn verify_released(
     released: &std::sync::Weak<shardloom_exec::live_memory::MemoryLease>,
 ) -> Result<()> {
     if released.strong_count() != 0 {

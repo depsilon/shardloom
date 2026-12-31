@@ -573,6 +573,10 @@ validation. Each fact enters the average once before duplicate matches
 are restored. Preserve rounding, order, spill and first errors. Report
 source decode, recorded rows, retained capacity and replay visits apart.
 
+[Drop G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md). Across the 320 controls the recorder reduced
+replayed rows from 5,945,520 to 3,966,724. All answers matched. The
+Parquet workflow rose by 304.461 ms. Keep G223 and remove the candidate.
+
 ### 7. Paired existence summaries
 
 The [prior consumer](../benchmarks/overall-workload-2026-12-22/shared-chain-reductions/README.md)

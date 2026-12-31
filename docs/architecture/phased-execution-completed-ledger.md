@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 restricted replay recording on December 31
+
+- [x] [Series 2 item 6, G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md).
+  All 320 renamed controls matched. Replay fell on 84, with no
+  increase on the others. The shared recorder kept 32 of 32,768
+  rows on the sparse fixture. A third reader kept both full replays.
+  The 111 Parquet workflows rose by 304.461 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 narrow private decimal intermediates on December 30
 
 - [x] [Series 2 item 5, G237](../benchmarks/overall-workload-2026-12-22/shared-narrow-private-decimal-coefficients/README.md).

@@ -73,15 +73,12 @@ fn grouped_key_domain_preserves_duplicate_detail_and_build_rows_in_order() {
             );
             let report = result.execution.input.as_ref().unwrap();
             assert!(report.end_of_input_observed && report.output_ownership_detached);
-            // Six raw rows include three that cannot match. The three
-            // matching rows each enter the sum once before the join.
-            assert_eq!((report.replay_passes, report.replay_rows), (1, 3));
-            assert_eq!(report.replay_rows_detached, 3);
+            assert_eq!((report.replay_passes, report.replay_rows), (1, 6));
             assert!(result.execution.native_io_certificate.is_certified());
             #[cfg(debug_assertions)]
             {
                 let counts = obs.finish();
-                assert_eq!((counts.group_domain_rows, counts.group_domain_kept), (3, 3));
+                assert_eq!((counts.group_domain_rows, counts.group_domain_kept), (6, 3));
             }
             drop(result);
             prepared
@@ -89,87 +86,6 @@ fn grouped_key_domain_preserves_duplicate_detail_and_build_rows_in_order() {
                 .shared_memory_pool()
                 .reclaim_optional_memory();
             assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
-        }
-    }
-}
-
-#[test]
-fn replay_domain_reduces_both_passes_but_never_an_unrestricted_third_scan() {
-    use super::super::track_a_tests::with_parallelism;
-    use crate::relational_query::{VortexRelationalSet, VortexRelationalSetKind};
-
-    let rows = 32_768;
-    let keys: Vec<_> = (0..rows)
-        .map(|i| {
-            if i % 1024 == 17 {
-                Some(-7)
-            } else {
-                (i % 7 != 0).then_some(2)
-            }
-        })
-        .collect();
-    let detail = grouped_key_fixture(&keys, 2048);
-    let dimension = key_fixture(&[Some(-7), None, Some(1), Some(-7)]);
-    let scan = || detail.scan(&["n", "other"], None);
-    let plan = request(
-        scan(),
-        dimension.scan(&["n"], Some(equal("n", -7))),
-        scan(),
-        "min",
-        "other",
-        Side::Right,
-    );
-    let expected: Vec<_> = (17..rows)
-        .step_by(1024)
-        .flat_map(|position| std::iter::repeat_n(json!({"position":position,"total":17}), 2))
-        .collect();
-    for lanes in [1, 4] {
-        let resources = with_parallelism(lanes, 64 << 20);
-        let prepared = prepare_with_resources(&[&detail, &dimension], &plan, resources);
-        let initial = prepared.snapshot().memory.reserved_bytes;
-        let cancel = CancellationToken::default();
-        cancel.cancel();
-        assert!(prepared.collect_jsonl(&cancel).is_err());
-        for _ in 0..2 {
-            let result = prepared
-                .collect_jsonl(&CancellationToken::default())
-                .unwrap();
-            assert_eq!(json_rows(&result), expected);
-            let report = result.execution.input.as_ref().unwrap();
-            assert!(report.end_of_input_observed && report.output_ownership_detached);
-            assert_eq!((report.replay_passes, report.replay_rows), (1, 32));
-            assert_eq!(report.replay_rows_detached, 32);
-            assert!(report.rows >= rows as u64);
-            assert!(result.execution.native_io_certificate.is_certified());
-            drop(result);
-            prepared
-                .session
-                .shared_memory_pool()
-                .reclaim_optional_memory();
-            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
-        }
-
-        let request = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
-            left: plan.clone(),
-            right: scan(),
-            kind: VortexRelationalSetKind::UnionAll,
-        }));
-        let full = prepare_with_resources(
-            &[&detail, &dimension],
-            &request,
-            with_parallelism(lanes, 64 << 20),
-        );
-        let result = full.collect_jsonl(&CancellationToken::default()).unwrap();
-        let report = result.execution.input.as_ref().unwrap();
-        assert_eq!(
-            (report.replay_passes, report.replay_rows),
-            (2, 2 * rows as u64)
-        );
-        let actual = json_rows(&result);
-        assert_eq!(&actual[..expected.len()], expected);
-        assert_eq!(actual.len(), expected.len() + rows);
-        for (i, row) in actual[expected.len()..].iter().enumerate() {
-            assert_eq!(*row, json!({"position":keys[i],"total":i}));
         }
     }
 }
@@ -475,7 +391,7 @@ fn empty_group_domain_still_completes_the_repeated_source() {
     assert_eq!(json_rows(&out), [] as [serde_json::Value; 0]);
     let input = out.execution.input.as_ref().unwrap();
     assert!(input.end_of_input_observed);
-    assert_eq!((input.replay_passes, input.replay_rows), (1, 0));
+    assert_eq!(input.replay_rows, 4);
     drop(out);
     detail.corrupt_chunk(1, 1);
     assert!(

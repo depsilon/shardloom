@@ -2547,10 +2547,6 @@ impl PreparedVortexRelational {
             )
         };
         if direct {
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            if let Some(domain) = domain {
-                domain.restrict_replay(self, input, metrics, context)?;
-            }
             if !count_partial
                 && let NodeKind::Unary {
                     input: source,

@@ -72,6 +72,11 @@ coefficient storage on the independent control. The complete Parquet
 workflow was slower. Keep G223 as the reference.
 [All 444 comparisons](shared-narrow-private-decimal-coefficients/comparison.md) use G223 as the parent.
 
+[G238, restricted replay recording](shared-restricted-replay-domain/README.md) reduced replay on 84 of 320 independent
+controls with no increases. The complete Parquet workflow rose by 304.461 ms.
+Keep G223 and remove the candidate.
+[All 444 comparisons](shared-restricted-replay-domain/comparison.md) use G223 as the parent.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -236,6 +241,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Weighted conditional joins](shared-weighted-conditional-joins/README.md) | Sealed join preparation | 4.026775 | 4.427749 | Drop |
 | [Ordered decimal filters](shared-ordered-decimal-filters/README.md) | Sealed join preparation | 3.972711 | 4.375333 | Drop |
 | [Narrow private decimal coefficients](shared-narrow-private-decimal-coefficients/README.md) | Sealed join preparation | 4.025699 | 4.431437 | Drop |
+| [Restrict replay to a shared key domain](shared-restricted-replay-domain/README.md) | Sealed join preparation | 4.118229 | 4.646124 | Drop |
 
 ### CPU and parallelism
 

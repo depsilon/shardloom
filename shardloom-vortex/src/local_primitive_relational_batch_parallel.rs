@@ -420,7 +420,6 @@ enum Units {
         groups: Box<SourceRanges>,
         dtype: DType,
         recording: Option<Arc<replay::Schema>>,
-        domain: Option<Arc<replay::domain::Domain>>,
     },
     Resident {
         batches: Arc<super::ReservedVec<ArrayRef>>,
@@ -558,7 +557,6 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
                 Units::Physical {
                     groups: Box::new(groups),
                     dtype: dtype.clone(),
-                    domain: state.domain.borrow().clone(),
                     recording: recording.map(Arc::new),
                 },
             )
@@ -587,23 +585,6 @@ struct Capture {
 }
 
 impl Capture {
-    fn finish(
-        recorder: Option<replay::Recorder<'_, '_>>,
-        copied: replay::CopyStats,
-        positions: Option<Range<u64>>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<Box<Self>>> {
-        recorder
-            .map(|recorder| {
-                Ok(Box::new(Self {
-                    batches: recorder.finish_range(context)?,
-                    copied,
-                    positions,
-                }))
-            })
-            .transpose()
-    }
-
     fn observe(positions: &mut Option<Range<u64>>, batch: &OwnedSourceBatch) -> Result<()> {
         if batch.filter_status.mandatory_predicate_satisfied
             || batch.filter_status.probe_filters_satisfied
@@ -631,7 +612,6 @@ impl Capture {
         self.batches.values.append(&mut next.batches.values);
         checked_add(&mut self.copied.batches, next.copied.batches)?;
         checked_add(&mut self.copied.rows, next.copied.rows)?;
-        checked_add(&mut self.copied.excluded, next.copied.excluded)?;
         checked_add(&mut self.copied.buffer_bytes, next.copied.buffer_bytes)?;
         self.copied.max_batch_rows = self.copied.max_batch_rows.max(next.copied.max_batch_rows);
         Ok(())
@@ -645,29 +625,6 @@ pub(in crate::local_primitives::prepared_relational) struct Receipt {
 }
 
 impl Receipt {
-    fn resident(
-        batches: &[ArrayRef],
-        range: Range<usize>,
-        context: &NativeExecutionContext<'_>,
-        mut deliver: impl FnMut(&ArrayRef) -> Result<()>,
-    ) -> Result<Self> {
-        let selected = batches
-            .get(range)
-            .ok_or_else(|| failed("resident replay range exceeds completed input"))?;
-        let mut stats = WorkerSourceStats::default();
-        for array in selected {
-            context.check_cancelled()?;
-            checked_add(&mut stats.rows, array.len() as u64)?;
-            checked_add(&mut stats.batches, 1)?;
-            deliver(array)?;
-        }
-        Ok(Self {
-            stats,
-            read: None,
-            capture: None,
-        })
-    }
-
     pub(in crate::local_primitives::prepared_relational) fn append_reduction(
         &mut self,
         other: &Self,
@@ -723,7 +680,7 @@ impl Completion {
             }
             checked_add(&mut rows, array.len() as u64)?;
         }
-        if rows.checked_add(capture.copied.excluded) != Some(self.stats.rows) {
+        if rows != self.stats.rows {
             return Err(failed("parallel source replay lost its row count"));
         }
         execution.record_copied(&capture.copied, context)?;
@@ -850,16 +807,23 @@ impl OperatorInput {
     ) -> Result<Receipt> {
         let mut sizing = Rows::from_fields(Owner::Scan, delivery.fields, scan_rows, 2, context)?;
         let mut stats = WorkerSourceStats::default();
-        let (groups, dtype, recording, domain) = match &self.source {
+        let (groups, dtype, recording) = match &self.source {
             Units::Physical {
                 groups,
                 dtype,
                 recording,
-                domain,
-            } => (groups, dtype, recording, domain),
+            } => (groups, dtype, recording),
             Units::Resident { batches, .. } => {
-                // A restricted replay never discharges a later probe.
-                return Receipt::resident(&batches.values, range, context, |array| {
+                let selected = batches
+                    .values
+                    .get(range)
+                    .ok_or_else(|| failed("resident replay range exceeds completed input"))?;
+                for array in selected {
+                    context.check_cancelled()?;
+                    checked_add(&mut stats.rows, array.len() as u64)?;
+                    checked_add(&mut stats.batches, 1)?;
+                    // A different consumer can have a different predicate.
+                    // Raw replay never discharges it or any runtime probe.
                     delivery.accept_input(
                         &self.projection,
                         super::SourceFilterSatisfaction::default(),
@@ -868,7 +832,12 @@ impl OperatorInput {
                         context,
                         counts,
                         &mut |array| consume(array, Some(self.index)),
-                    )
+                    )?;
+                }
+                return Ok(Receipt {
+                    stats,
+                    read: None,
+                    capture: None,
                 });
             }
         };
@@ -891,7 +860,7 @@ impl OperatorInput {
             }
             let released = source.batch_release_witness()?;
             stats.observe(&source, context)?;
-            let mut deliver = |array: &ArrayRef, resident| {
+            let mut deliver = |array, resident| {
                 delivery.accept_input(
                     &self.projection,
                     batch.filter_status,
@@ -902,25 +871,13 @@ impl OperatorInput {
                     &mut |array| consume(array, resident),
                 )
             };
-            let source = if let Some(recorder) = &mut recorder {
-                use replay::domain::Delivery;
-                match recorder.admit_local(
-                    source,
-                    domain.as_deref(),
-                    &released,
-                    &mut copied,
-                    context,
-                )? {
-                    Delivery::Held(array) => return deliver(array, Some(self.index)),
-                    Delivery::Empty => return Ok(()),
-                    Delivery::Raw(source) => {
-                        recorder.build(source.batch_array(context)?, &mut copied, context)?;
-                        source
-                    }
+            if let Some(recorder) = &mut recorder {
+                if recorder.accepts_local_batch(&source) {
+                    let held = recorder.record_local_batch(source, context)?;
+                    return deliver(held, Some(self.index));
                 }
-            } else {
-                source
-            };
+                recorder.build(source.batch_array(context)?, &mut copied, context)?;
+            }
             deliver(source.batch_array(context)?, None)?;
             drop(source);
             verify_released(&released)
@@ -931,7 +888,15 @@ impl OperatorInput {
         } else {
             Some(groups.read(range, context, &mut accept)?)
         };
-        let capture = Capture::finish(recorder, copied, positions, context)?;
+        let capture = if let Some(recorder) = recorder {
+            Some(Box::new(Capture {
+                batches: recorder.finish_range(context)?,
+                copied,
+                positions,
+            }))
+        } else {
+            None
+        };
         Ok(Receipt {
             stats,
             read,

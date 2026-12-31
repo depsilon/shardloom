@@ -120,16 +120,9 @@ pub(super) struct Earlier<'a> {
     source: Evidence<'a>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
-    Join,
-    IndependentGroups,
-    RepeatedGroups,
-}
-
 enum Evidence<'a> {
     Key {
-        consumer: Target,
+        join: bool,
         validate: Option<(&'a str, &'a DType)>,
     },
     Projected {
@@ -426,16 +419,7 @@ pub(super) fn schedule<'a>(
         dimension,
         inner,
         target,
-        source: Evidence::Key {
-            consumer: if join {
-                Target::Join
-            } else if single {
-                Target::RepeatedGroups
-            } else {
-                Target::IndependentGroups
-            },
-            validate,
-        },
+        source: Evidence::Key { join, validate },
     })
 }
 
@@ -463,36 +447,14 @@ fn shared_component<'a>(inner: &Spec, outer: &'a Spec) -> Option<&'a str> {
 
 #[derive(Clone)]
 pub(super) struct Filter {
-    consumer: Target,
+    join: bool,
     probe: ProbeRuntimeFilter,
     validate: Option<(String, DType)>,
 }
 
 impl Filter {
-    /// Only a shared, unfiltered key on two scans of the same input can
-    /// restrict the recorded population. Grouping still precedes fanout.
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn restrict_replay(
-        &self,
-        prepared: &PreparedVortexRelational,
-        input: &Node,
-        metrics: &super::Metrics<'_>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        if self.consumer == Target::RepeatedGroups
-            && self.validate.is_none()
-            && let Some(Source::Batch(index)) = source(prepared, input, false)
-            && let Some(reader) = metrics.input
-        {
-            reader.with_execution(&mut |execution| {
-                execution.restrict_replay(index, &self.probe, context)
-            })?;
-        }
-        Ok(())
-    }
-
     pub(super) fn for_join(&self) -> bool {
-        self.consumer == Target::Join
+        self.join
     }
 }
 
@@ -530,8 +492,8 @@ impl Earlier<'_> {
             Evidence::Projected { column, rows } => Ok(build
                 .projected_filter(column, self.target, rows, context)?
                 .map(Restriction::Retained)),
-            Evidence::Key { consumer, validate } => Ok(self
-                .checked(filters, consumer, validate)
+            Evidence::Key { join, validate } => Ok(self
+                .checked(filters, join, validate)
                 .map(Restriction::Checked)),
         }
     }
@@ -539,7 +501,7 @@ impl Earlier<'_> {
     fn checked(
         &self,
         filters: &[ProbeRuntimeFilter],
-        consumer: Target,
+        join: bool,
         validate: Option<(&str, &DType)>,
     ) -> Option<Filter> {
         let [probe] = filters else {
@@ -552,7 +514,7 @@ impl Earlier<'_> {
             return None;
         }
         Some(Filter {
-            consumer,
+            join,
             probe: if probe.probe_columns[0] == self.target {
                 probe.clone()
             } else {
@@ -589,7 +551,7 @@ pub(super) fn select(
     };
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|c| {
-        if domain.for_join() {
+        if domain.join {
             c.adjacent_build_rows += array.len() as u64;
             c.adjacent_build_kept += mask.true_count() as u64;
         } else {

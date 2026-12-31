@@ -10,10 +10,6 @@ use vortex::array::dtype::DType;
 
 const COPY_ROWS: usize = 1024;
 
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-#[path = "local_primitive_relational_replay_domain.rs"]
-pub(super) mod domain;
-
 #[path = "local_primitive_relational_replay_capture.rs"]
 mod capture;
 
@@ -27,8 +23,6 @@ pub(super) struct CopyStats {
     pub(super) rows: u64,
     pub(super) buffer_bytes: u64,
     pub(super) max_batch_rows: usize,
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) excluded: u64,
 }
 
 fn checked_add(total: &mut u64, value: u64) -> Result<()> {
