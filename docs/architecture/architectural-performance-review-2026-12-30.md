@@ -1243,6 +1243,60 @@ All 122 targeted controls and feature Clippy passed. These are untimed
 inheritance checks. There is no additional directory read, writer pass,
 operator or runtime registration for the test provider.
 
+#### Production entry points and providers
+
+The [public fixture](../../python/tests/native_adaptive_resource_cases.py)
+runs the same 257 input records, with shuffled order, variable strings and
+nullable integers, on nine format declarations and ten physical inputs.
+[All five entry points](../../python/tests/test_native_shared_provider_binding.py)
+compare exact rows and schemas. The first four run in-process with process
+launch denied. Only the explicit CLI case starts a binary.
+
+| Entry | Binding that reaches the resident relational engine | Delivery exercised |
+| --- | --- | --- |
+| Lazy DataFrame | [Connected declarations](../../python/src/shardloom/_connected.py) bind a typed plan or SQL in the selected session. | Collect, write, direct demand and requested overlap. |
+| Python SQL | [Session SQL](../../shardloom-python/src/session.rs) binds named owners and a SQL declaration. | Collect, write, direct demand and requested overlap. |
+| Typed relation | The same session binds the relation and its declared inputs. [Plan preparation](../../shardloom-python/src/plan.rs) calls `prepare_admitted`. | Collect, write, early close and both delivery policies on the same prepared plan. |
+| Embedded workflow | [Workflow preparation](../../shardloom-cli/src/native_runtime_workflow.rs) binds command arguments with the session grant. | Collect, write, early close and both delivery policies. |
+| CLI | [Prepared commands](../../shardloom-cli/src/public_prepared_command.rs) use the same workflow preparation. SQL and typed requests converge at [native binding](../../shardloom-cli/src/public_relational_native_declaration.rs). | Collect and write. The subprocess transport rejects the explicit window before producer demand. |
+
+For each file row below, all five entries ran two hidden-field predicates,
+projection and sort. Each also ran a single-source read and a union with
+direct Vortex under both 16 MiB with one worker and 128 MiB with two workers.
+That gives 100 projection checks and 200 single or mixed reads. Another 80
+writes combine Parquet and IPC, order the result and reopen eight output
+formats at both grants. TSV is input-only in this matrix. Read and write
+checks require the declared resources, a native decision report,
+`fallback_attempted=false` and `external_engine_invoked=false`.
+The controls remain `claim_gate_status=not_claim_grade`.
+
+| Input | Evidence, decision and owner | Refusal or failure control |
+| --- | --- | --- |
+| Vortex | Held layouts and fields feed the native scan. Hidden predicates stay in scan demand. Regional aggregates and owned results retain native arrays. | Reopen individual imported fields and read results after source teardown. |
+| Parquet | Held statistics, roots and physical IDs permit exact facts, staged keys or original-code reduction. The admitted reader owns selected compressed bytes. | Mixed pages, unsupported measures, corrupt final payload, rejected credit and changed generations. |
+| IPC file | Priced independently addressable messages support region retrieval. The existing paid row directory can prove extent. Framing and shared backing allocations stay with the decoder. | Addresses alone decline overlap. Prefix, dictionary, small grant and replacement controls cannot invent exact coordinates. |
+| IPC stream | Sequential framed intake supplies the same native operators. | No file index or implicit replay. A malformed stream fails once. |
+| ORC | Checked stripe and file facts allow metadata, pruning and independent reads. Exact decoded allocations in the same pool keep their credit. | Inconsistent statistics require values. A partial view cannot inherit a full transfer proof. |
+| Avro | Held record offsets can fund independent block reads. Block decoding and framing validation remain mandatory. | Provisional framing cannot certify the population. Invalid blocks, cancellation and later reuse are checked separately. |
+| CSV and TSV | Checked discovery and replay can establish extent separately from offsets. A fixed-width CSV projection reaches requested delivery. | Invalid discarded values still fail discovery. Record framing alone never proves output. |
+| JSON and JSON Lines | The text reader binds projected and hidden fields and keeps validation on discarded values. | Alias and compression controls check declared input rules. No independently selectable rows are assumed. |
+| Iceberg, Delta and Hudi | [Table tests](../../python/tests/test_native_table_binding.py) bind a current or historical snapshot across all five entries. Mappings, partitions and deletes precede native selection, joins and aggregation. | A physical file count cannot certify visibility. Invalid snapshots and unsupported states fail before publication. |
+| In-memory Arrow and native arrays | SQL, typed declarations and DataFrames hold immutable memory, native results or Arrow owners. Only verified buffers move. The other entries accept declared values through [command inputs](../../shardloom-cli/tests/public_memory_inputs.rs). | A process cannot borrow a live Python object. Exhausted credit, conflicting names and aliases preserve owner lifetimes. Constant, dictionary, run-end and primitive reduction are exercised directly in Rust. |
+| External batches | [Typed declarations and SQL](../../python/tests/test_native_input_ownership_binding.py) bind factories before demand. [DataFrame and SQL terminals](../../python/tests/test_native_binding.py) preserve order, close and original effects. | A live callback cannot be supplied as workflow command arguments or a CLI pointer. Denial precedes demand. Cancellation, close and late exceptions prevent publication, preserve retained results and permit a new execution. |
+
+[Delivery controls](../../python/tests/test_native_output_window_binding.py)
+retain a batch across early termination and session close. Both a typed
+projection and an embedded workflow subsequently complete direct and FIFO
+consumption of 5,157 rows with the same preparation. The final alias releases
+the remaining credit. Ordinary collection has no consumer acknowledgment.
+
+The focused public run passed 79 distinct Python tests and seven CLI memory
+tests. The [physical controls](#independent-provider-controls) exercise grant
+denial, cancellation and recovery at their shared owners. The table records
+representative paths. The shared owners carry the fault injection tests.
+Only supported physical operations are admitted. No new transport or
+reader was registered.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

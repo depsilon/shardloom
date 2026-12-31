@@ -344,7 +344,7 @@ inherits each decision. Track the ten requirements below against the
       incomplete directories.
     - [x] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent
       evidence, denied credit, cancellation, failure and recovery.
-    - [ ] **9. Verify the production matrix.** Trace native and compatibility providers across all five entry
+    - [x] **9. Verify the production matrix.** Trace native and compatibility providers across all five entry
       points. Record real execution, ownership, conservative declines and
       unsupported combinations.
     - [ ] **10. Verify architectural completion.** Reconcile the acceptance criteria and evidence with the PR. Run

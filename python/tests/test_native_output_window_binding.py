@@ -314,6 +314,53 @@ class NativeOutputWindowBindingTests(unittest.TestCase):
                         gc.collect()
                         self.assertEqual(session.snapshot()["reserved_bytes"], 0)
 
+    def test_typed_and_workflow_projections_share_held_file_delivery(self):
+        import pyarrow.parquet as pq
+
+        table = self.pa.table({"n": range(5157)})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rows.parquet"
+            pq.write_table(table, path, row_group_size=911)
+            source = str(path)
+            for surface in ("typed", "workflow"):
+                with self.subTest(surface=surface), patch(
+                    "subprocess.Popen", side_effect=AssertionError("execution process")
+                ):
+                    session = self.session()
+                    self.addCleanup(session.close)
+                    if surface == "typed":
+                        relation = self.native.Relation.scan(source).project(
+                            [("reading", self.native.Expression.column("n"))]
+                        )
+                        plan = session.plan(relation, files=[(source, "parquet", None)])
+                    else:
+                        plan = session.workflow([
+                            "sql", "--sql", f"SELECT n AS reading FROM '{source}'",
+                            "--input", source, "--input-format", "parquet",
+                            "--request", "collect", "--bounded", "true",
+                            "--memory-bytes", str(64 << 20), "--max-parallelism", "1",
+                        ])
+                    plan.prepare()
+                    with plan.iter_batches(output_window_bytes=WINDOW) as stream:
+                        retained = next(stream)
+                        self.assertIsNone(stream.report)
+                    self.assertIsNone(stream.report)
+                    for requested, policy in ((0, "ordinary_not_requested"), (WINDOW, "two_batch_window")):
+                        with plan.iter_batches(output_window_bytes=requested) as stream:
+                            actual = [row for batch in stream for row in self.rows(batch)]
+                            self.assertEqual(actual, table.rename_columns(["reading"]).to_pylist())
+                            self.assert_policy(stream, policy, requested)
+                            self.assertEqual(stream.report["fallback_attempted"], "false")
+                            self.assertEqual(stream.report["external_engine_invoked"], "false")
+                    plan.release_prepared()
+                    del stream, plan
+                    session.close()
+                    self.assertEqual(self.rows(retained)[0], {"reading": 0})
+                    self.assertGreater(session.snapshot()["reserved_bytes"], 0)
+                    del retained
+                    gc.collect()
+                    self.assertEqual(session.snapshot()["reserved_bytes"], 0)
+
     def test_public_producer_remains_lazy_and_ordinary(self):
         import shardloom as sl
 
