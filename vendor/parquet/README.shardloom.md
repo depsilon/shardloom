@@ -1,5 +1,14 @@
 # ShardLoom Parquet dependency pin
 
+The December 31 physical value interface exposes the existing generic
+reader with its ordinary level decoders. A bounded dictionary visitor
+borrows packed positions or takes a repeated code from the same RLE
+cursor. A reader can return its value consumer to check the last page.
+No new page parser, SQL logic or execution dependency is included.
+The ordinary Arrow read and skip paths retain their original behavior.
+Provider tests cover mixed cursor use, run boundaries, final padding,
+truncated packed data and declared value limits.
+
 The November 17 Arrow ownership checkpoint retains static Int64 schema owners
 for the row-number and row-group-index readers. This accommodates the reviewed
 same-version `DataType` destructor without changing their returned data types,

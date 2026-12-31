@@ -19,6 +19,10 @@ mod ranked;
 mod metadata_count;
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[path = "local_primitive_relational_batch_integer_pages.rs"]
+mod integer_pages;
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_batch_parallel.rs"]
 pub(super) mod parallel;
 

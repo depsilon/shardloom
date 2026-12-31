@@ -170,6 +170,8 @@ pub(crate) struct Counts {
     pub(crate) aggregate_numeric_bound_batches: u64,
     pub(crate) aggregate_numeric_bound_rows: u64,
     pub(crate) aggregate_integer_total_rows: u64,
+    pub(crate) encoded_integer_rows: u64,
+    pub(crate) encoded_integer_values: u64,
     pub(crate) aggregate_calculated_total_rows: u64,
     pub(crate) aggregate_streamed_match_rows: u64,
     pub(crate) aggregate_factored_match_rows: u64,

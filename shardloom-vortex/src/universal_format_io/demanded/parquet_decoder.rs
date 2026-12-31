@@ -98,7 +98,8 @@ impl Decoder {
                     .filter(|(index, _)| *index == group.file)
                     .ok_or_else(|| failed("selected file reader does not match its group"))?
                     .1;
-                let chunks = chunks::SelectedChunks::read(input, physical, mask, context.memory())?;
+                let chunks =
+                    chunks::SelectedChunks::read(input, physical, mask, group, context, false)?;
                 source.selected_chunk_bytes_read = source
                     .selected_chunk_bytes_read
                     .checked_add(chunks.total_bytes())

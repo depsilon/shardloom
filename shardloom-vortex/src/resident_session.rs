@@ -948,6 +948,13 @@ impl ResidentVortexSession {
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    pub(crate) fn invalidate_columnar_generation(&self, source: &SourceIdentity) {
+        if let Some(store) = self.0.source_segments.columnar_coverage() {
+            store.invalidate(source);
+        }
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
     pub(crate) fn register_discovery(
         &self,
         source: &Arc<SourceIdentity>,

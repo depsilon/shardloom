@@ -135,6 +135,12 @@ impl<V> GenericColumnReader<RepetitionLevelDecoderImpl, DefinitionLevelDecoderIm
 where
     V: ColumnValueDecoder,
 {
+    /// Return the physical consumer after the caller has checked the column extent.
+    #[doc(hidden)]
+    pub fn into_value_decoder(self) -> V {
+        self.values_decoder
+    }
+
     /// Creates new column reader based on column descriptor and page reader.
     pub fn new(descr: ColumnDescPtr, page_reader: Box<dyn PageReader>) -> Self {
         let values_decoder = V::new(&descr);

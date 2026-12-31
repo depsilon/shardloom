@@ -1,6 +1,7 @@
 //! Charged compressed buffers, restricted to one admitted row group's columns.
 
-use super::{OwnedLocalRead, failed};
+use super::{NativeExecutionContext, OwnedLocalRead, SourceGroup, failed};
+use crate::resident_session::columnar_coverage::{Block, Publication, Region};
 use bytes::Bytes;
 use parquet::{
     arrow::ProjectionMask,
@@ -11,18 +12,16 @@ use parquet::{
     },
 };
 use shardloom_core::Result;
-use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
+#[cfg(test)]
+use shardloom_exec::live_memory::LiveMemoryPool;
+use shardloom_exec::live_memory::MemoryLease;
 use std::io::Cursor;
-
-struct Chunk {
-    start: u64,
-    bytes: Bytes,
-}
 
 pub(super) struct SelectedChunks {
     length: u64,
     bytes: u64,
-    chunks: Vec<Chunk>,
+    publication: Option<Publication>,
+    chunks: Vec<Block>,
     _metadata: MemoryLease,
 }
 
@@ -35,13 +34,18 @@ impl SelectedChunks {
         input: &OwnedLocalRead,
         group: &RowGroupMetaData,
         mask: &ProjectionMask,
-        memory: &LiveMemoryPool,
+        geometry: SourceGroup,
+        context: &NativeExecutionContext<'_>,
+        publish: bool,
     ) -> Result<Self> {
+        let memory = context.memory();
+        let region = Region::from(geometry);
+
         let count = (0..group.num_columns())
             .filter(|&index| mask.leaf_included(index))
             .count();
         let capacity = count
-            .checked_mul(std::mem::size_of::<Chunk>())
+            .checked_mul(std::mem::size_of::<Block>())
             .and_then(|n| n.checked_add(4096))
             .ok_or_else(|| failed("column chunk metadata capacity overflow"))?;
         let credit = memory.reserve(capacity as u64)?;
@@ -65,28 +69,39 @@ impl SelectedChunks {
                 column.compressed_size(),
                 input.len(),
             )?;
+            context.check_cancelled()?;
+            chunks.push(Block::request(index, start, length));
+        }
+        let publication = context.columnar_coverage().and_then(|(store, operation)| {
+            store.resolve_blocks(input, region, operation, publish, &mut chunks)
+        });
+        for block in &mut chunks {
+            context.check_cancelled()?;
             total_bytes = total_bytes
-                .checked_add(length as u64)
+                .checked_add(block.fill(input)?)
                 .ok_or_else(|| failed("selected column chunk bytes overflow"))?;
-            chunks.push(Chunk {
-                start,
-                bytes: input.bytes(start, length)?,
-            });
         }
         Ok(Self {
             length: input.len(),
             bytes: total_bytes,
+            publication,
             chunks,
             _metadata: credit,
         })
     }
 
-    fn chunk(&self, start: u64, length: usize) -> ParquetResult<(&Chunk, usize)> {
+    pub(super) fn stage_verified(&self, context: &NativeExecutionContext<'_>) -> Option<u64> {
+        let ticket = self.publication.as_ref()?;
+        let (store, operation) = context.columnar_coverage()?;
+        store.stage_blocks(ticket, operation, &self.chunks)
+    }
+
+    fn chunk(&self, start: u64, length: usize) -> ParquetResult<(&Block, usize)> {
         self.chunks
             .iter()
             .find_map(|chunk| {
-                let offset = usize::try_from(start.checked_sub(chunk.start)?).ok()?;
-                (offset.checked_add(length)? <= chunk.bytes.len()).then_some((chunk, offset))
+                let offset = usize::try_from(start.checked_sub(chunk.offset())?).ok()?;
+                (offset.checked_add(length)? <= chunk.bytes().len()).then_some((chunk, offset))
             })
             .ok_or_else(|| {
                 ParquetError::General("read exceeds admitted selected column chunk".into())
@@ -117,12 +132,12 @@ impl ChunkReader for SelectedChunks {
 
     fn get_read(&self, start: u64) -> ParquetResult<Self::T> {
         let (chunk, offset) = self.chunk(start, 1)?;
-        Ok(Cursor::new(chunk.bytes.slice(offset..)))
+        Ok(Cursor::new(chunk.bytes().slice(offset..)))
     }
 
     fn get_bytes(&self, start: u64, length: usize) -> ParquetResult<Bytes> {
         let (chunk, offset) = self.chunk(start, length)?;
-        Ok(chunk.bytes.slice(offset..offset + length))
+        Ok(chunk.bytes().slice(offset..offset + length))
     }
 }
 
@@ -137,15 +152,10 @@ mod tests {
         let chunks = SelectedChunks {
             length: 100,
             bytes: 9,
+            publication: None,
             chunks: vec![
-                Chunk {
-                    start: 10,
-                    bytes: Bytes::from_static(b"first"),
-                },
-                Chunk {
-                    start: 20,
-                    bytes: Bytes::from_static(b"last"),
-                },
+                Block::fixture(10, Bytes::from_static(b"first")),
+                Block::fixture(20, Bytes::from_static(b"last")),
             ],
             _metadata: memory.reserve(4096).unwrap(),
         };

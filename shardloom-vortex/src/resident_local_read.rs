@@ -86,6 +86,10 @@ impl OwnedLocalRead {
         })))
     }
 
+    pub(crate) fn belongs_to(&self, memory: &LiveMemoryPool) -> bool {
+        self.0.memory.owns_same_pool(memory)
+    }
+
     pub(crate) fn identity(&self) -> &Arc<SourceIdentity> {
         &self.0.identity
     }

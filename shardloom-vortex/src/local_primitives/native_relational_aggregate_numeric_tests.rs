@@ -486,6 +486,88 @@ fn composed_numeric_consumer_matches_every_physical_type_and_validity_shape() {
 }
 
 #[test]
+fn encoded_integer_borrows_sliced_native_codes_with_two_null_domains() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let values =
+        PrimitiveArray::from_option_iter([Some(7_i64), None, Some(-4), Some(7), Some(i64::MAX)])
+            .into_array();
+    let codes = PrimitiveArray::from_option_iter([
+        Some(4_u16),
+        Some(0),
+        None,
+        Some(2),
+        Some(1),
+        Some(3),
+        Some(4),
+    ])
+    .into_array();
+    let full = DictArray::try_new(codes, values).unwrap().into_array();
+    let input = batch(full.slice(1..6).unwrap());
+    let mut spec = scalar_spec(Function::Sum);
+    spec.measures[0].input_ptype = Some(PType::I64);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut aggregate = Aggregate::new(&spec, context.memory())?;
+            #[cfg(debug_assertions)]
+            let observer = super::super::native_relational_observation::Session::start();
+            aggregate.consume(&input, context, 2)?;
+            #[cfg(debug_assertions)]
+            {
+                let stats = observer.finish();
+                assert_eq!(stats.encoded_integer_rows, 5);
+                assert_eq!(stats.encoded_integer_values, 3);
+                assert_eq!(stats.aggregate_value_preparations, 0);
+            }
+            assert_eq!(aggregate.states.values[0].count, 3);
+            let NumericAggregateSum::ExactInteger(total) = aggregate.states.values[0].sum else {
+                panic!("expected an exact integer")
+            };
+            assert_eq!(total.into_i128(), 10);
+            let bad = DictArray::try_new(
+                PrimitiveArray::from_iter((0..2049).map(|i| if i == 2048 { 2_u8 } else { 0 }))
+                    .into_array(),
+                PrimitiveArray::from_iter([1_i64, 2]).into_array(),
+            )
+            .unwrap()
+            .into_array();
+            let error = aggregate.consume(&batch(bad), context, 64).unwrap_err();
+            assert!(error.to_string().contains("dictionary code"), "{error}");
+            assert_eq!(aggregate.states.values[0].count, 3);
+            let constant = ConstantArray::new(Scalar::from(-2_i64), 1027).into_array();
+            aggregate.consume(&batch(constant), context, 2)?;
+            assert_eq!(aggregate.states.values[0].count, 1030);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn encoded_integer_block_refuses_count_overflow_before_a_tile() {
+    let mut reduction = integer_blocks::SignedReduction::default();
+    reduction.total.count = u64::MAX - 1;
+    assert!(reduction.repeat::<false>(1, 2).is_err());
+    assert!(
+        reduction
+            .codes::<false, _, _>(
+                &[0_u8, 0],
+                &[7_i64],
+                |_| true,
+                |_| true,
+                std::convert::identity
+            )
+            .is_err()
+    );
+    assert_eq!(reduction.total.count, u64::MAX - 1);
+    assert_eq!(reduction.total.sum, 0);
+    reduction.repeat::<false>(i64::MIN, 1).unwrap();
+    assert_eq!(reduction.total.count, u64::MAX);
+    assert_eq!(reduction.total.sum, i128::from(i64::MIN));
+}
+
+#[test]
 fn composed_numeric_consumer_preserves_dictionary_constant_and_chunked_inputs() {
     let values = PrimitiveArray::from_option_iter([Some(7i64), None, Some(i64::MAX)]).into_array();
     let dictionary = DictArray::try_new(

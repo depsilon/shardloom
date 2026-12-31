@@ -9,6 +9,16 @@ use super::{
 use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
 use vortex::array::ArrayRef;
 
+impl From<SourceGroup> for Region {
+    fn from(group: SourceGroup) -> Self {
+        Self {
+            index: group.index,
+            first_row: group.first_row,
+            rows: group.rows,
+        }
+    }
+}
+
 impl PreparedColumnarSource {
     pub(crate) fn prefers_dictionary(&self) -> bool {
         self.prefer_dictionary_on_miss
@@ -40,6 +50,23 @@ impl PreparedColumnarSource {
 }
 
 impl super::LocalColumnarSource {
+    /// An invalid prepared binding can fail before opening a reader. Retire
+    /// only its exact generation, even if a replacement has already run.
+    pub(crate) fn validate_for_session(
+        &self,
+        session: &ResidentVortexSession,
+        cancellation: &super::CancellationToken,
+    ) -> Result<()> {
+        self.validate_generation_controlled(cancellation)
+            .inspect_err(|_| {
+                if self.invalidated.load(std::sync::atomic::Ordering::Acquire) {
+                    for (_, identity) in self.inventory() {
+                        session.invalidate_columnar_generation(identity);
+                    }
+                }
+            })
+    }
+
     fn can_realize_columns(&self) -> bool {
         self.physical_parquet && self.files.len() == 1 && self.collection.is_single_file()
     }
@@ -80,7 +107,7 @@ impl super::LocalColumnarSource {
             while let Some(source) = reader.next_native(session, context)? {
                 drop(source);
             }
-            self.validate_generation_controlled(cancellation)?;
+            self.validate_for_session(session, cancellation)?;
             reader.report()
         })
     }
@@ -106,11 +133,7 @@ impl ReaderCoverage {
         }
         let (store, operation) = context.columnar_coverage()?;
         let identity = &prepared.source.files[group.file].identity;
-        let region = Region {
-            index: group.index,
-            first_row: group.first_row,
-            rows: group.rows,
-        };
+        let region = Region::from(group);
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
         // Keep complete and partial hits. When every field is missing,
         // avoid expanding a dictionary solely for speculative publication.

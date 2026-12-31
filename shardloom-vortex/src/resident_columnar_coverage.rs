@@ -1,4 +1,4 @@
-//! Optional, completed native column coverage for one held local generation.
+//! Optional, completed native columns and physical blocks for one held generation.
 //! The session's existing segment owner delegates reclamation here. No record
 //! retains a session, source descriptor, decoder, future or consumer cursor.
 
@@ -11,6 +11,12 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+
+#[path = "resident_columnar_blocks.rs"]
+mod blocks;
+pub(crate) use blocks::{Block, Publication};
+
+type Candidates = [Option<Arc<Coverage>>; MAX_RECORDS];
 
 const MAX_RECORDS: usize = 128;
 const MAX_FRAGMENTS: usize = 128;
@@ -35,6 +41,9 @@ pub(crate) struct Coverage {
     /// Strictly increasing source ordinals in detached batch order.
     fields: Vec<usize>,
     pub(crate) fragments: Vec<Fragment>,
+    // A validated source block carries no native fields. Both forms live
+    // in the same bounded directory and have the same publication barrier.
+    blocks: Vec<Block>,
     filled: u64,
     bytes: u64,
     validated: bool,
@@ -139,6 +148,9 @@ pub(crate) struct Acquisition {
 pub(crate) struct Store {
     memory: LiveMemoryPool,
     state: Mutex<State>,
+    // The ordinary reader can skip the optional physical lookup until
+    // this session has actually admitted an encoded block.
+    has_blocks: std::sync::atomic::AtomicBool,
 }
 
 impl Store {
@@ -146,6 +158,7 @@ impl Store {
         Self {
             memory: memory.clone(),
             state: Mutex::default(),
+            has_blocks: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -154,6 +167,61 @@ impl Store {
         let limit = (grant.limit_bytes / 16).min(MAX_BYTES);
         (bytes <= limit && bytes <= grant.limit_bytes.saturating_sub(grant.reserved_bytes) / 16)
             .then_some(limit)
+    }
+
+    fn candidates(
+        &self,
+        source: &SourceIdentity,
+        region: Region,
+        operation: u64,
+        limit: u64,
+        physical: bool,
+    ) -> Option<(u64, Candidates)> {
+        let mut state = self.state.lock().ok()?;
+        if state.disabled {
+            return None;
+        }
+        state.entries.retain(|entry| {
+            entry.data.path != source.path() || entry.data.generation == source.generation
+        });
+        if state.bytes() > limit {
+            state.clear();
+        }
+        // Release the lock before matching fields or performing any I/O.
+        // Filtering precedes zip so every occupied slot precedes every hole.
+        let mut candidates = [const { None }; MAX_RECORDS];
+        let eligible = state.entries.iter().filter(|entry| {
+            entry.completed
+                && entry.operation != operation
+                && (entry.data.blocks.is_empty() != physical)
+                && entry.data.matches(source, region)
+        });
+        for (slot, entry) in candidates.iter_mut().zip(eligible) {
+            *slot = Some(Arc::clone(&entry.data));
+        }
+        Some((state.epoch, candidates))
+    }
+
+    /// Test precedence without building a full hit/miss directory solely
+    /// to decide whether the ordinary consumer should do so again.
+    pub(crate) fn has_native_field(
+        &self,
+        source: &SourceIdentity,
+        region: Region,
+        fields: &[usize],
+        operation: u64,
+    ) -> bool {
+        let Some(limit) = self.metadata_limit(0) else {
+            return false;
+        };
+        let Some((_, candidates)) = self.candidates(source, region, operation, limit, false) else {
+            return false;
+        };
+        candidates.iter().map_while(Option::as_ref).any(|record| {
+            fields
+                .iter()
+                .any(|field| record.fields.binary_search(field).is_ok())
+        })
     }
 
     /// Caller validates the current held generation before and after use.
@@ -174,26 +242,7 @@ impl Store {
         let bytes = 4096_u64.checked_add((fields.len() as u64).checked_mul(128)?)?;
         let limit = self.metadata_limit(bytes)?;
         let credit = self.memory.try_reserve(bytes).ok()??;
-        let mut state = self.state.lock().ok()?;
-        if state.disabled {
-            return None;
-        }
-        state.entries.retain(|entry| {
-            entry.data.path != source.path() || entry.data.generation == source.generation
-        });
-        if state.bytes() > limit {
-            state.clear();
-        }
-        // Pin eligible, completed batches in FIFO order. The store lock covers
-        // only the bounded record inventory, never work proportional to width.
-        let mut candidates = [const { None }; MAX_RECORDS];
-        for (slot, entry) in candidates.iter_mut().zip(&state.entries) {
-            if entry.completed && entry.operation != operation && entry.data.matches(source, region)
-            {
-                *slot = Some(Arc::clone(&entry.data));
-            }
-        }
-        drop(state);
+        let (_, candidates) = self.candidates(source, region, operation, limit, false)?;
 
         let mut hits = Vec::new();
         let mut missing = Vec::new();
@@ -268,8 +317,35 @@ impl Store {
             return None;
         }
 
+        self.insert(
+            Coverage {
+                path,
+                generation: source.generation.clone(),
+                region,
+                fields: owned_fields,
+                fragments,
+                blocks: Vec::new(),
+                filled: 0,
+                bytes,
+                validated: false,
+                _metadata: metadata,
+            },
+            operation,
+            limit,
+            None,
+        )
+    }
+
+    fn insert(
+        &self,
+        coverage: Coverage,
+        operation: u64,
+        limit: u64,
+        epoch: Option<u64>,
+    ) -> Option<Ticket> {
+        let bytes = coverage.bytes;
         let mut state = self.state.lock().ok()?;
-        if state.disabled {
+        if state.disabled || epoch.is_some_and(|previous| previous != state.epoch) {
             return None;
         }
         if state.metadata.is_none() {
@@ -285,27 +361,23 @@ impl Store {
             }
             state.metadata = Some(credit);
         }
-        if !state.make_room(bytes, limit, None) {
+        if bytes.checked_add(state.metadata.as_ref()?.bytes())? > limit
+            || !state.make_room(bytes, limit, None)
+        {
             return None;
         }
         let id = state.next_id.checked_add(1)?;
         state.next_id = id;
         let epoch = state.epoch;
+        if !coverage.blocks.is_empty() {
+            self.has_blocks
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         state.entries.push(Entry {
             id,
             operation,
             completed: false,
-            data: Arc::new(Coverage {
-                path,
-                generation: source.generation.clone(),
-                region,
-                fields: owned_fields,
-                fragments,
-                filled: 0,
-                bytes,
-                validated: false,
-                _metadata: metadata,
-            }),
+            data: Arc::new(coverage),
         });
         Some(Ticket {
             epoch,
@@ -428,9 +500,9 @@ impl Store {
 
     pub(crate) fn invalidate(&self, source: &SourceIdentity) {
         if let Ok(mut state) = self.state.lock() {
-            state
-                .entries
-                .retain(|entry| entry.data.path != source.path());
+            state.entries.retain(|entry| {
+                entry.data.path != source.path() || entry.data.generation != source.generation
+            });
             if state.entries.is_empty() {
                 state.clear();
             }
@@ -442,6 +514,8 @@ impl Store {
     pub(super) fn reclaim(&self) {
         if let Ok(mut state) = self.state.try_lock() {
             state.clear();
+            self.has_blocks
+                .store(false, std::sync::atomic::Ordering::Release);
         }
     }
 

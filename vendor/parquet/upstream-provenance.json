@@ -2,7 +2,7 @@
   "added_files_sha256": {
     "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
     "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-    "README.shardloom.md": "3252f004648925038d649223bd39dd8e78c81d0eb3604375402a767427a28b8d",
+    "README.shardloom.md": "d8a94cc759ea56a9f946cba3d204fd3a2636132cbd6dadacb330b7db472562ad",
     "src/file/metadata/memory_reservation.rs": "4ae4141063aba87d2f857357eb50b2ad379d1ace70ace32a80d201ebf571e3a1",
     "test/arrow-testing/LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "test/arrow-testing/README.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -282,7 +282,7 @@
   "license_url": "https://static.crates.io/crates/parquet/parquet-60.2.0.crate#LICENSE.txt",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "3252f004648925038d649223bd39dd8e78c81d0eb3604375402a767427a28b8d"
+    "sha256": "d8a94cc759ea56a9f946cba3d204fd3a2636132cbd6dadacb330b7db472562ad"
   },
   "migration_status": "retained_local_contract_port",
   "modified_files_sha256": {
@@ -304,8 +304,13 @@
     "src/arrow/array_reader/struct_array.rs": "49076de3a7712f6a51553c7427c658dd3b2488b27545264a5597be2c3693d95b",
     "src/arrow/arrow_reader/mod.rs": "1005374038c4eb678ebef68d84b1a68e397c99162c60b7ea30e274cb3fa5c782",
     "src/arrow/arrow_reader/read_plan.rs": "5b7436b9546479bbdef46ec9f3f00471c804fb9a9bd9e44b022dc418433e6616",
+    "src/arrow/decoder/dictionary_index.rs": "aaa9a7e9f46229685ceab12501430fb80b2b0d4729be9672ee4a0b1ce1e492bc",
+    "src/arrow/mod.rs": "3ee9b040b940f28c5f54106d7d040fa6508d407c44dfe307f03405ec4de7d560",
     "src/arrow/record_reader/mod.rs": "b09dcd8c4fab58ba9a59b01562a2dae9df263a1bd692744ee54098879a555c63",
     "src/arrow/schema/primitive.rs": "11576e728ea706c50ed5a24b918d2bdf431c454a85c29b073fb3d6a83189ea64",
+    "src/column/reader.rs": "b9e03b84ab87b94b48747e5e9038235f9f827dd4524a5fb85d47f10990610acf",
+    "src/column/reader/decoder.rs": "8c691ac7d5bcaf315b0ea1bec359c4e03f6a74c2d26f6d5b5eec78d8fae1c575",
+    "src/encodings/rle.rs": "c70c8c9c191006696cd1bfc74dbff3bc5ffa59f0a2d2e425facbdcaa0286b71c",
     "src/file/metadata/mod.rs": "f1918b1ed264eb4596eff14562f4a81caa994dc02450066dd1d9de6d84709385",
     "src/file/metadata/options.rs": "f4706fcb5c4d99b188622a4dc8c076d04ad6b698917c5335071c2bdc9029c4a1",
     "src/file/metadata/thrift/mod.rs": "3ce7b8e79b3095d35ee26351a36f98b3cb081c3e2ab02d13476fd900722bf032",

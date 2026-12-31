@@ -21,6 +21,11 @@ mod numeric_reuse;
 mod integer_totals;
 pub(super) use integer_totals::IntegerTotal;
 
+#[path = "native_relational_aggregate_integer_blocks.rs"]
+mod integer_blocks;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(crate) use integer_blocks::SignedReduction;
+
 #[path = "native_relational_aggregate_span.rs"]
 mod span;
 pub(super) use span::ListSpan;
@@ -473,7 +478,7 @@ impl<'a> Aggregate<'a> {
     /// Install exact partials only into fresh scalar states, after the
     /// source has proved every input. Finalization stays identical to scans.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn from_integer_metadata(
+    pub(super) fn from_integer_facts(
         spec: &'a Spec,
         rows: u64,
         columns: &[crate::universal_format_io::demanded::IntegerColumn<'_>],
@@ -1472,6 +1477,17 @@ impl<'a> Aggregate<'a> {
                 .as_ref()
                 .map(|name| logical_field_from_native_array(array, name))
                 .transpose()?;
+            if matches!(ordinals, GroupOrdinals::Scalar(_))
+                && self.compact.is_none()
+                && matches!(measure.function, Function::Sum | Function::Avg)
+                && decimal_slot.is_none()
+                && reuse_from.is_none()
+                && let Some(source) = &column
+                && self.states.values[measure_index].consume_encoded_integer(source, context)?
+            {
+                prepared = None;
+                continue;
+            }
             let count_validity = measure.function == Function::Count && column.is_some();
             let need_hash = measure.function.is_distinct();
             if !prepared.as_ref().is_some_and(|prior| {

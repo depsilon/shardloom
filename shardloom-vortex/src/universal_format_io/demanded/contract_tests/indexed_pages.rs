@@ -188,7 +188,7 @@ fn compare(fixture: &ParquetFixture, positions: &[u64], sparse: bool) {
             &[0],
             257,
             ctx.memory(),
-            |physical, mask| chunks::SelectedChunks::read(input, physical, mask, ctx.memory()),
+            |physical, mask| chunks::SelectedChunks::read(input, physical, mask, GROUP, ctx, false),
         )?)?;
         let expected: Vec<_> = positions.iter().map(|&n| (n, value(n))).collect();
         assert_eq!(ordinary, expected);
@@ -279,7 +279,9 @@ fn missing_or_unreadable_index_leaves_the_chunk_selection_intact() {
                 &[0],
                 257,
                 ctx.memory(),
-                |physical, mask| chunks::SelectedChunks::read(input, physical, mask, ctx.memory()),
+                |physical, mask| {
+                    chunks::SelectedChunks::read(input, physical, mask, GROUP, ctx, false)
+                },
             )?)?;
             assert_eq!(
                 output,

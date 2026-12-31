@@ -26,6 +26,192 @@ fn signed_input() -> RecordBatch {
     .unwrap()
 }
 
+fn page_measures(input: VortexRelationalPlan) -> VortexRelationalPlan {
+    aggregate(
+        project(input, &[("n", "renamed"), ("other", "k")]),
+        vec![
+            measure("sum", Some("k"), "first"),
+            measure("avg", Some("renamed"), "mean"),
+            measure("sum", Some("renamed"), "total"),
+            measure("count", Some("renamed"), "hits"),
+            measure("count", None, "rows"),
+        ],
+    )
+}
+
+#[test]
+fn integer_pages_keep_aliases_nulls_exact_prefixes_and_checked_payload_evidence() {
+    use parquet::file::properties::WriterVersion;
+    let n = [
+        Some(i64::MAX),
+        None,
+        Some(i64::MIN),
+        Some(1),
+        None,
+        None,
+        None,
+        None,
+        Some(-10),
+        Some(14),
+        None,
+        Some(2),
+    ];
+    let data = RecordBatch::try_from_iter([
+        (
+            "n",
+            Arc::new(Int64Array::from_iter(n)) as arrow_array::ArrayRef,
+        ),
+        (
+            "other",
+            Arc::new(arrow_array::Int32Array::from_iter_values([2; 12])),
+        ),
+    ])
+    .unwrap();
+    for (version, dictionary) in [
+        (WriterVersion::PARQUET_1_0, true),
+        (WriterVersion::PARQUET_2_0, true),
+        (WriterVersion::PARQUET_1_0, false),
+    ] {
+        let fixture = ParquetFixture::with_properties(
+            data.clone(),
+            WriterProperties::builder()
+                .set_max_row_group_row_count(Some(4))
+                .set_write_batch_size(2)
+                .set_data_page_row_count_limit(2)
+                .set_writer_version(version)
+                .set_dictionary_enabled(dictionary)
+                .set_statistics_enabled(EnabledStatistics::Chunk)
+                .build(),
+        );
+        let prepared = fixture.prepare(&page_measures(fixture.scan(&[], None)));
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        for attempt in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [json!({"rows":12,"total":6.0,"mean":1.0,"hits":6,"first":24.0})]
+            );
+            let report = result.execution.input.as_ref().unwrap();
+            if dictionary && attempt == 1 {
+                assert_eq!(report.columnar_data_read_requests, 0);
+                assert_eq!(report.columnar_data_read_bytes, 0);
+                assert_eq!(report.columnar_row_groups_read, 3);
+                assert_eq!(report.columnar_rows_decoded, 12);
+                assert!(result.execution.native_io_certificate.is_certified());
+                assert!(
+                    !result
+                        .execution
+                        .native_io_certificate
+                        .side_effects
+                        .fallback_attempted
+                );
+            } else {
+                assert_work(&result, 3, 12);
+            }
+            assert_eq!(
+                report.payload_batches == 0,
+                dictionary,
+                "{version:?} {report:?}"
+            );
+            assert!(report.end_of_input_observed && report.output_ownership_detached);
+            drop(result);
+            // Compressed input survives completion under the same optional
+            // limit as ordinary native fields. No result owner may remain.
+            let after = prepared.snapshot();
+            if dictionary {
+                assert!(after.columnar_coverage_bytes > 0);
+                assert_eq!(
+                    after.memory.reserved_bytes,
+                    initial + after.columnar_coverage_bytes,
+                    "{version:?}, attempt={attempt}"
+                );
+            } else {
+                // Native intake reports admitted buffer capacity. Converting
+                // an all-null fragment can release its validity allocation.
+                assert!(after.memory.reserved_bytes <= initial + after.columnar_coverage_bytes);
+            }
+            if dictionary && attempt == 0 {
+                continue;
+            }
+            prepared.session.memory().reclaim_optional_memory();
+            assert_eq!(
+                prepared.snapshot().memory.reserved_bytes,
+                initial,
+                "{version:?}, dictionary={dictionary}"
+            );
+        }
+    }
+}
+
+#[test]
+fn integer_pages_reject_a_bad_final_chunk_before_emitting_any_total() {
+    let fixture = ParquetFixture::with_batch(signed_input(), EnabledStatistics::None);
+    fixture.corrupt_chunk(2, 1);
+    let prepared = fixture.prepare(&page_measures(fixture.scan(&[], None)));
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        let mut outputs = 0;
+        let status = prepared.for_each_batch(&CancellationToken::default(), |_, _| {
+            outputs += 1;
+            Ok(())
+        });
+        assert!(status.is_err());
+        assert_eq!(outputs, 0);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+    }
+}
+
+#[test]
+fn integer_pages_discard_partial_results_on_failure_and_reject_a_changed_generation() {
+    let fixture = ParquetFixture::with_batch(signed_input(), EnabledStatistics::None);
+    let prepared = fixture.prepare(&page_measures(fixture.scan(&[], None)));
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let token = CancellationToken::default();
+    token.cancel();
+    assert!(prepared.collect_jsonl(&token).is_err());
+    let limit = prepared.snapshot().memory.limit_bytes;
+    let grant = prepared.session.memory().reserve(limit - initial).unwrap();
+    assert!(
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
+    drop(grant);
+    assert!(
+        prepared
+            .for_each_batch(&CancellationToken::default(), |_, _| Err(failed(
+                "reject totals"
+            )))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("reject totals")
+    );
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_work(&result, 3, 12);
+    assert_eq!(result.execution.input.as_ref().unwrap().payload_batches, 0);
+    assert_eq!(
+        json_rows(&result),
+        [json!({"rows":12,"first":1266.0,"total":12.0,"mean":2.0,"hits":6})]
+    );
+    drop(result);
+    let replacement = fixture.0.join("replacement");
+    fs::copy(fixture.path(), &replacement).unwrap();
+    fs::rename(replacement, fixture.path()).unwrap();
+    assert!(
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
 fn totals(input: VortexRelationalPlan) -> VortexRelationalPlan {
     aggregate(
         project(project(input, &[("n", "renamed")]), &[("renamed", "x")]),

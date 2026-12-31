@@ -1678,7 +1678,9 @@ impl PreparedVortexRelational {
         }
         for source in &self.batch_sources {
             if let Some(source) = &source.local {
-                source.source.validate_generation_controlled(cancellation)?;
+                source
+                    .source
+                    .validate_for_session(&self.session, cancellation)?;
             }
         }
         Ok(())
