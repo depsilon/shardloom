@@ -47,7 +47,7 @@ fn native_owned_ipc_count_proves_only_headers_across_grants_and_reuse() {
         .unwrap();
         assert_eq!(
             source.regions,
-            crate::universal_format_io::demanded::source::RegionAccess::Messages(2)
+            crate::universal_format_io::demanded::source::RegionAccess::Indexed(2)
         );
         let adapter = &source;
         assert_eq!(adapter.row_count_hint(&token).unwrap(), None);

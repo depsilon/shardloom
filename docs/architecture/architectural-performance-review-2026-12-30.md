@@ -1084,6 +1084,39 @@ includes original IDs, V1 and V2 pages, mixed encodings, dictionary resets
 and tight grants. The 117 focused checks and release-feature Clippy passed.
 No additional timing or reduction in compressed I/O is claimed.
 
+#### Share physical evidence, region selection and late materialization
+
+The held source binds independent coordinates, projected roots, scope, and
+visibility separately. Sequential streams, record offsets, indexed messages and
+complete boundaries have different proofs. The reader can price a projection
+without promising exact row selection. Frame addresses give no row count.
+Decoder resizing and per-buffer ownership stay with the actual decoder and
+allocation. The semantic demand and completed capability reports grant no access.
+
+A single cursor owns region advancement, extent checks and read accounting for
+both direct chunks and decoded intake. Static union pruning and runtime filtering
+use the same typed region proof against current held facts. A runtime key in one
+of four stripes previously delivered 16 ORC rows. With trustworthy statistics
+both physical readers deliver the four matching-region rows, and each still
+delivers 16 when statistics are absent. An empty range of matches opens no data.
+Prefixes, snapshot deletes and unsupported mappings retain their obligations.
+
+The rank decision compares key, unavoidable directory and payload costs against
+a complete read. One control admits the same 12-region key plan and a single
+256-row winning region on Parquet and indexed IPC. The stream declines before
+consumption. Only a proved row selector and reusable keys can admit the sparse
+all-region case. Key planning binds required fields and residual obligations
+before physical field resolution. Independent IPC windows under test-supplied
+coordinates reach the common evaluator on 4,097 rows and reject a short key
+read. Production IPC uses its proved region access. Provider code retains page
+masks, frame offsets, decode and validation.
+
+The release-feature suite passed 561 tests including `runtime_regions_use_only_the_current_held_statistics`,
+`ranked_projection_binds_the_same_regions_and_refuses_unpriced_frames` and
+`independent_key_windows_inherit_hidden_filter_and_selection_completion`.
+One frozen attribution diagnostic stayed ignored. Release-feature Clippy passed.
+The controls carry no performance decision.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

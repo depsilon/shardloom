@@ -341,22 +341,17 @@ pub(super) fn range_workspace(
     Ok((payload >= 64 * 1024 && payload > headers).then_some(largest))
 }
 
-/// A cheap impossibility proof can avoid even the directory walk. If F
-/// denotes the complete projected read, the largest k of n batches cost
-/// at least F*k/n. Ranking reads all headers twice before any payload.
-/// Substitute the whole file blocks as an upper bound on F.
-pub(super) fn directory_may_save(
+/// Byte upper bound and mandatory header costs from the held descriptors.
+pub(super) fn directory_cost(
     files: &[super::generic::File],
-    count: usize,
-    prefix: usize,
     context: &super::NativeExecutionContext<'_>,
-) -> Result<bool> {
+) -> Result<super::projected_read::ReadBound> {
     let mut headers = 0;
     let mut bodies = 0;
     for file in files {
         context.check_cancelled()?;
         let Layout::File { batches, .. } = &file.ipc_metadata()?.layout else {
-            return Ok(false);
+            return Err(failed("indexed projection lost its held directory"));
         };
         for (index, block) in batches.iter().enumerate() {
             if index.is_multiple_of(1024) {
@@ -369,9 +364,10 @@ pub(super) fn directory_may_save(
             bodies = add(bodies, u64::try_from(block.bodyLength()).map_err(failed)?)?;
         }
     }
-    let maximum = add(headers, bodies)?;
-    Ok(u128::from(bodies.saturating_sub(headers)) * count as u128
-        > u128::from(maximum) * prefix as u128)
+    Ok(super::projected_read::ReadBound {
+        total: add(headers, bodies)?,
+        unavoidable: headers.saturating_mul(2),
+    })
 }
 
 pub(super) fn count_files(

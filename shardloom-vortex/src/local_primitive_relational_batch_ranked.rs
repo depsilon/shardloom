@@ -31,7 +31,6 @@ impl Execution<'_, '_> {
         if state.started()
             || state.directory_read.get()
             || !state.usage.get().admits_independent_read()
-            || prefix > 16_384
         {
             return Ok(false);
         }
@@ -62,7 +61,7 @@ impl Execution<'_, '_> {
         };
         // The previous reader and every original batch are closed before the
         // same held generation admits any selected-payload read.
-        let positions = consume.select(context, rank.reuse_keys)?;
+        let positions = consume.select(context, rank.reuses_keys())?;
         if positions.len() > prefix {
             return Err(failed("ranked selection exceeds its admitted prefix"));
         }

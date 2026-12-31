@@ -40,7 +40,7 @@ impl PreparedColumnarSource {
         let report = ColumnarReadReport {
             format: self.source.format,
             table_snapshot: None,
-            parquet_selected_chunks: self.source.has_column_chunks(),
+            parquet_selected_chunks: self.source.chunks.is_some(),
             projected_columns: 0,
             available_columns: self.source.schema().fields().len(),
             physical_leaf_columns: 0,

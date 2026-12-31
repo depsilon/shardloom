@@ -30,6 +30,8 @@ pub(super) use projection::orders_output;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(super) use ranges::{KeyPartial, KeyProgram};
 
+pub(crate) const MAX_RANKED_PREFIX: usize = super::super::native_order::MAX_PREFIX;
+
 /// Price distinct input columns rather than aliases. At most one position
 /// in 64 may survive, and the two reads must halve delivered cells.
 pub(crate) fn sparse_integer_payload(rows: u128, width: usize, keys: usize, prefix: usize) -> bool {
@@ -116,7 +118,7 @@ impl PreparedVortexRelational {
         else {
             return Ok(false);
         };
-        if *prefix > super::super::native_order::MAX_PREFIX || parameter.is_some() {
+        if *prefix > MAX_RANKED_PREFIX || parameter.is_some() {
             return Ok(false);
         }
         context.check_cancelled()?;

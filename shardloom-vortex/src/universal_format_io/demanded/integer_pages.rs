@@ -30,7 +30,7 @@ impl PreparedColumnarSource {
         &self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(Binding, u64)>> {
-        if !self.source.physical_parquet {
+        if !self.source.direct_chunks() {
             return Ok(None);
         }
         let file = self.source.parquet_file(0);
@@ -117,7 +117,7 @@ impl PreparedColumnarSource {
         #[cfg(test)] work: &mut super::integer_input::Work,
         #[cfg(test)] cancel_after_rows: Option<u64>,
     ) -> Result<ColumnarReadReport> {
-        let mut reader = self.open_row_group_range(groups.clone(), None, false, false, context)?;
+        let mut reader = self.open_row_group_range(groups, None, false, false, context)?;
         let file = self.source.parquet_file(0);
         let input =
             context.local_source_reader(Arc::clone(file.identity), Arc::clone(&reader.metrics))?;
@@ -125,7 +125,10 @@ impl PreparedColumnarSource {
         let _scratch = context.memory().reserve(scratch_bytes(width))?;
         let mut levels = Vec::new();
         levels.try_reserve_exact(TILE_ROWS).map_err(failed)?;
-        for group in &self.row_groups[groups] {
+        while let Some(group) = reader
+            .cursor
+            .next_selected_group(self, context.cancellation())?
+        {
             context.check_cancelled()?;
             let physical = file.metadata.metadata().row_group(group.index);
             let rows = usize::try_from(group.rows).map_err(failed)?;
@@ -133,7 +136,7 @@ impl PreparedColumnarSource {
                 .memory()
                 .reserve(batch_work::parquet_workspace(physical, &plan.mask)?)?;
             let chunks = Arc::new(chunks::SelectedChunks::read(
-                &input, physical, &plan.mask, *group, context, true,
+                &input, physical, &plan.mask, group, context, true,
             )?);
             reader.selected_chunk_bytes_read = reader
                 .selected_chunk_bytes_read
@@ -166,7 +169,7 @@ impl PreparedColumnarSource {
                     }
                 }
                 #[cfg(test)]
-                if cancel_after_rows == Some(reader.rows + (start + size) as u64) {
+                if cancel_after_rows == Some(reader.cursor.decoded_rows + (start + size) as u64) {
                     // Exercise the next ordinary cancellation boundary after real decode.
                     context.cancellation().cancel();
                 }
@@ -190,14 +193,14 @@ impl PreparedColumnarSource {
             if let Some(retained) = chunks.stage_verified(context) {
                 reader.coverage_retained_bytes = reader.coverage_retained_bytes.max(retained);
             }
-            reader.rows = reader
-                .rows
+            reader.cursor.decoded_rows = reader
+                .cursor
+                .decoded_rows
                 .checked_add(group.rows)
                 .ok_or_else(|| failed("integer row count overflow"))?;
-            reader.decoded_groups += 1;
-            reader.next_group += 1;
+            reader.cursor.row_groups_read += 1;
         }
-        reader.ended = true;
+        reader.cursor.ended = true;
         reader.report()
     }
 }

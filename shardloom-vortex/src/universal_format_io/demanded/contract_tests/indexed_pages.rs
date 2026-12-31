@@ -12,6 +12,7 @@ use parquet::{
         properties::EnabledStatistics,
     },
 };
+use std::sync::atomic::Ordering;
 use vortex::{buffer::BitBuffer, mask::Mask};
 
 const ROWS: u64 = 32_768;

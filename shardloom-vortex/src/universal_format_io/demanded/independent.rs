@@ -2,7 +2,7 @@
 //! chooses worker width or schedules work over those units.
 use super::{
     Arc, CancellationToken, NativeExecutionContext, PreparedColumnarSource, ResidentVortexSession,
-    Result, SourceGroup, failed, ipc,
+    Result, SourceGroup, evidence::IndependentRegions, failed, ipc,
 };
 use crate::native_work_sizing::ReaderCost;
 use arrow_ipc::Block;
@@ -58,7 +58,7 @@ impl BatchDirectory {
 impl PreparedColumnarSource {
     pub(super) fn indexed_group_count(&self) -> Option<usize> {
         let source = &self.source;
-        let super::source::RegionAccess::Messages(count) = source.regions else {
+        let super::source::RegionAccess::Indexed(count) = source.regions else {
             return None;
         };
         if count == 0 || source.table.is_some() {
@@ -195,20 +195,20 @@ impl PreparedColumnarSource {
         if self.source.regions == super::source::RegionAccess::Records {
             return self.record_ranges(context, directory_bytes, can_open);
         }
-        let Some(count) = self.evidence().independent_group_count() else {
+        let Some(regions) = self.evidence().independent_regions() else {
             return Ok(None);
         };
         if !context.memory().owns(&self.metadata) {
             return Err(failed("independent input changed its memory owner"));
         }
-        if self.has_bound_regions() {
+        let IndependentRegions::Indexed(count) = regions else {
             // These files already have an immutable directory after pruning.
             let workspace = self.bound_workspace(context)?;
             return Ok(Some(IndependentRead {
                 source: Arc::clone(self),
                 workspace,
             }));
-        }
+        };
         // No coordinates are inferred from a footer. Reject an unproductive
         // directory before opening it. Reserve the projected declaration
         // and the exact number of additional group slots together.
@@ -257,7 +257,7 @@ impl PreparedColumnarSource {
         if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
             return Err(failed("bound input changed its directory or memory owner"));
         }
-        if self.source.has_column_chunks() {
+        if self.source.chunks.is_some() {
             super::batch_work::column_chunks(self, context.cancellation())
         } else {
             super::orc::range_workspace(self, context.cancellation())

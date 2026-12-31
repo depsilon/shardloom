@@ -325,14 +325,14 @@ inherits each decision. Track the ten requirements below against the
 
 - [ ] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
-    - [ ] **1. Bind independent physical evidence.** Distinguish validated extent from offsets, projection, replay,
+    - [x] **1. Bind independent physical evidence.** Distinguish validated extent from offsets, projection, replay,
       selection, ownership and batching on the held generation.
     - [ ] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
       and propagate committed failures without a second read.
     - [x] **3. Unify encoded contributions.** Move exact integer facts, partials and completion above physical
       page access. Preserve metadata priority, native owners and
       finalization.
-    - [ ] **4. Share selection and late materialization.** Separate key and payload obligations from physical mappings. Admit
+    - [x] **4. Share selection and late materialization.** Separate key and payload obligations from physical mappings. Admit
       region or exact row retrieval by cost and validation evidence.
     - [x] **5. Admit actual live owners.** Distinguish direct, ordered, recording and assisted consumers. Apply
       grants and state limits before deciding queue depth.

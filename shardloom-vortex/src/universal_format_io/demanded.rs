@@ -19,11 +19,7 @@ use parquet::{
 use shardloom_core::{PredicateExpr, Result, ShardLoomError};
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::MemoryLease};
 use shardloom_plan::{ProjectionRequest, SourceDemand};
-use std::{
-    collections::BTreeSet,
-    io::Read,
-    sync::{Arc, atomic::Ordering},
-};
+use std::{collections::BTreeSet, io::Read, sync::Arc};
 
 mod batch_work;
 #[cfg(test)]
@@ -54,6 +50,7 @@ mod metadata_count;
 use crate::local_primitives::native_integer::{IntegerColumn, IntegerFacts};
 mod parquet_decoder;
 mod parquet_reader;
+mod projected_read;
 use parquet_decoder::Decoder;
 mod orc;
 mod ranked;
@@ -195,50 +192,47 @@ impl LocalColumnarSource {
         projection: &[usize],
         cancellation: &CancellationToken,
     ) -> Result<Vec<SourceGroup>> {
-        if self.regions == source::RegionAccess::Stripes {
-            return orc::prepare_groups(self, max_rows, predicates, cancellation);
-        }
         let mut row_groups = Vec::new();
-        let table = self.table.as_ref().map(|_| self);
+        if !self.regions.held() {
+            return Ok(row_groups);
+        }
         let filtered = !predicates.is_empty() && predicates.iter().all(Option::is_some);
         let mut source_rows = 0_u64;
-        let schema = self.schema();
-        'files: for (file_index, metadata) in self.parquet_metadata().enumerate() {
+        'files: for (file_index, file) in self.files.iter().enumerate() {
             cancellation.check()?;
-            let mapping = match table {
-                _ if !filtered => None,
-                Some(source) => source
-                    .table_mapping(file_index, projection)
-                    .map(statistics::Mapping::Table),
-                None => Some(statistics::Mapping::File(
-                    &self.collection.files[file_index].partitions,
-                )),
+            let facts = file
+                .held_facts()
+                .ok_or_else(|| failed("bound region metadata is missing"))?;
+            let exclusion = if filtered {
+                self.exclusion(file_index, projection)
+            } else {
+                None
             };
-            for index in 0..metadata.metadata().num_row_groups() {
+            for index in 0..facts.regions() {
                 cancellation.check()?;
-                if table.is_none() && max_rows.is_some_and(|limit| source_rows >= limit) {
+                if self.table.is_none() && max_rows.is_some_and(|limit| source_rows >= limit) {
                     break 'files;
                 }
-                let first_row = source_rows;
-                let rows = u64::try_from(metadata.metadata().row_group(index).num_rows())
-                    .map_err(failed)?;
+                let rows = facts.region_rows(index)?;
+                let group = SourceGroup {
+                    file: file_index,
+                    index,
+                    first_row: source_rows,
+                    rows,
+                };
                 source_rows = source_rows
                     .checked_add(rows)
                     .ok_or_else(|| failed("source row count overflow"))?;
-                if let Some(mapping) = mapping
-                    && predicates.iter().flatten().all(|predicate| {
-                        statistics::excluded(metadata, index, predicate, &schema, mapping)
-                    })
+                if let Some(region) = exclusion
+                    && predicates
+                        .iter()
+                        .flatten()
+                        .all(|predicate| region.excluded(group, predicate))
                 {
                     continue;
                 }
                 row_groups.try_reserve(1).map_err(failed)?;
-                row_groups.push(SourceGroup {
-                    file: file_index,
-                    index,
-                    first_row,
-                    rows,
-                });
+                row_groups.push(group);
             }
         }
         cancellation.check()?;
@@ -374,27 +368,16 @@ impl PreparedColumnarSource {
         let start = group_range.start.min(self.row_groups.len());
         let end = group_range.end.clamp(start, self.row_groups.len());
         let metrics = Arc::new(LocalReadMetrics::default());
+        let mut cursor = generic::Reader::for_groups(start..end);
+        cursor.mandatory_predicate = mandatory_predicate;
+        cursor.runtime_predicate = runtime_predicate;
         Ok(ColumnarReader {
             prepared: Arc::clone(self),
             ranked_positions: None,
             input: None,
             metrics,
-            next_group: start,
-            end_group: end,
+            cursor,
             active: None,
-            rows: 0,
-            ended: false,
-            import_reader: (!self.source.has_column_chunks()).then(|| {
-                // ORC already owns its stripe coordinates from admission.
-                // Indexed streams acquire those coordinates at range planning.
-                if self.has_bound_regions() || self.indexed_file_batches.is_some() {
-                    generic::Reader::for_groups(start..end)
-                } else {
-                    generic::Reader::new()
-                }
-            }),
-            binding: generic::schema::Binding::default(),
-            sizing: batch_work::Sizing::default(),
             key_sizing: batch_work::Sizing::default(),
             pending_selection: if record_region_selection {
                 self.region_selection
@@ -402,18 +385,13 @@ impl PreparedColumnarSource {
                 None
             },
             coverage: None,
-            served_rows: 0,
-            decoded_groups: 0,
             coverage_field_rows: 0,
             coverage_regions: 0,
             coverage_retained_bytes: 0,
-            mandatory_predicate,
-            runtime_predicate,
             empty_short_circuit,
             key_filter_rows_decoded: 0,
             key_filter_rows_selected: 0,
             payload_rows_decoded: 0,
-            row_groups_pruned: 0,
             payload_columns_skipped_row_groups: 0,
             selected_chunk_bytes_read: 0,
             probe_filters,
@@ -544,30 +522,19 @@ pub(crate) struct ColumnarReader {
     prepared: Arc<PreparedColumnarSource>,
     input: Option<(usize, OwnedLocalRead)>,
     metrics: Arc<LocalReadMetrics>,
-    next_group: usize,
-    end_group: usize,
+    cursor: generic::Reader,
     active: Option<Decoder>,
-    rows: u64,
-    ended: bool,
-    import_reader: Option<generic::Reader>,
-    binding: generic::schema::Binding,
-    sizing: batch_work::Sizing,
     // Key widths must not inherit the high-water mark of a wide payload.
     key_sizing: batch_work::Sizing,
     pending_selection: Option<decisions::RegionSelection>,
     coverage: Option<coverage::ReaderCoverage>,
-    served_rows: u64,
-    decoded_groups: usize,
     coverage_field_rows: u64,
     coverage_regions: u64,
     coverage_retained_bytes: u64,
-    mandatory_predicate: Option<(PredicateExpr, bool)>,
-    runtime_predicate: Option<PredicateExpr>,
     empty_short_circuit: bool,
     key_filter_rows_decoded: u64,
     key_filter_rows_selected: u64,
     payload_rows_decoded: u64,
-    row_groups_pruned: u64,
     payload_columns_skipped_row_groups: u64,
     selected_chunk_bytes_read: u64,
     probe_filters:
@@ -628,11 +595,8 @@ impl ColumnarReader {
             self.prepared
                 .source
                 .validate_generation_controlled(context.cancellation())?;
-            if let Some(reader) = &mut self.import_reader {
-                reader.mark_ended();
-            }
             None
-        } else if self.import_reader.is_some() {
+        } else if self.prepared.source.chunks.is_none() {
             if let Some(generic::Decoded {
                 batch: owned,
                 first,
@@ -662,7 +626,7 @@ impl ColumnarReader {
                 selection.complete(context)?;
                 self.pending_selection = None;
             }
-            self.ended = true;
+            self.cursor.ended = true;
         }
         Ok(next)
     }
@@ -671,69 +635,25 @@ impl ColumnarReader {
         &mut self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<generic::Decoded>> {
-        self.import_reader
-            .as_mut()
-            .ok_or_else(|| failed("source has no import reader"))?
+        self.cursor
             .next_query(&self.prepared, &self.metrics, context)
     }
 
     pub(crate) fn report(&self) -> Result<ColumnarReadReport> {
-        if let Some(reader) = &self.import_reader {
-            return reader.report(&self.prepared, &self.metrics);
-        }
-        if !self.ended || self.active.is_some() || self.input.is_some() || self.coverage.is_some() {
+        if self.active.is_some() || self.input.is_some() || self.coverage.is_some() {
             return Err(failed("source did not reach its declared end"));
         }
-        let file_count = self.prepared.source.files.len();
-        let mut physical_leaf_columns = 0usize;
-        for file_index in 0..file_count {
-            let file = self.prepared.source.parquet_file(file_index);
-            let physical_projection = self
-                .prepared
-                .source
-                .projection_for(&file, &self.prepared.projection);
-            let mask = ProjectionMask::roots(
-                file.metadata.parquet_schema(),
-                physical_projection.iter().copied(),
-            );
-            let leaves = (0..file.metadata.parquet_schema().num_columns())
-                .filter(|&i| mask.leaf_included(i))
-                .count();
-            physical_leaf_columns = physical_leaf_columns.max(leaves);
-        }
-        Ok(ColumnarReadReport {
-            format: "parquet",
-            table_snapshot: None,
-            parquet_selected_chunks: true,
-            projected_columns: self.prepared.projection.len(),
-            available_columns: self.prepared.source.schema.fields().len(),
-            physical_leaf_columns,
-            row_groups_total: self.prepared.source.row_groups_total,
-            row_groups_read: self.decoded_groups,
-            rows_decoded: self.rows,
-            native_coverage_field_rows: self.coverage_field_rows,
-            native_coverage_regions: self.coverage_regions,
-            native_coverage_retained_bytes: self.coverage_retained_bytes,
-            requested_prefix_rows: self.prepared.max_rows,
-            files: file_count,
-            fingerprint_read_bytes: self.prepared.source.fingerprint_read_bytes,
-            content_fingerprints: self.prepared.source.content_fingerprints.clone(),
-            metadata_read_bytes: self.prepared.source.metadata_read_bytes,
-            schema_discovery_read_bytes: self.prepared.source.schema_discovery_read_bytes,
-            data_read_bytes: self.metrics.bytes.load(Ordering::Relaxed),
-            data_read_requests: self.metrics.requests.load(Ordering::Relaxed),
-            key_filter_rows_decoded: self.key_filter_rows_decoded,
-            key_filter_rows_selected: self.key_filter_rows_selected,
-            payload_rows_decoded: self.payload_rows_decoded,
-            row_groups_pruned: self.row_groups_pruned,
-            payload_columns_skipped_row_groups: self.payload_columns_skipped_row_groups,
-            selected_chunk_bytes_read: self.selected_chunk_bytes_read,
-            adaptive_decode: {
-                let mut report = self.sizing.report();
-                report.merge(&self.key_sizing.report());
-                report
-            },
-        })
+        let mut report = self.cursor.report(&self.prepared, &self.metrics)?;
+        report.native_coverage_field_rows = self.coverage_field_rows;
+        report.native_coverage_regions = self.coverage_regions;
+        report.native_coverage_retained_bytes = self.coverage_retained_bytes;
+        report.key_filter_rows_decoded = self.key_filter_rows_decoded;
+        report.key_filter_rows_selected = self.key_filter_rows_selected;
+        report.payload_rows_decoded = self.payload_rows_decoded;
+        report.payload_columns_skipped_row_groups = self.payload_columns_skipped_row_groups;
+        report.selected_chunk_bytes_read = self.selected_chunk_bytes_read;
+        report.adaptive_decode.merge(&self.key_sizing.report());
+        Ok(report)
     }
 }
 

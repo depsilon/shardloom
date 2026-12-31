@@ -31,29 +31,36 @@ pub(super) enum RegionAccess {
     Sequential,
     /// A stream of records may supply verified offsets under a separate grant.
     Records,
-    /// File messages have addresses. Their lengths require an admitted read.
-    Messages(usize),
-    /// Full stripe reads with per-region statistics.
-    Stripes,
-    /// Per-column byte ranges with row selection on independent payloads.
-    ColumnChunks,
+    /// An index supplies addresses but no cumulative row positions.
+    Indexed(usize),
+    /// All region boundaries are held, independently of column access.
+    Held,
 }
 
 impl RegionAccess {
     pub(super) fn held(self) -> bool {
-        matches!(self, Self::Stripes | Self::ColumnChunks)
+        self == Self::Held
     }
 
     /// We never combine dissimilar providers into a single coordinate system.
     pub(super) fn common(self, other: Self) -> Self {
-        if let (Self::Messages(a), Self::Messages(b)) = (self, other) {
-            a.checked_add(b).map_or(Self::Sequential, Self::Messages)
+        if let (Self::Indexed(a), Self::Indexed(b)) = (self, other) {
+            a.checked_add(b).map_or(Self::Sequential, Self::Indexed)
         } else if self == other {
             self
         } else {
             Self::Sequential
         }
     }
+}
+
+/// An independently readable column projection. Direct ordinals require
+/// an unchanged query schema across the whole inventory. Aligned columns
+/// still support key reads after resolving each file's name map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChunkProjection {
+    Direct,
+    Aligned,
 }
 
 /// A checked inventory of one local source and its file-level metadata.
@@ -69,9 +76,7 @@ pub struct LocalColumnarSource {
     pub(super) schema_discovery_read_bytes: u64,
     pub(super) preparation_dictionary_status: Option<&'static str>,
     pub(super) table: Option<Arc<super::generic::Snapshot>>,
-    // Only unmodified Parquet fields have physical column ordinals. A
-    // preparation schema, partitions or a name map require logical binding.
-    pub(super) physical_parquet: bool,
+    pub(super) chunks: Option<ChunkProjection>,
     pub(super) regions: RegionAccess,
     pub(super) metadata_read_bytes: u64,
     pub(super) metadata_credit: MemoryLease,
@@ -96,8 +101,8 @@ impl LocalColumnarSource {
         self.files.iter().filter_map(|file| file.parquet.as_ref())
     }
 
-    pub(super) fn has_column_chunks(&self) -> bool {
-        self.regions == RegionAccess::ColumnChunks && self.table.is_none()
+    pub(super) fn direct_chunks(&self) -> bool {
+        self.chunks == Some(ChunkProjection::Direct)
     }
 
     pub(super) fn projection_for<'a>(
@@ -105,7 +110,7 @@ impl LocalColumnarSource {
         file: &PhysicalParquetFile<'_>,
         requested: &'a [usize],
     ) -> std::borrow::Cow<'a, [usize]> {
-        if self.physical_parquet {
+        if self.direct_chunks() {
             std::borrow::Cow::Borrowed(requested)
         } else {
             std::borrow::Cow::Owned(super::generic::schema::local_projection(

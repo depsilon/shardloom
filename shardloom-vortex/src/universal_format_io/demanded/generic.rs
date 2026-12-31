@@ -3,7 +3,7 @@
 //!
 //! Projection is applied by IPC/ORC/Avro providers and by text construction.
 //! The reader advances over admitted regions, including selected ORC stripes.
-//! Parquet applies row-group exclusions in its own decoder.
+//! Region exclusion uses the same policy before either physical read.
 //! Provider workspaces and retained batches have independent lifetimes.
 
 use super::{
@@ -89,6 +89,35 @@ pub(super) enum HeldFacts<'a> {
 }
 
 impl HeldFacts<'_> {
+    pub(super) fn regions(self) -> usize {
+        match self {
+            Self::Chunks(metadata) => metadata.metadata().num_row_groups(),
+            Self::Stripes(metadata) => metadata.stripe_metadatas().len(),
+        }
+    }
+
+    pub(super) fn region_rows(self, index: usize) -> Result<u64> {
+        match self {
+            Self::Chunks(metadata) => {
+                u64::try_from(metadata.metadata().row_group(index).num_rows()).map_err(failed)
+            }
+            Self::Stripes(metadata) => Ok(metadata.stripe_metadatas()[index].number_of_rows()),
+        }
+    }
+
+    pub(super) fn stats(
+        self,
+        index: usize,
+        schema: &arrow_schema::Schema,
+        name: &str,
+        rows: u64,
+    ) -> Option<shardloom_core::SegmentStats> {
+        match self {
+            Self::Chunks(metadata) => super::statistics::chunk_stats(metadata, index, name, rows),
+            Self::Stripes(metadata) => super::orc::stripe_stats(metadata, index, schema, name),
+        }
+    }
+
     pub(super) fn count(self, cancellation: &CancellationToken) -> Result<Option<u64>> {
         match self {
             Self::Chunks(metadata) => {
@@ -186,7 +215,7 @@ pub(in crate::universal_format_io::demanded) fn preparation_layout_with_row_coun
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<LocalColumnarSource>> {
-    if !source.has_column_chunks() || source.physical_parquet {
+    if source.chunks.is_none() || source.direct_chunks() {
         return Ok(source);
     }
     cancellation.check()?;
@@ -336,20 +365,23 @@ impl Decoded {
 
 pub(super) struct Reader {
     active: Option<Decoder>,
-    binding: schema::Binding,
+    pub(super) binding: schema::Binding,
     cost: Option<WorkCost>,
-    sizing: super::batch_work::Sizing,
+    pub(super) sizing: super::batch_work::Sizing,
     next_file: usize,
     pub(super) next_group: usize,
-    group_end: usize,
+    pub(super) group_end: usize,
     batch_rows: usize,
     active_region: Option<super::SourceGroup>,
     region_rows: u64,
-    row_groups_read: usize,
-    rows: u64,
-    decoded_rows: u64,
+    pub(super) row_groups_read: usize,
+    pub(super) rows: u64,
+    pub(super) decoded_rows: u64,
     owned_parquet_handoff: bool,
-    ended: bool,
+    pub(super) ended: bool,
+    pub(super) mandatory_predicate: Option<(super::PredicateExpr, bool)>,
+    pub(super) runtime_predicate: Option<super::PredicateExpr>,
+    pub(super) row_groups_pruned: u64,
 }
 
 impl Reader {
@@ -368,6 +400,9 @@ impl Reader {
             row_groups_read: 0,
             rows: 0,
             decoded_rows: 0,
+            mandatory_predicate: None,
+            runtime_predicate: None,
+            row_groups_pruned: 0,
             owned_parquet_handoff: false,
             ended: false,
         }
@@ -665,44 +700,35 @@ impl Reader {
                         "decoder did not complete its admitted source extent",
                     ));
                 }
-                // One file reader owns the decoder and its credits across
-                // adjacent or discontiguous selected batches of that file.
-                if let Some(previous) = self.active_region
-                    && let Some(&next) = prepared.row_groups.get(self.next_group)
-                    && self.next_group < self.group_end
-                    && next.file == previous.file
-                    && active.select_region(next.index)?
-                {
-                    self.row_groups_read = self
-                        .row_groups_read
-                        .checked_add(1)
-                        .ok_or_else(|| failed("read group count overflow"))?;
-                    self.next_group += 1;
-                    self.active_region = Some(next);
-                    self.region_rows = 0;
-                    continue;
-                }
-                self.active.take();
             }
-            self.active_region = if source.regions.held() || prepared.indexed_file_batches.is_some()
-            {
-                let Some(&region) = prepared
-                    .row_groups
-                    .get(self.next_group)
-                    .filter(|_| self.next_group < self.group_end)
-                else {
+            // Selection advances once per region, including when a decoder can
+            // move between discontiguous regions without reopening its file.
+            let region = if source.regions.held() || prepared.indexed_file_batches.is_some() {
+                let Some(region) = self.next_selected_group(prepared, cancellation)? else {
+                    self.active.take();
                     self.ended = true;
-                    prepared
-                        .source
-                        .validate_generation_controlled(cancellation)?;
+                    source.validate_generation_controlled(cancellation)?;
                     return Ok(None);
                 };
-                self.next_group += 1;
                 Some(region)
             } else {
                 None
             };
             self.region_rows = 0;
+            if let (Some(previous), Some(next), Some(active)) =
+                (self.active_region, region, &mut self.active)
+                && previous.file == next.file
+                && active.select_region(next.index)?
+            {
+                self.row_groups_read = self
+                    .row_groups_read
+                    .checked_add(1)
+                    .ok_or_else(|| failed("read group count overflow"))?;
+                self.active_region = region;
+                continue;
+            }
+            self.active.take();
+            self.active_region = region;
             let file_index = self
                 .active_region
                 .map_or(self.next_file, |region| region.file);
@@ -871,10 +897,6 @@ impl Reader {
         }
     }
 
-    pub(super) fn mark_ended(&mut self) {
-        self.ended = true;
-    }
-
     pub(super) fn report(
         &self,
         prepared: &PreparedColumnarSource,
@@ -884,21 +906,27 @@ impl Reader {
             return Err(failed("source did not reach its declared end"));
         }
         let source = &prepared.source;
-        let physical_leaf_columns = source.files.iter().try_fold(0, |maximum, file| {
-            let projection = if let Some(mapping) = &file.table {
-                mapping.projection(&file.schema, &prepared.projection)?
-            } else {
-                schema::local_projection(&file.schema, &source.schema, &prepared.projection)
-            };
-            Ok::<_, shardloom_core::ShardLoomError>(
-                maximum.max(
-                    projection
-                        .iter()
-                        .map(|&index| schema::physical_leaves(file.schema.field(index).data_type()))
-                        .sum(),
-                ),
-            )
-        })?;
+        let physical_leaf_columns = if source.chunks.is_some() {
+            prepared.projected_chunk_leaves()
+        } else {
+            source.files.iter().try_fold(0, |maximum, file| {
+                let projection = if let Some(mapping) = &file.table {
+                    mapping.projection(&file.schema, &prepared.projection)?
+                } else {
+                    schema::local_projection(&file.schema, &source.schema, &prepared.projection)
+                };
+                Ok::<_, shardloom_core::ShardLoomError>(
+                    maximum.max(
+                        projection
+                            .iter()
+                            .map(|&index| {
+                                schema::physical_leaves(file.schema.field(index).data_type())
+                            })
+                            .sum(),
+                    ),
+                )
+            })?
+        };
         Ok(ColumnarReadReport {
             format: source.format,
             table_snapshot: source
@@ -936,11 +964,11 @@ impl Reader {
             schema_discovery_read_bytes: source.schema_discovery_read_bytes,
             data_read_bytes: metrics.bytes.load(Ordering::Relaxed),
             data_read_requests: metrics.requests.load(Ordering::Relaxed),
-            parquet_selected_chunks: false,
+            parquet_selected_chunks: source.chunks.is_some(),
             key_filter_rows_decoded: 0,
             key_filter_rows_selected: 0,
             payload_rows_decoded: 0,
-            row_groups_pruned: 0,
+            row_groups_pruned: self.row_groups_pruned,
             payload_columns_skipped_row_groups: 0,
             selected_chunk_bytes_read: 0,
             adaptive_decode: self.sizing.report(),

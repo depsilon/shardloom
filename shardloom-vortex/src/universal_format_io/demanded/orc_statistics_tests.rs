@@ -1,3 +1,4 @@
+use super::super::{PredicateExpr, statistics};
 use super::*;
 use orc_rust::proto;
 use shardloom_core::{ColumnRef, ComparisonOp};

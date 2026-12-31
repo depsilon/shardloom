@@ -2,10 +2,13 @@
 //! A refusal leaves the original producer unopened.
 
 use super::super::{
-    Arc, NativeExecutionContext, PreparedColumnarSource, ProjectionMask, Result, SourceGroup,
-    failed, ipc,
+    Arc, NativeExecutionContext, PreparedColumnarSource, Result, SourceGroup, failed,
+    projected_read::{PayloadAccess, ReadBound},
 };
-use super::{Ranking, Visit, add};
+use super::{Ranking, Retrieval, Visit, add};
+use crate::local_primitives::prepared_relational::ranked::{
+    MAX_RANKED_PREFIX, sparse_integer_payload,
+};
 
 /// Both layouts must save bytes even if each winner occupies a different
 /// group. Include key rereads and the work needed to discover the groups.
@@ -27,6 +30,9 @@ impl ReadCost {
     }
 
     fn group(&mut self, keys: u64, complete: u64) -> Result<()> {
+        if keys > complete {
+            return Err(failed("rank charge exceeds the complete projection"));
+        }
         self.keys = add(self.keys, keys)?;
         self.complete = add(self.complete, complete)?;
         self.payload.push(complete);
@@ -43,72 +49,18 @@ impl PreparedColumnarSource {
     /// Allocation-free structural admission. Cost and generation checks still
     /// belong to `prepare_ranking`, before the once-only producer is started.
     pub(crate) fn can_rank_columns(&self, includes: impl Fn(&str) -> bool) -> bool {
-        self.rank_group_count().is_some()
+        self.priced_projection().is_some()
             && self
                 .projection
                 .iter()
                 .any(|&index| !includes(self.source.schema.field(index).name()))
     }
 
-    fn rank_group_count(&self) -> Option<usize> {
-        // Ranking needs the per-column byte proof from the Parquet or IPC
-        // directory. Stripe totals alone cannot price a second payload read.
-        if !self.source.physical_parquet
-            && !matches!(
-                self.source.regions,
-                super::super::source::RegionAccess::Messages(_)
-            )
-        {
-            return None;
-        }
-        self.evidence().independent_group_count()
-    }
-
-    fn parquet_cost(
-        &self,
-        projection: &[usize],
-        context: &NativeExecutionContext<'_>,
-        cost: &mut ReadCost,
-    ) -> Result<()> {
-        // Bind roots once per physical file, including when statistics have
-        // removed intervening groups or different files use different leaves.
-        for groups in self.row_groups.chunk_by(|a, b| a.file == b.file) {
-            context.check_cancelled()?;
-            let metadata = self.source.parquet_file(groups[0].file).metadata;
-            let keys = ProjectionMask::roots(metadata.parquet_schema(), projection.iter().copied());
-            let full =
-                ProjectionMask::roots(metadata.parquet_schema(), self.projection.iter().copied());
-            for group in groups {
-                context.check_cancelled()?;
-                let mut payload_bytes = 0;
-                let mut rank_bytes = 0;
-                for (index, column) in metadata
-                    .metadata()
-                    .row_group(group.index)
-                    .columns()
-                    .iter()
-                    .enumerate()
-                {
-                    let bytes = u64::try_from(column.compressed_size()).map_err(failed)?;
-                    if full.leaf_included(index) {
-                        payload_bytes = add(payload_bytes, bytes)?;
-                    }
-                    if keys.leaf_included(index) {
-                        rank_bytes = add(rank_bytes, bytes)?;
-                    }
-                }
-                cost.group(rank_bytes, payload_bytes)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn ranking_bytes(&self, count: usize) -> Result<u64> {
-        // The original demand grant already includes Parquet group slots.
-        // An IPC footer has no row coordinates. Charge the group inventory,
-        // visit flags, cost vector and reusable physical field sizes first.
+    fn ranking_bytes(&self, count: usize, extra_directory: bool) -> Result<u64> {
+        // Held regions already paid for group slots. A newly acquired
+        // directory must fund its visits, prices and scratch as well.
         let bytes = self.metadata.bytes();
-        if self.source.physical_parquet {
+        if !extra_directory {
             return Ok(bytes);
         }
         let per_group = size_of::<SourceGroup>() + size_of::<Visit>() + size_of::<u64>();
@@ -122,32 +74,40 @@ impl PreparedColumnarSource {
                     .checked_mul(size_of::<u64>())?
                     .checked_add(n)
             })
-            .ok_or_else(|| failed("IPC ranking metadata overflow"))?;
+            .ok_or_else(|| failed("ranked directory metadata overflow"))?;
         add(bytes, u64::try_from(extra).map_err(failed)?)
     }
 
-    /// A reader with exact row selection can fetch only the non-key fields.
-    /// Even when winners span every group, the two disjoint projections read
-    /// each column chunk at most once. Require at least a halving of integer
-    /// field rows at the decoder boundary. Rich fields still need validation
-    /// of every decoded row, including the losers.
-    fn admits_selected_payload(&self, keys: usize, prefix: usize) -> bool {
-        if !self.source.physical_parquet
-            || prefix > 16_384
-            || !self
-                .projection
-                .iter()
-                .all(|&index| self.source.schema.field(index).data_type().is_integer())
-        {
-            return false;
+    fn retrieval(
+        &self,
+        access: PayloadAccess<'_>,
+        count: usize,
+        key_count: usize,
+        prefix: usize,
+        reusable: bool,
+    ) -> Option<Retrieval> {
+        if prefix > MAX_RANKED_PREFIX {
+            return None;
         }
-        let rows: u128 = self.row_groups.iter().map(|g| u128::from(g.rows)).sum();
-        crate::local_primitives::prepared_relational::ranked::sparse_integer_payload(
-            rows,
-            self.projection.len(),
-            keys,
-            prefix,
-        )
+        if prefix < count {
+            return Some(Retrieval::Regions);
+        }
+        let PayloadAccess::SelectedRows(groups) = access else {
+            return None;
+        };
+        if !reusable
+            || !self.projection.iter().all(|&index| {
+                let field = self.source.schema.field(index);
+                field.data_type().is_integer() && field.metadata().is_empty()
+            })
+        {
+            return None;
+        }
+        // When winners can touch every region require disjoint, infallible
+        // key and payload projections and a material reduction in cells.
+        let rows = groups.iter().map(|g| u128::from(g.rows)).sum();
+        sparse_integer_payload(rows, self.projection.len(), key_count, prefix)
+            .then_some(Retrieval::SelectedRows)
     }
 
     fn validate_rank_columns(&self, columns: &[String]) -> Result<()> {
@@ -175,33 +135,45 @@ impl PreparedColumnarSource {
     ) -> Result<Option<Ranking<'_>>> {
         *directory_bytes = 0;
         context.check_cancelled()?;
-        let Some(count) = self.rank_group_count() else {
+        let Some(priced) = self.priced_projection() else {
             return Ok(None);
         };
         if columns.is_empty() {
             return Ok(None);
         }
+        let count = priced.count;
         let fields = self.source.schema.fields();
         self.validate_rank_columns(columns)?;
-        let reuse_keys = prefix >= count
-            && can_reuse_keys
-            && self.admits_selected_payload(columns.len(), prefix);
-        if (prefix >= count && !reuse_keys)
-            || self
-                .projection
-                .iter()
-                .all(|&index| columns.iter().any(|name| fields[index].name() == name))
+        if self
+            .projection
+            .iter()
+            .all(|&index| columns.iter().any(|name| fields[index].name() == name))
         {
             return Ok(None);
         }
-        if !self.source.physical_parquet
-            && !ipc::directory_may_save(&self.source.files, count, prefix, context)?
-        {
+        let Some(retrieval) =
+            self.retrieval(priced.payload, count, columns.len(), prefix, can_reuse_keys)
+        else {
             return Ok(None);
+        };
+        if !context.memory().owns(&self.metadata)
+            || !context.memory().owns(&self.source.metadata_credit)
+        {
+            return Err(failed("ranking changed its bound memory owner"));
         }
-        // Ranking is optional until the source is opened. Refusing its extra
-        // metadata leaves the original prepared source available for streaming.
-        let Ok(credit) = context.memory().reserve(self.ranking_bytes(count)?) else {
+        if let Some(ReadBound { total, unavoidable }) = priced.bound(context)? {
+            // The largest k of n regions cost at least k/n of the whole.
+            if u128::from(total.saturating_sub(unavoidable)) * count as u128
+                <= u128::from(total) * prefix as u128
+            {
+                return Ok(None);
+            }
+        }
+        let directory = priced.directory();
+        let Some(credit) = context
+            .memory()
+            .try_reserve(self.ranking_bytes(count, directory.is_some())?)?
+        else {
             return Ok(None);
         };
         let mut projection = Vec::new();
@@ -214,36 +186,20 @@ impl PreparedColumnarSource {
                 .copied()
                 .filter(|&index| columns.iter().any(|name| fields[index].name() == name)),
         );
-        let indexed = !self.source.physical_parquet;
-        let indexed_groups = if reuse_keys {
-            None
-        } else {
+        let indexed_groups = if retrieval == Retrieval::Regions {
             let mut cost = ReadCost::new(count)?;
-            let groups = if indexed {
-                let width = self.source.schema.fields().len();
-                let mut sizes = Vec::new();
-                sizes.try_reserve_exact(width).map_err(failed)?;
-                sizes.resize(width, 0);
-                Some(self.indexed_groups(
-                    count,
-                    ipc::Directory::Costs(&mut sizes),
-                    context,
-                    |block, sizes| {
-                        cost.group(
-                            ipc::projected_bytes(block, sizes, &projection)?,
-                            ipc::projected_bytes(block, sizes, &self.projection)?,
-                        )
-                    },
-                    directory_bytes,
-                )?)
-            } else {
-                self.parquet_cost(&projection, context, &mut cost)?;
-                None
-            };
-            if !cost.saves_bytes(prefix, *directory_bytes)? {
+            let groups = priced.measure(
+                &projection,
+                context,
+                |keys, all| cost.group(keys, all),
+                directory_bytes,
+            )?;
+            if cost.payload.len() != count || !cost.saves_bytes(prefix, *directory_bytes)? {
                 return Ok(None);
             }
             groups
+        } else {
+            None
         };
         context.check_cancelled()?;
         self.source
@@ -254,14 +210,13 @@ impl PreparedColumnarSource {
         visits.resize(count, Visit::default());
         Ok(Some(Ranking {
             demand: self,
-            reuse_keys,
+            retrieval,
             winners: None,
             phase: Arc::new(Self {
                 source: Arc::clone(&self.source),
                 projection,
                 row_groups: indexed_groups.unwrap_or_else(|| self.row_groups.clone()),
-                indexed_file_batches: indexed
-                    .then(|| super::super::independent::BatchDirectory::messages(count)),
+                indexed_file_batches: directory,
                 scope: super::super::evidence::Scope::Ranked,
                 max_rows: None,
                 metadata: credit,

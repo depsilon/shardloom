@@ -1,7 +1,7 @@
 //! Admit one ordered inventory. Only provider metadata and the requested
 //! field mapping differ across formats and preparation modes.
 
-use super::super::source::RegionAccess;
+use super::super::source::{ChunkProjection, RegionAccess};
 use super::super::{OwnedLocalRead, Result, failed, ipc, orc, source};
 use super::{
     File, LocalColumnarSource, TextFactory, add, bind_encoded_parquet_metadata, decoder, schema,
@@ -184,13 +184,13 @@ fn admit_collection(
     table: Option<Arc<table::Snapshot>>,
 ) -> Result<Arc<LocalColumnarSource>> {
     let mut credit = memory.reserve(8192)?;
-    let mut physical_parquet = matches!(admission, Admission::Query | Admission::Inspection)
+    let mut direct_chunks = matches!(admission, Admission::Query | Admission::Inspection)
         && format == "parquet"
         && table.is_none()
         && !collection.union_by_name;
     for collected in &collection.files {
         cancellation.check()?;
-        physical_parquet &= collected.partitions.is_empty();
+        direct_chunks &= collected.partitions.is_empty();
         let path_bytes = (collected.path.as_os_str().len() as u64)
             .checked_mul(8)
             .ok_or_else(|| failed("source inventory capacity overflow"))?;
@@ -220,7 +220,7 @@ fn admit_collection(
         let (mut file, discovery_fingerprint) = discover(
             format,
             admission,
-            (physical_parquet || matches!(admission, Admission::Inspection))
+            (direct_chunks || matches!(admission, Admission::Inspection))
                 .then_some(crate::universal_format_io::metadata::MAX_FOOTER_BYTES),
             &input,
             memory,
@@ -237,11 +237,11 @@ fn admit_collection(
             if table.is_none() && matches!(admission, Admission::Query) {
                 bind_encoded_parquet_metadata(&mut file, memory, cancellation, &mut credit)?;
             }
-            (RegionAccess::ColumnChunks, count)
+            (RegionAccess::Held, count)
         } else if let Some(metadata) = &file.orc {
-            (RegionAccess::Stripes, metadata.stripe_metadatas().len())
+            (RegionAccess::Held, metadata.stripe_metadatas().len())
         } else if let Some(n) = file.ipc.as_ref().and_then(|m| m.independent_batches()) {
-            (RegionAccess::Messages(n), 0)
+            (RegionAccess::Indexed(n), 0)
         } else if file.avro.is_some()
             || file
                 .text
@@ -258,7 +258,7 @@ fn admit_collection(
             .ok_or_else(|| failed("source region count overflow"))?;
         // Direct Parquet borrows the provider schema already charged by
         // footer admission. The logical layouts below construct new fields.
-        if physical_parquet {
+        if direct_chunks {
             if schema
                 .as_ref()
                 .is_some_and(|first| first.fields() != file.schema.fields())
@@ -332,7 +332,13 @@ fn admit_collection(
         contributions: None,
         collection,
         invalidated: AtomicBool::new(false),
-        physical_parquet,
+        chunks: if direct_chunks {
+            Some(ChunkProjection::Direct)
+        } else if table.is_none() && files.iter().all(|file| file.parquet.is_some()) {
+            Some(ChunkProjection::Aligned)
+        } else {
+            None
+        },
         regions: access.unwrap_or(RegionAccess::Sequential),
         format,
         schema: schema.ok_or_else(|| failed("source inventory is empty"))?,

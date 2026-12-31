@@ -157,7 +157,7 @@ impl LocalColumnarSource {
         native_ingest: bool,
     ) -> Result<(FlatLocalColumnarStreamSource, CompleteReader)> {
         cancellation.check()?;
-        if !memory.owns(&self.metadata_credit) || self.physical_parquet {
+        if !memory.owns(&self.metadata_credit) || self.direct_chunks() {
             return Err(failed(
                 "complete stream requires its own full-source admission and memory owner",
             ));

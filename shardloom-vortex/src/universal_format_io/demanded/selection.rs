@@ -4,7 +4,6 @@
 
 use super::{NativeExecutionContext, ResidentVortexSession, Result, failed};
 use crate::local_primitives::native_capacity::ReservedVec;
-use parquet::arrow::arrow_reader::RowSelection;
 use std::{ops::Range, sync::Arc};
 use vortex::{
     array::memory::WritableHostBuffer,
@@ -179,7 +178,7 @@ fn copy_mask(out: &mut WritableHostBuffer, extent: usize, first: usize, mask: &M
     }
 }
 
-enum Positions {
+pub(super) enum Positions {
     Runs(Arc<ReservedVec<Range<usize>>>),
     Bits(BitBuffer),
 }
@@ -232,26 +231,19 @@ impl GroupSelection {
         self.selected as u64
     }
 
-    pub(super) fn into_reader(self, base: u64, rows: u64) -> Result<(RowSelection, Cursor)> {
+    pub(super) fn into_cursor(self, base: u64, rows: u64) -> Result<Cursor> {
         if self.extent as u64 != rows
             || self.selected > self.extent
             || base.checked_add(rows).is_none()
         {
             return Err(failed("filter positions exceed their source group"));
         }
-        let selection = match &self.positions {
-            Positions::Runs(runs) => {
-                RowSelection::from_consecutive_ranges(runs.values.iter().cloned(), self.extent)
-            }
-            Positions::Bits(bits) => RowSelection::from_boolean_buffer(bits.clone().into()),
-        };
-        let cursor = Cursor {
+        Ok(Cursor {
             base,
             positions: self.positions,
             index: 0,
             offset: 0,
-        };
-        Ok((selection, cursor))
+        })
     }
 }
 
@@ -259,7 +251,7 @@ impl GroupSelection {
 /// can straddle many payload batches. Never expand them to row IDs.
 pub(super) struct Cursor {
     base: u64,
-    positions: Positions,
+    pub(super) positions: Positions,
     index: usize,
     offset: usize,
 }

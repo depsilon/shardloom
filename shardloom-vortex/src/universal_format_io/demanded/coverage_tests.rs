@@ -5,7 +5,11 @@ use arrow_array::{Float64Array, Int64Array, StringArray};
 use arrow_schema::{Field, Schema};
 use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
 use shardloom_core::ColumnRef;
-use std::{fs, path::PathBuf, sync::atomic::AtomicU64};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use vortex::array::{ArrayRef, VortexSessionExecute as _};
 
 mod boundaries;

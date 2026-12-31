@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Share reader evidence and region selection
+
+Bound projected byte costs, extent and exact row access independently. Rank and
+key staging now consume those proofs. Shared region traversal applies runtime
+predicates to held ORC stripe and Parquet chunk facts, retaining complete reads
+on insufficient proof. Verified the missing-ORC-exclusion reproducer, indexed
+and sequential IPC controls, short key reads, native selection, owner refunds
+and existing table tests. 561 release-feature tests and Clippy passed. The
+frozen profiling diagnostic stayed paused. See the [physical evidence record](architectural-performance-review-2026-12-30.md#share-physical-evidence-region-selection-and-late-materialization).
+
 #### December 31, 2026 — Bind physical contributions to exact aggregate state
 
 Series 3 now has one source admission and completion for exact scalar

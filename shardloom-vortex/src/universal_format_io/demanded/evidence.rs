@@ -45,6 +45,13 @@ impl Population {
     }
 }
 
+/// A paid inventory and an address index can both drive a range read.
+/// Only the first already proves exact positions for its selected groups.
+pub(super) enum IndependentRegions<'a> {
+    Held(&'a [SourceGroup]),
+    Indexed(usize),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Evidence<'a>(&'a PreparedColumnarSource);
 
@@ -76,15 +83,18 @@ impl<'a> Evidence<'a> {
         (source.regions.held() && source.table.is_none()).then_some(&self.0.row_groups)
     }
 
-    pub(super) fn independent_group_count(self) -> Option<usize> {
+    pub(super) fn independent_regions(self) -> Option<IndependentRegions<'a>> {
         let prepared = self.0;
         if prepared.max_rows.is_some() || prepared.indexed_file_batches.is_some() {
             return None;
         }
-        self.held_groups()
-            .map(<[_]>::len)
-            .or_else(|| prepared.indexed_group_count())
-            .filter(|&count| count > 1)
+        if let Some(groups) = self.held_groups() {
+            return (groups.len() > 1).then_some(IndependentRegions::Held(groups));
+        }
+        prepared
+            .indexed_group_count()
+            .filter(|&n| n > 1)
+            .map(IndependentRegions::Indexed)
     }
 
     pub(super) fn unrestricted(self) -> bool {
@@ -142,7 +152,7 @@ impl<'a> Evidence<'a> {
     pub(super) fn key_first(self) -> Option<&'a [usize]> {
         let prepared = self.0;
         (prepared.max_rows.is_none()
-            && prepared.source.has_column_chunks()
+            && prepared.source.chunks.is_some()
             && prepared.source.schema.fields().len() > 1
             && !prepared.row_groups.is_empty())
         .then_some(&prepared.projection)
