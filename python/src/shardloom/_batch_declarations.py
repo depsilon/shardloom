@@ -27,9 +27,10 @@ class FrameBatches:
         native batches in their existing columnar owner. This requires
         PyArrow and an IPC-enabled CLI for subprocess execution.
 
-        Opt into native two-batch delivery with ``output_window_bytes=4194304``;
-        zero keeps ordinary demand. Other plans keep ordinary delivery when the
-        native memory scan/projection policy does not admit a window.
+        Opt into native two-batch delivery with ``output_window_bytes=4194304``.
+        Eligible plans include immutable memory scans and direct fixed-width
+        projections from one held file with a verified row count. Zero and
+        ineligible plans keep ordinary demand.
 
         The final iterator report establishes completion. Retained native batch
         buffers remain charged to the original grant until their last owner is

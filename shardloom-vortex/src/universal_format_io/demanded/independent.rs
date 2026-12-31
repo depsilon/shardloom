@@ -42,6 +42,42 @@ impl PreparedColumnarSource {
             .then(|| self.total_selected_rows())
     }
 
+    /// Only a held, complete physical directory proves how many rows an
+    /// unfiltered stream must deliver. Missing IPC message lengths, table
+    /// deletes, a prefix or a selected subset must never become zero rows.
+    /// The binding loop already checked cumulative offsets for overflow.
+    pub(crate) fn complete_output_rows(&self) -> Option<usize> {
+        let [file] = self.source.files.as_slice() else {
+            return None;
+        };
+        if self.max_rows.is_some() || self.source.table.is_some() {
+            return None;
+        }
+        let total = self
+            .row_groups
+            .last()
+            .map_or(Some(0), |group| group.first_row.checked_add(group.rows))?;
+        let regions = if let Some(directory) = self.indexed_file_batches {
+            directory.total
+        } else {
+            // Parquet has a separate file count. The ORC provider checks the
+            // stripe sum when it constructs its footer. A missing ORC count
+            // cannot justify a positive delivery window.
+            let declared = if let Some(meta) = &file.parquet {
+                u64::try_from(meta.metadata().file_metadata().num_rows()).ok()?
+            } else {
+                file.orc.as_ref()?.number_of_rows()
+            };
+            if declared != total {
+                return None;
+            }
+            self.source.row_groups_total
+        };
+        (self.row_groups.len() == regions)
+            .then(|| usize::try_from(total).ok())
+            .flatten()
+    }
+
     /// Ordered replay needs complete coordinates, including a global
     /// origin for every batch. A sample or a table snapshot cannot supply
     /// the same completion evidence as an unrestricted physical source.

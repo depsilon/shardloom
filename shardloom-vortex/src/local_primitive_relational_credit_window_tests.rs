@@ -145,6 +145,76 @@ fn credit_window_reserves_metadata_before_construction_and_never_credits_payload
 }
 
 #[test]
+fn credit_window_physical_partition_checks_rows_bytes_and_completion_separately() {
+    let pool = LiveMemoryPool::new(4096).unwrap();
+    let mut window = OutputCreditWindow::admitted(
+        BATCH_ROWS + 1,
+        Partition::Physical,
+        pool.reserve(METADATA_BYTES).unwrap(),
+    );
+    let completion = window.completion();
+    assert!(window.enqueue(0, 0).is_err());
+    assert!(window.enqueue(BATCH_ROWS + 1, 1).is_err());
+    assert!(window.enqueue(100, BATCH_BYTES + 1).is_err());
+    assert_eq!(window.enqueue(1, BATCH_BYTES).unwrap(), 0);
+    assert!(window.enqueue(usize::MAX, 0).is_err());
+    assert_eq!(window.enqueue(99, BATCH_BYTES).unwrap(), 1);
+    assert!(window.acknowledge(1).is_err());
+    window.acknowledge(0).unwrap();
+    assert!(window.enqueue(0, 1).is_err());
+    assert!(window.enqueue(BATCH_ROWS - 98, 1).is_err());
+    assert!(window.finish().is_err());
+    assert_eq!(window.enqueue(BATCH_ROWS - 99, 1).unwrap(), 2);
+    window.acknowledge(1).unwrap();
+    assert!(completion.verify(BATCH_ROWS as u64 + 1, 3).is_err());
+    window.acknowledge(2).unwrap();
+    assert!(window.enqueue(0, 0).is_err());
+    window.finish().unwrap();
+    assert!(completion.verify(BATCH_ROWS as u64, 3).is_err());
+    assert!(completion.verify(BATCH_ROWS as u64 + 1, 2).is_err());
+    completion.verify(BATCH_ROWS as u64 + 1, 3).unwrap();
+    drop(window);
+    assert_eq!(pool.snapshot().reserved_bytes, METADATA_BYTES);
+    drop(completion);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn credit_window_requires_completion_before_certifying_even_when_consumer_returns_success() {
+    let (prepared, session) = prepared(17, std::convert::identity);
+    let pool = session.shared_memory_pool();
+    let baseline = pool.snapshot().reserved_bytes;
+    let ledger = RefCell::new(None::<OutputCreditWindow>);
+    let error = prepared
+        .for_each_arrow_batch_with_output_window(
+            &CancellationToken::default(),
+            || true,
+            |window| {
+                *ledger.borrow_mut() = window;
+                Ok(())
+            },
+            |batch| {
+                let mut window = ledger.borrow_mut().take().unwrap();
+                window.enqueue(batch.num_rows(), batch.get_array_memory_size())?;
+                // Dropping the producer without acknowledgment cannot certify the session.
+                Ok(())
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("final acknowledgment"),
+        "{error}"
+    );
+    assert_eq!(session.snapshot().completed_executions, 0);
+    assert_eq!(pool.snapshot().reserved_bytes, baseline);
+    prepared
+        .for_each_arrow_batch(&CancellationToken::default(), |_| Ok(()))
+        .unwrap();
+    assert_eq!(session.snapshot().completed_executions, 1);
+}
+
+#[test]
 fn credit_window_admission_uses_actual_row_and_field_boundaries() {
     for rows in [0, 17, 65_536, 65_537] {
         let (prepared, session) = prepared(rows, std::convert::identity);

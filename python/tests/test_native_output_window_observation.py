@@ -504,7 +504,56 @@ class NativeOutputWindowObservationTests(unittest.TestCase):
         self.assertEqual(session.snapshot()['reserved_bytes'], 0)
         session.close()
 
-    def test_parquet_and_native_file_sources_and_spill_requests_are_ineligible(self):
+    def test_held_producer_stops_at_two_credits_and_reuses_session_after_failure(self):
+        import pyarrow.parquet as pq
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'orders.parquet'
+            pq.write_table(pa.table({'n': list(range(6539))}), path, row_group_size=911)
+            for action in ('drain', 'close', 'cancel', 'deadline'):
+                with self.subTest(action=action):
+                    session = NATIVE.Session(NATIVE.ExecutionResources(64 << 20, 1))
+                    plan = session.sql(f"SELECT n FROM '{path}'", files=[(str(path), 'parquet', None)])
+                    plan.prepare()
+                    options = dict(timeout=0.5) if action == 'deadline' else {}
+                    with plan.iter_batches(output_window_bytes=WINDOW, **options) as stream:
+                        first = next(stream)
+                        self.sent_barrier(stream, 2)
+                        self.assertIsNone(stream.report)
+                        self.assertEqual(session.snapshot()['completed_executions'], 0)
+                        if action == 'drain':
+                            rows = values(first) + [row for batch in stream for row in values(batch)]
+                            self.assertEqual(rows, [{'n': i} for i in range(6539)])
+                            self.assertEqual(session.snapshot()['completed_executions'], 1)
+                            observed = self.observation(stream, True)
+                            self.assertGreaterEqual(observed['sent_count'], 4)
+                            self.assertEqual(observed['acknowledged_count'], observed['sent_count'])
+                        else:
+                            if action == 'cancel':
+                                session.cancel()
+                                with self.assertRaisesRegex(RuntimeError, 'cancelled'):
+                                    next(stream)
+                            if action == 'deadline':
+                                threading.Event().wait(0.55)
+                                with self.assertRaisesRegex(RuntimeError, 'deadline exceeded'):
+                                    next(stream)
+                            stream.close()
+                            self.assertIsNone(stream.report)
+                            observed = self.observation(stream, False)
+                            self.assertEqual(observed['sent_count'], 2)
+                            self.assertEqual(observed['acknowledged_count'], 0)
+                            self.assertEqual(observed['window']['abandoned_batches'], 2)
+                            self.assertEqual(session.snapshot()['completed_executions'], 0)
+                    self.assert_reuse(session)
+                    plan.release_prepared()
+                    del plan, stream
+                    session.close()
+                    self.assertGreater(session.snapshot()['reserved_bytes'], 0)
+                    self.assertEqual(values(first)[0], {'n': 0})
+                    del first
+                    gc.collect()
+                    self.assertEqual(session.snapshot()['reserved_bytes'], 0)
+
+    def test_short_parquet_and_native_file_sources_and_spill_requests_are_ineligible(self):
         import pyarrow.parquet as pq
         with tempfile.TemporaryDirectory(prefix='output-credit-window-files-') as directory:
             root = Path(directory)

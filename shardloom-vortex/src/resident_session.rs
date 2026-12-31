@@ -1171,6 +1171,20 @@ impl PreparedVortexSource {
         self.0.identity.is_some()
     }
 
+    /// Offer overlap only for one immutable file and its own generation.
+    /// Explicit preparations have additional publication dependencies.
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(crate) fn complete_output_rows(&self) -> Option<usize> {
+        (self.has_file_generation() && self.0.preparation.is_none())
+            .then(|| usize::try_from(self.file().row_count()).ok())
+            .flatten()
+    }
+
     /// Retain explicit compatibility preparation generations on this native owner.
     /// Every clone shares their validation, writer alias checks and memory credit.
     /// Persisted Vortex inputs without this attachment remain independent sources.

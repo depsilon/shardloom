@@ -22,6 +22,9 @@ use std::{
 #[path = "local_primitive_relational_source_demand_lifecycle_tests.rs"]
 mod lifecycle_tests;
 
+#[path = "local_primitive_relational_credit_window_file_tests.rs"]
+mod credit_window_file_tests;
+
 #[path = "local_primitive_relational_source_demand_prefix_tests.rs"]
 mod prefix_tests;
 

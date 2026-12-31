@@ -177,7 +177,7 @@ impl PreparedVortexRelational {
                                 .as_mut().ok_or_else(|| failed("output replay is already complete"))?
                                 .build(&array, &mut copied.borrow_mut(), context)
                         },
-                        || {
+                        |_, _| {
                             let replay = recorder.try_borrow_mut().map_err(|_| failed("output replay is active"))?
                                 .take().ok_or_else(|| failed("output replay is absent"))?.finish(context)?;
                             let copied = copied.borrow();
