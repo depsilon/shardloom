@@ -59,8 +59,11 @@ pub(super) mod asof;
 #[path = "native_relational_join_build.rs"]
 mod build;
 pub(super) use build::BuildRange;
+#[path = "native_relational_join_composition.rs"]
+mod composition;
 #[path = "native_relational_join_condition.rs"]
 mod condition;
+pub(super) use composition::DimensionLink;
 #[path = "native_relational_join_counts.rs"]
 mod counts;
 pub(super) use counts::CountTarget;
@@ -784,16 +787,13 @@ impl Spec {
         written: &mut u64,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-        mut right_column: impl FnMut(&str, &DType, &[SourceRow], bool) -> Result<Option<ArrayRef>>,
+        right_column: impl FnMut(&str, &DType, &[SourceRow], bool) -> Result<Option<ArrayRef>>,
     ) -> Result<()> {
         let rows = pairs.len();
         if rows == 0 {
             return Ok(());
         }
         context.check_cancelled()?;
-        let next = written
-            .checked_add(rows as u64)
-            .ok_or_else(|| failed("join cardinality overflow"))?;
         let left_indices = if let Some(array) = left {
             pairs.left_indices(
                 array.len(),
@@ -803,13 +803,13 @@ impl Spec {
         } else {
             None
         };
-        let mut columns = ReservedVec::new(context.memory())?;
-        columns.reserve(self.fields.len())?;
-        for (index, ((side, name), (_, dtype))) in self.columns.iter().zip(&self.fields).enumerate()
-        {
-            let retained = self.retains(index);
-            let array = match side {
-                Side::Left => match left {
+        self.flush_columns(
+            pairs,
+            written,
+            context,
+            consume,
+            |name, dtype, retained| {
+                Ok(match left {
                     Some(left) => {
                         let source = logical_field_from_native_array(left, name)?;
                         let indices = IndexInput::optional(left_indices.as_ref());
@@ -835,7 +835,34 @@ impl Spec {
                         context.float_policy(),
                         |_| Ok(result_batch::Value::Null),
                     )?),
-                },
+                })
+            },
+            right_column,
+        )
+    }
+
+    /// Resolve both sides in declared order even when the left columns
+    /// are still owned by different sealed stages.
+    fn flush_columns(
+        &self,
+        pairs: &mut Pairs,
+        written: &mut u64,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        mut left_column: impl FnMut(&str, &DType, bool) -> Result<Option<ArrayRef>>,
+        mut right_column: impl FnMut(&str, &DType, &[SourceRow], bool) -> Result<Option<ArrayRef>>,
+    ) -> Result<()> {
+        let rows = pairs.len();
+        let next = written
+            .checked_add(rows as u64)
+            .ok_or_else(|| failed("join cardinality overflow"))?;
+        let mut columns = ReservedVec::new(context.memory())?;
+        columns.reserve(self.fields.len())?;
+        for (index, ((side, name), (_, dtype))) in self.columns.iter().zip(&self.fields).enumerate()
+        {
+            let retained = self.retains(index);
+            let array = match side {
+                Side::Left => left_column(name, dtype, retained)?,
                 Side::Right => right_column(name, dtype, &pairs.right.values, retained)?,
             };
             if let Some(array) = array {

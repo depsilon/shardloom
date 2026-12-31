@@ -134,6 +134,9 @@ impl Execution {
             dimensions.values.push(owner);
         }
         for (stage, active) in stages.values.into_iter().zip(&mut self.stages.values) {
+            // The position plan and its representation decline must not
+            // share a directory with a different pair of dimension owners.
+            active.mapping.link = None;
             active.keys = stage.probe;
             active.validation = stage.validation;
         }

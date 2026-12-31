@@ -7,12 +7,14 @@ use super::{
     Source, failed,
 };
 use crate::local_primitives::{
-    native_relational_join::DimensionMap, native_relational_keys::KeyView,
+    native_relational_join::{DimensionLink, DimensionMap},
+    native_relational_keys::KeyView,
 };
 use std::sync::OnceLock;
 
 #[derive(Default)]
 pub(super) struct Mapping {
+    pub(super) link: Option<DimensionLink>,
     visits: RepeatVisits,
     rows: OnceLock<DimensionMap>,
 }
@@ -46,7 +48,53 @@ impl MappedRows {
     }
 }
 
+/// Only the assembled-value plan has no projections between these joins.
+/// Links are local to the final immutable order of its sealed build owners.
+pub(super) fn bind(mut stages: &mut [BoundStage]) {
+    while let Some((stage, rest)) = stages.split_first_mut() {
+        let Some(first) = rest.first() else { break };
+        stage.mapping.link = stage.join.dimension_link(None, &first.join).or_else(|| {
+            stage
+                .join
+                .dimension_link(Some(&first.join), &rest.get(1)?.join)
+        });
+        stages = rest;
+    }
+}
+
 impl BoundStage {
+    pub(super) fn composed(
+        &self,
+        link: DimensionLink,
+        rest: &[Self],
+        array: &super::ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut dyn FnMut(super::ArrayRef) -> Result<()>,
+    ) -> Result<bool> {
+        let last = &rest[link.following() - 1].join;
+        let bridge = (link.following() == 2).then(|| &rest[0].join);
+        let map = &self.mapping;
+        if map.rows.get().is_none()
+            && map
+                .visits
+                .claim(array.len(), self.join.right_table().rows().max(512))
+            && let Some(bound) = self.join.compose_dimension(link, last, context)?
+        {
+            #[cfg(all(test, debug_assertions))]
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.join_mapped_dimension_rows += self.join.right_table().rows() as u64;
+            });
+            map.rows
+                .set(bound)
+                .map_err(|_| failed("join dimension mapping published twice"))?;
+        }
+        let Some(rows) = map.rows.get() else {
+            return Ok(false);
+        };
+        self.join
+            .consume_composed(link, bridge, last, rows, array, context, consume)
+    }
+
     pub(super) fn mapped_rows(
         &self,
         keys: &impl ProbeRows,
