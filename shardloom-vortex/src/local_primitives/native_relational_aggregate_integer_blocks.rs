@@ -203,10 +203,10 @@ impl SignedReduction {
                 .ok_or_else(|| failed("nested run slice offset overflow"))?;
             match labels.ptype() {
                 PType::I32 => {
-                    result.runs::<EXTREMA, i32>(&ends, &labels, offset, range.len(), context)?
+                    result.runs::<EXTREMA, i32>(&ends, &labels, offset, range.len(), context)?;
                 }
                 PType::I64 => {
-                    result.runs::<EXTREMA, i64>(&ends, &labels, offset, range.len(), context)?
+                    result.runs::<EXTREMA, i64>(&ends, &labels, offset, range.len(), context)?;
                 }
                 _ => return Ok(None),
             }

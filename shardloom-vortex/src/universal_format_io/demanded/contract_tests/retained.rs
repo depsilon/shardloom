@@ -99,7 +99,7 @@ fn physical_access_requires_held_coordinates_and_separate_payload_proof() {
             assert_eq!(source.supports_ordered_replay(), prefix.is_none());
             assert_eq!(
                 source.complete_output_rows(),
-                prefix.is_none().then_some(rows as usize)
+                prefix.is_none().then_some(usize::try_from(rows).unwrap())
             );
         }
     }
