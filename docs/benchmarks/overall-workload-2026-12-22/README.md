@@ -87,6 +87,12 @@ projections for 251,801 rows on a separate Q09 control. The complete
 Parquet workflow rose by 367.062 ms. Drop G240 and keep G223.
 [All 444 comparisons](shared-composed-sealed-dimensions/comparison.md) use G223 as the parent.
 
+[G243, universal physical execution](shared-universal-physical-execution/README.md) is held for review.
+All 444 answers passed. The Parquet workflow changed by +214.981 ms
+(+4.95%) against G223. The [ordinary verdict](shared-universal-physical-execution/timings.md)
+remains recorded. The December 31 instruction keeps the full build
+available pending review, with G223 as the accepted reference.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -254,6 +260,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Restrict replay to a shared key domain](shared-restricted-replay-domain/README.md) | Sealed join preparation | 4.118229 | 4.646124 | Drop |
 | [Consume paired witnesses as weighted counts](shared-counted-inequality-witnesses/README.md) | Sealed join preparation | 4.138733 | 4.662980 | Drop |
 | [Compose sealed dimensions before assembling payloads](shared-composed-sealed-dimensions/README.md) | Sealed join preparation | 4.156943 | 4.708725 | Drop |
+| [Universal physical execution](shared-universal-physical-execution/README.md) | Sealed join preparation | 4.044075 | 4.556643 | Review, recorded drop |
 
 ### CPU and parallelism
 

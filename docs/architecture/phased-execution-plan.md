@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — Series 3, universal physical execution.** The December 31
+**Series 3, universal physical execution.** The December 31
 implementation brief replaces the earlier order under item 20 and
 [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
 [Series 2](#series-2--work-between-analytical-operators) is dropped.
@@ -299,6 +299,10 @@ identifies where each decision belongs and which controls distinguish it
 from an earlier loss.
 
 ##### Series 3 — physical representation and throughput
+
+**Series 3 is complete and awaiting maintainer review.** The [integrated comparison](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
+contains 444 verified observations. Keep G223 as the last accepted
+reference. Stop here until the maintainer chooses the next work.
 
 **Maintainer decision, December 31.** Finish the complete overhaul before
 timing. Keep every correctness, ownership, budget and independence gate.

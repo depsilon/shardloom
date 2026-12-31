@@ -530,6 +530,7 @@ if loaded:
             ("shared-sealed-dimension-matches", "shared-restricted-replay-domain"),
             ("shared-sealed-dimension-matches", "shared-counted-inequality-witnesses"),
             ("shared-sealed-dimension-matches", "shared-composed-sealed-dimensions"),
+            ("shared-sealed-dimension-matches", "shared-universal-physical-execution"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -1872,6 +1873,12 @@ if loaded:
                 "Vortex": (7_424_378_040, 8_099_502_751),
                 "ORC": (5_522_529_746, 6_064_388_915),
                 "IPC": (4_191_435_634, 4_734_399_583),
+            }),
+            ("shared-sealed-dimension-matches", "shared-universal-physical-execution", "drop", {
+                "ShardLoom": (4_044_074_757, 4_556_643_335),
+                "Vortex": (7_276_182_293, 7_927_549_705),
+                "ORC": (5_526_531_213, 6_040_271_214),
+                "IPC": (3_951_939_454, 4_453_151_088),
             }),
         ]:
             with self.subTest(trial=name):

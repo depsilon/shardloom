@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 universal execution comparison on December 31
+
+- [x] Finish the ten shared execution steps and verify the [integrated build](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
+  at `3651e9713faf4c71e2653e2a19b6dece73b26a2c`. All 444 answers passed
+  on the original inputs. Parquet engine time was 4.044075 s and SQL
+  through Arrow was 4.556643 s (+214.981 ms against G223). Keep the
+  automated `drop` verdict and all observations separate from the
+  maintainer decision to keep the implementation for review. No additional
+  trial, worker study, release or baseline change followed.
+
 #### Item 20 full-width arithmetic and shared integer state on December 31
 
 - [x] Inspect 13 release symbols in the G242 arm64 extension, including
