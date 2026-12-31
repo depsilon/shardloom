@@ -47,6 +47,7 @@ pub(crate) enum ProbeMembership {
     Bloom(ProbeBloomFilter),
     Ordinals(Ordinals),
     Runs(Arc<Runs>),
+    Suffixes(Box<super::Suffixes>),
     /// A second key from a completed table. The interval maps values to
     /// bits only. Neither its endpoints nor the bits identify build rows.
     Covered {
@@ -97,7 +98,6 @@ enum Directory {
     Empty,
     Building(super::integer::BuildSlots),
     Sealed(Hot),
-    Suffixes(super::Suffixes),
 }
 
 struct Range {
@@ -113,14 +113,14 @@ struct Hot {
 
 impl RowIndex {
     pub(in super::super) fn suffixes(&self) -> Option<&super::Suffixes> {
-        match &self.adaptive.directory {
-            Directory::Suffixes(index) => Some(index),
+        match self.adaptive.filter.as_deref() {
+            Some(ProbeMembership::Suffixes(index)) => Some(index),
             _ => None,
         }
     }
 
-    /// These entries are already exact physical coordinates. They have
-    /// neither hash entries nor a scan filter over the complete pair.
+    /// The scan borrows this same sealed directory when both key fields
+    /// originate in its input. It needs no second pair index or Bloom bits.
     pub(in super::super) fn seal_suffixes(&mut self, index: super::Suffixes) -> Result<()> {
         self.ensure_building()?;
         if self.unique_rows() != 0 || index.len() == 0 {
@@ -128,11 +128,13 @@ impl RowIndex {
         }
         let rows = index.len();
         let mut work = NativeJoinWork::default();
+        work.runtime_filter.considered = 1;
         work.runtime_filter.build_keys = rows as u64;
+        work.runtime_filter.admitted = 1;
         self.adaptive = State {
             sealed: true,
             identity_rows: rows,
-            directory: Directory::Suffixes(index),
+            filter: Some(Arc::new(ProbeMembership::Suffixes(Box::new(index)))),
             work,
             ..Default::default()
         };
@@ -420,7 +422,7 @@ impl RowIndex {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Option<Arc<ProbeMembership>>> {
-        if self.unique_rows() == 0 || self.suffixes().is_some() {
+        if self.unique_rows() == 0 {
             return Ok(None);
         }
         // Sixteen bits per distinct key, rounded up to a power of two words.

@@ -129,7 +129,7 @@ fn suffixes_borrow_only_the_exact_parent_across_aliases_pages_and_key_orders() {
                 #[cfg(debug_assertions)]
                 let counts = super::super::super::native_relational_observation::Session::start();
                 let next = build(&first, column, &data, context)?;
-                assert!(next.probe_runtime_filters(context)?.is_empty());
+                assert_eq!(next.probe_runtime_filters(context)?.len(), 1);
                 assert_eq!(next.index.unique_rows(), data.len());
                 assert!(next.index.entry_hash(0).is_none());
                 assert!(!next.index.has_duplicates());
@@ -166,6 +166,66 @@ fn suffixes_borrow_only_the_exact_parent_across_aliases_pages_and_key_orders() {
                     Ok(())
                 })?;
                 assert_eq!(actual, expected);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn suffixes_share_one_exact_filter_with_the_scan_and_keep_the_prior_selection() {
+    use crate::local_primitives::native_relational_probe_filter::{
+        ProbeSelection, apply_membership_mask,
+    };
+    use vortex::mask::Mask;
+
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let probes = record(&[
+                (Some(10), Some(-2), 1),
+                (Some(20), Some(i64::MIN), 2),
+                (Some(20), Some(1), 3),
+                (None, Some(-2), 4),
+                (Some(40), Some(-2), 5),
+                (Some(10), None, 6),
+                (Some(20), Some(-2), 7),
+            ]);
+            for column in [0, 1] {
+                let root = parent(context, false)?;
+                let join = build(&root, column, &values(), context)?;
+                let held = context.memory().snapshot().reserved_bytes;
+                let remap = |name: &str| match name {
+                    "root" => Some("key".to_owned()),
+                    "label" => Some("tag".to_owned()),
+                    _ => None,
+                };
+                let probe = join.probe_runtime_filters(context)?[0]
+                    .remap(remap)
+                    .unwrap();
+                let work = join.join_work()?.runtime_filter;
+                assert_eq!(
+                    (work.considered, work.admitted, work.retained_bytes),
+                    (1, 1, 0)
+                );
+                assert!(
+                    probe
+                        .with_columns(vec!["id".into(), "key".into()])
+                        .admitted_membership(probes.dtype())
+                        .is_none()
+                );
+                assert_eq!(context.memory().snapshot().reserved_bytes, held);
+                drop(join);
+                drop(root);
+                let prior = Mask::from_indices(10, [1, 3, 4, 5, 6, 7, 9]).slice(1..8);
+                let ProbeSelection::Complete(selected) =
+                    apply_membership_mask(&probes, &[probe], Some(prior), context)?
+                else {
+                    panic!("sealed signed pair was not admitted");
+                };
+                assert_eq!(selected.true_count(), 2);
+                assert!(selected.value(0) && selected.value(6));
             }
             Ok(())
         })

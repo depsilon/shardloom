@@ -11,6 +11,7 @@ use super::super::{
 use super::{ProbeMembership, integer::MIN_KEYS, runs::Runs};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
+use shardloom_exec::live_memory::MemoryLease;
 use std::{ops::Range, sync::Arc};
 
 /// Bound the linear search to a cache line of signed keys. A larger
@@ -57,7 +58,11 @@ impl Prefix {
             return Ok(None);
         };
         let offset_bytes = bytes::<u32>(boundaries)?;
-        let Some(required) = bytes::<i64>(count)?.checked_add(offset_bytes) else {
+        let owner_bytes = bytes::<Suffixes>(1)? + bytes::<ProbeMembership>(1)? + bytes::<usize>(2)?;
+        let Some(required) = bytes::<i64>(count)?
+            .checked_add(offset_bytes)
+            .and_then(|n| n.checked_add(owner_bytes))
+        else {
             return Ok(None);
         };
         if !has_headroom(context.memory(), required) {
@@ -66,6 +71,7 @@ impl Prefix {
         let Some(mut grant) = context.memory().try_reserve(required)? else {
             return Ok(None);
         };
+        let owner = grant.split(owner_bytes)?;
         let mut starts = ReservedVec::from_admitted(grant.split(offset_bytes)?, boundaries)?;
         let mut keys = ReservedVec::from_admitted(grant, count)?;
         let mut last = None;
@@ -123,14 +129,16 @@ impl Prefix {
             prefix: self,
             starts,
             keys,
+            _owner: owner,
         }))
     }
 }
 
-pub(in crate::local_primitives) struct Suffixes {
+pub(crate) struct Suffixes {
     prefix: Prefix,
     starts: ReservedVec<u32>,
     keys: ReservedVec<i64>,
+    _owner: MemoryLease,
 }
 
 impl Suffixes {
@@ -140,6 +148,20 @@ impl Suffixes {
 
     pub(in crate::local_primitives) fn follows(&self, parents: &Arc<Runs>) -> bool {
         Arc::ptr_eq(parents, &self.prefix.parents)
+    }
+
+    /// The filter borrows both signed keys in bound equality order.
+    /// No probe position is inferred from an independently selected scan.
+    pub(in crate::local_primitives) fn contains_pair(&self, left: i64, right: i64) -> bool {
+        let (parent, suffix) = if self.prefix.column == 0 {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        self.prefix
+            .parents
+            .entry(parent)
+            .is_some_and(|entry| self.find(entry, suffix).is_some())
     }
 
     #[inline]
