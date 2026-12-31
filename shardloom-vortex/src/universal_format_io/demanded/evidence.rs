@@ -83,6 +83,16 @@ impl<'a> Evidence<'a> {
         (source.regions.held() && source.table.is_none()).then_some(&self.0.row_groups)
     }
 
+    /// Only a validated row directory or a reader's original complete
+    /// region boundaries establish coordinates for independent contributions.
+    /// Text discovery and record offsets alone cannot provide this proof.
+    pub(super) fn exact_groups(self) -> Option<&'a [SourceGroup]> {
+        if let Some(index) = self.0.indexed_file_batches {
+            return (index.coordinates == Coordinates::Validated).then_some(&self.0.row_groups);
+        }
+        self.held_groups()
+    }
+
     pub(super) fn independent_regions(self) -> Option<IndependentRegions<'a>> {
         let prepared = self.0;
         if prepared.max_rows.is_some() || prepared.indexed_file_batches.is_some() {
@@ -122,18 +132,11 @@ impl<'a> Evidence<'a> {
                 Population::Selected(prepared.max_rows.map_or(rows, |n| n.min(rows)))
             };
         }
-        let groups = &prepared.row_groups;
-        let directory = prepared.indexed_file_batches;
-        let count = if let Some(index) = directory {
-            if index.coordinates != Coordinates::Validated {
-                return Population::Unknown;
-            }
-            index.total
-        } else if self.held_groups().is_some() {
-            source.row_groups_total
-        } else {
+        let Some(groups) = self.exact_groups() else {
             return Population::Unknown;
         };
+        let directory = prepared.indexed_file_batches;
+        let count = directory.map_or(source.row_groups_total, |index| index.total);
         if let Some(file) = file
             && self.unrestricted()
             && groups.len() == count

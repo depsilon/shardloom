@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Prove shared choices with independent inputs
+
+Verified one contribution adapter across two different region owners. A
+validated, funded directory now reaches the shared scalar contract. Missing
+coordinates or cost leave the value reader available, and committed errors
+remain terminal. The hidden-key control reads the actual winning payload.
+All 122 focused tests and feature Clippy passed. See the
+[independent controls](architectural-performance-review-2026-12-30.md#independent-provider-controls).
+
 #### December 31, 2026 — Bind source reuse to completed input
 
 Series 3 step 2 on [#2020](https://github.com/depsilon/shardloom/pull/2020)

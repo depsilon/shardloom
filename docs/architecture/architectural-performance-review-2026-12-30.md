@@ -1212,6 +1212,37 @@ new execution. The 92 targeted release-feature controls cover rank, integer
 contributions, directory refusal, original owner release and declared replay.
 The final focused check and release-surface Clippy passed.
 
+#### Independent provider controls
+
+The [contribution fixture](../../shardloom-vortex/src/universal_format_io/demanded/integer_input/fixture.rs)
+supplies short borrowed dictionaries and repeated values from held ORC stripes
+and IPC messages. It uses the normal region reader, scalar admission, checked
+populations, merge and finalizer. Only this test adapter produces codes from
+these inputs. The production page reader still consumes original Parquet IDs.
+No IPC or ORC file acquires that ability by supplying a row count.
+
+The [same-file control](../../shardloom-vortex/src/local_primitive_relational_source_demand_integer_facts_tests.rs)
+initially failed with a funded IPC directory because the admission check only
+recognized regions present at open. Exact coordinates now come from a held
+region list or a validated cumulative directory. A complete demand must
+cover that directory. Record offsets and discovered counts cannot substitute
+for coordinates. With addresses alone or no usable workspace, ordinary
+execution returns the same aliases, count, mean, sum and extrema. With both
+proofs and the test adapter, the same 12,291 rows contribute runs and codes
+without a relational payload batch. Final owner release returns to zero.
+
+| Evidence varied | Shared behavior exercised |
+| --- | --- |
+| Complete, incomplete and inconsistent statistics | Exact facts precede value contributions. Reads with missing facts still check the requested values. |
+| Validation, cancellation and credit | The ORC fixture rejects invalid codes, inconsistent validity and short input after commitment. It records one start per execution and restores the grant before the next request. Denied optional credit never starts the adapter. |
+| Addresses, hidden keys and payload coordinates | [Materialization controls](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/materialization.rs) use priced Parquet and IPC regions and decline a sequential stream. The test reads the winning two-row IPC message, selects the second value and completes the staged result. Only whole messages are addressable by this reader. |
+| Reader and allocation lifetimes | The same budget distinguishes direct, ordered and assisted work. Unique, already credited and unverified buffers exercise transfer, retention and copy through the last alias. |
+| Destination and consumer | Numeric observations require an eligible destination. Unsupported objectives retain their admitted encoding. Exact output, eligible producer effects and FIFO capacity together allow requested overlap. |
+
+All 122 targeted controls and feature Clippy passed. These are untimed
+inheritance checks. There is no additional directory read, writer pass,
+operator or runtime registration for the test provider.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

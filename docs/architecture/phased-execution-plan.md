@@ -342,7 +342,7 @@ inherits each decision. Track the ten requirements below against the
     - [x] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,
       ordered acknowledgments and final validation. Verify complete and
       incomplete directories.
-    - [ ] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent
+    - [x] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent
       evidence, denied credit, cancellation, failure and recovery.
     - [ ] **9. Verify the production matrix.** Trace native and compatibility providers across all five entry
       points. Record real execution, ownership, conservative declines and

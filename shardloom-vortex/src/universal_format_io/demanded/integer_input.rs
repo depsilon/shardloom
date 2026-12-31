@@ -81,11 +81,12 @@ impl PreparedColumnarSource {
         {
             return Ok(None);
         }
-        let (Some(rows), Some(groups)) = (evidence.population().complete(), evidence.held_groups())
+        let (Some(rows), Some(groups)) =
+            (evidence.population().complete(), evidence.exact_groups())
         else {
             return Ok(None);
         };
-        if groups.is_empty() || groups.len() != self.source.row_groups_total {
+        if groups.is_empty() {
             return Ok(None);
         }
         if !context.memory().owns(&self.metadata)
