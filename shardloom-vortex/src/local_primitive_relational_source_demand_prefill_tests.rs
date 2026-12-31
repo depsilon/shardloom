@@ -60,16 +60,16 @@ fn both_consumers_share_the_completed_source_and_apply_their_own_masks() {
                 r.persistent_aggregate_states,
                 if lanes > 1 { 2 * workers } else { 0 }
             );
-            // Cold private batches fit in less memory than detaching each
-            // block. Warm column coverage has shared backing that must stay
-            // compact even if a consumer asks for one field only.
-            if limited {
-                assert_eq!(r.columnar_rows_decoded, 0);
-                assert_eq!(r.replay_rows_detached, ROWS as u64);
-            } else {
-                assert_eq!(r.columnar_rows_decoded, ROWS as u64);
-                assert_eq!(r.replay_rows_detached, 0);
-            }
+            // Both consumers see precisely the same two complete columns.
+            // Cold and retained batches lend their full allocation receipts.
+            let covered = if limited { ROWS as u64 } else { 0 };
+            assert_eq!(r.columnar_rows_decoded, ROWS as u64 - covered);
+            assert_eq!(r.columnar_native_coverage_field_rows, 2 * covered);
+            assert_eq!(r.columnar_data_read_bytes == 0, limited);
+            assert_eq!(
+                (r.replay_rows_detached, r.replay_buffer_bytes_copied),
+                (0, 0)
+            );
 
             drop(result);
             assert_eq!(

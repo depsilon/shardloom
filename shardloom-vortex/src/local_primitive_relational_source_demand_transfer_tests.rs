@@ -489,10 +489,9 @@ fn ordered_replay_preserves_rows_coverage_and_reader_limits() {
                 input.columnar_native_coverage_field_rows,
                 if warm { (ROWS * 2) as u64 } else { 0 }
             );
-            assert_eq!(
-                input.replay_rows_detached,
-                if warm { ROWS as u64 } else { 5 }
-            );
+            assert_eq!(input.columnar_data_read_bytes == 0, warm);
+            assert_eq!(input.replay_rows_detached, 5);
+            assert!(input.replay_buffer_bytes_copied < 128);
             assert!(input.output_ownership_detached && input.end_of_input_observed);
             assert!(collected.execution.native_io_certificate.is_certified());
             assert_eq!(json_rows(&collected), expected);
@@ -506,7 +505,7 @@ fn ordered_replay_preserves_rows_coverage_and_reader_limits() {
 }
 
 #[test]
-fn replay_shares_cold_batches_but_compacts_short_tails_and_prior_coverage() {
+fn replay_shares_whole_cold_and_warm_batches_but_compacts_short_tails() {
     const ROWS: usize = 16_389;
     let fixture = numeric_fixture(ROWS, 8_192, false);
     let prepared = fixture.prepare(&repeated_scan(&fixture, &["n", "value"]));
@@ -531,14 +530,12 @@ fn replay_shares_cold_batches_but_compacts_short_tails_and_prior_coverage() {
         );
         assert!(input.end_of_input_observed && input.output_ownership_detached);
         assert!(collected.execution.native_io_certificate.is_certified());
-        if warm {
-            assert_eq!(input.columnar_native_coverage_field_rows, 2 * ROWS as u64);
-            assert_eq!(input.replay_rows_detached, ROWS as u64);
-        } else {
-            assert_eq!(input.columnar_rows_decoded, ROWS as u64);
-            assert_eq!(input.replay_rows_detached, 5);
-            assert!(input.replay_buffer_bytes_copied < 128);
-        }
+        let covered = if warm { ROWS as u64 } else { 0 };
+        assert_eq!(input.columnar_native_coverage_field_rows, 2 * covered);
+        assert_eq!(input.columnar_rows_decoded, ROWS as u64 - covered);
+        assert_eq!(input.columnar_data_read_bytes == 0, warm);
+        assert_eq!(input.replay_rows_detached, 5);
+        assert!(input.replay_buffer_bytes_copied < 128);
     }
     prepared
         .session
