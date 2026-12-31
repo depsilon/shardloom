@@ -9,6 +9,7 @@ use std::{fs, path::PathBuf, sync::atomic::AtomicU64};
 use vortex::array::{ArrayRef, VortexSessionExecute as _};
 
 mod boundaries;
+mod integer_mixed;
 
 struct Fixture {
     directory: PathBuf,
@@ -17,6 +18,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(rows: usize, group_rows: usize) -> Self {
+        let fixture = Self::empty(rows);
+        fixture.write(group_rows, 0);
+        fixture
+    }
+    fn empty(rows: usize) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
             "shardloom-column-coverage-{}-{}",
@@ -24,9 +30,7 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&directory).unwrap();
-        let fixture = Self { directory, rows };
-        fixture.write(group_rows, 0);
-        fixture
+        Self { directory, rows }
     }
     fn path(&self) -> PathBuf {
         self.directory.join("input.parquet")

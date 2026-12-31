@@ -18,6 +18,79 @@ fn rows(keys: &[(Option<i64>, Option<i64>)]) -> ArrayRef {
 }
 
 #[test]
+fn fully_matching_runs_and_residual_pairs_keep_their_own_probes() {
+    use crate::local_primitives::native_relational_expression::Kind as Expr;
+    use shardloom_core::ComparisonOp;
+
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let schema = [
+        (
+            "key".into(),
+            DType::Primitive(PType::I64, Nullability::Nullable),
+        ),
+        (
+            "id".into(),
+            DType::Primitive(PType::U32, Nullability::NonNullable),
+        ),
+    ];
+    for residual in [false, true] {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut spec = signed_spec(Kind::Inner);
+                let values = (0..1792i64)
+                    .map(|i| {
+                        Some(if residual {
+                            (i * 113 % 1792) * 1_000_003
+                        } else {
+                            i * 3
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if residual {
+                    let dtype = schema[1].1.clone();
+                    let id = Expression::new(dtype.clone(), Expr::Column("right.id".into()));
+                    let limit = Expression::new(dtype.clone(), Expr::Literal(320u32.into()));
+                    spec.condition = Some(std::sync::Arc::new(Condition {
+                        fields: vec![("right.id".into(), dtype)],
+                        columns: vec![(Side::Right, "id".into())],
+                        expression: Expression::new(
+                            DType::Bool(Nullability::NonNullable),
+                            Expr::Compare(Box::new(id), ComparisonOp::Lt, Box::new(limit)),
+                        ),
+                    }));
+                }
+                let mut join = Join::bound(&spec, &schema, context.memory())?;
+                join.build(signed_input(&values, 0, 0), context, 128)?;
+                join.finish_build(Some(&schema), context)?;
+                assert_eq!(join.index.runs().is_some(), !residual);
+                assert_eq!(join.index.independent_probes().is_some(), residual);
+                let work = Session::start();
+                let mut actual = Vec::new();
+                join.consume_shared(
+                    signed_input(&values[..643], 0, 0),
+                    context,
+                    128,
+                    &mut |page| {
+                        actual.extend(pairs(&page));
+                        Ok(())
+                    },
+                )?;
+                assert_eq!(work.finish().join_interleaved_rows, 0);
+                let expected = if residual { 320 } else { 643 };
+                assert!(
+                    actual
+                        .into_iter()
+                        .eq((0..expected).map(|i| (Some(i), Some(i))))
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_order() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();

@@ -30,6 +30,8 @@ pub(crate) struct Plan {
     extrema: ReservedVec<bool>,
     mask: ProjectionMask,
     _binding: super::MemoryLease,
+    #[cfg(test)]
+    pub(super) cancel_after_rows: Option<u64>,
 }
 
 pub(crate) struct Partial {
@@ -191,6 +193,8 @@ impl PreparedColumnarSource {
             extrema,
             mask,
             _binding: binding,
+            #[cfg(test)]
+            cancel_after_rows: None,
         }))
     }
 
@@ -254,6 +258,11 @@ impl PreparedColumnarSource {
                         return Err(failed("integer page ended before the admitted group"));
                     }
                 }
+                #[cfg(test)]
+                if plan.cancel_after_rows == Some(reader.rows + (start + size) as u64) {
+                    // Exercise the next ordinary cancellation boundary after real decode.
+                    context.cancellation().cancel();
+                }
             }
             for mut decoder in decoders {
                 levels.clear();
@@ -293,7 +302,7 @@ impl PreparedColumnarSource {
     }
 }
 
-fn scratch_bytes(columns: usize) -> u64 {
+pub(super) fn scratch_bytes(columns: usize) -> u64 {
     // One 1024-index tile per active decoder plus reader, level and
     // compression state. Uncompressed page bytes have a separate owner.
     (columns as u64) * (8192 + size_of::<Reader<Values>>() as u64)

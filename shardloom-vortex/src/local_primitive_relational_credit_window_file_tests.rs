@@ -68,7 +68,7 @@ fn credit_window_held_scan_references_survive_both_logical_credits() {
         .unwrap();
     assert_eq!(values.len(), ROWS);
     assert!(values.into_iter().eq(0..i64::try_from(ROWS).unwrap()));
-    assert!(sizes.len() > 1);
+    assert_eq!(sizes, [1_031, 1_031, 1_031, 1_031, 1_031, 2]);
     assert!(completed.execution.native_io_certificate.is_certified());
     ledger.borrow().as_ref().unwrap().finish().unwrap();
     assert_eq!(prepared.snapshot().completed_executions, 1);
@@ -170,6 +170,60 @@ fn credit_window_refusal_or_cancellation_at_two_credits_releases_and_retries() {
         .for_each_arrow_batch(&CancellationToken::default(), |_| Ok(()))
         .unwrap();
     assert_eq!(prepared.snapshot().completed_executions, 1);
+}
+
+#[test]
+fn credit_window_late_corrupt_chunk_preserves_the_prefix_and_never_certifies_it() {
+    let fixture = held_input();
+    fixture.corrupt_chunk(5, 0);
+    let prepared = fixture.prepare(&fixture.scan(&["n"], None));
+    let pool = prepared.session.shared_memory_pool();
+    let before = pool.snapshot().reserved_bytes;
+    let mut first = None;
+    for requested in [false, true] {
+        let ledger = RefCell::new(None::<OutputCreditWindow>);
+        let mut delivered = 0;
+        let result = prepared.for_each_arrow_batch_with_output_window(
+            &CancellationToken::default(),
+            || requested,
+            |window| {
+                assert_eq!(window.is_some(), requested);
+                *ledger.borrow_mut() = window;
+                Ok(())
+            },
+            |batch| {
+                if let Some(window) = ledger.borrow_mut().as_mut() {
+                    let ordinal =
+                        window.enqueue(batch.num_rows(), batch.get_array_memory_size())?;
+                    window.acknowledge(ordinal)?;
+                }
+                let values = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                for &value in values.values().as_ref() {
+                    assert_eq!(value, i64::try_from(delivered).unwrap());
+                    delivered += 1;
+                }
+                Ok(())
+            },
+        );
+        let error = result
+            .err()
+            .expect("corrupt final group was accepted")
+            .to_string();
+        assert_eq!(first.get_or_insert_with(|| error.clone()), &error);
+        assert_eq!(delivered, ROWS - 2);
+        if let Some(window) = ledger.borrow().as_ref() {
+            assert!(window.finish().is_err());
+        }
+        drop(ledger);
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(pool.snapshot().reserved_bytes, before);
+    }
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
 #[test]

@@ -915,6 +915,10 @@ mod tests {
     #[test]
     fn hash_budget_distinguishes_a_full_table_from_saturation_and_unknowns() {
         use super::CardinalityEvidence::{Sampled, Saturated, Unknown};
+        let empty = decimal_sample([], 18, 2);
+        assert_eq!(empty.cardinality, Unknown);
+        assert_eq!((empty.row_count, empty.non_null_count), (0, 0));
+        assert!(!empty.dictionary_candidate);
         let all_null = decimal_sample([None; 32], 7, 0);
         assert_eq!(
             all_null.cardinality,
