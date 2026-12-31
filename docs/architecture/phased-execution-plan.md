@@ -329,7 +329,7 @@ inherits each decision. Track the ten requirements below against the
       selection, ownership and batching on the held generation.
     - [ ] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
       and propagate committed failures without a second read.
-    - [ ] **3. Unify encoded contributions.** Move exact integer facts, partials and completion above physical
+    - [x] **3. Unify encoded contributions.** Move exact integer facts, partials and completion above physical
       page access. Preserve metadata priority, native owners and
       finalization.
     - [ ] **4. Share selection and late materialization.** Separate key and payload obligations from physical mappings. Admit

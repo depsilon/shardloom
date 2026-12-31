@@ -59,6 +59,8 @@ impl RegionAccess {
 /// A checked inventory of one local source and its file-level metadata.
 /// Query demand and full preparation retain the same generations.
 pub struct LocalColumnarSource {
+    #[cfg(test)]
+    pub(crate) contributions: Option<Arc<super::ContributionFixture>>,
     pub(super) collection: LocalDataset,
     pub(super) invalidated: AtomicBool,
     pub(super) format: &'static str,

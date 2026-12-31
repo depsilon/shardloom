@@ -6,7 +6,7 @@ use super::{
     native_relational_aggregate::{Aggregate, Function, Program, Spec},
     source_path,
 };
-use crate::universal_format_io::demanded::IntegerColumn;
+use crate::local_primitives::native_integer::{Completion, IntegerColumn, IntegerFacts};
 use shardloom_core::native_io_decisions::{
     NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason, NativeIoObservedWork,
 };
@@ -63,7 +63,9 @@ fn source_count(
         )?;
         return Ok(None);
     };
-    input.metadata_aggregate(index, &mut [], context)
+    Ok(input
+        .integer_aggregate(index, &mut [], context)?
+        .map(|done| done.rows()))
 }
 
 fn accepts_integer_facts(spec: &Spec) -> bool {
@@ -140,7 +142,7 @@ fn source_totals<'a>(
                     ptype,
                     needs_sum,
                     needs_bounds,
-                    facts: crate::universal_format_io::demanded::IntegerFacts::default(),
+                    facts: IntegerFacts::default(),
                 })?;
                 i
             },
@@ -149,27 +151,17 @@ fn source_totals<'a>(
     if columns.values.is_empty() {
         return Ok(None);
     }
-    let rows = if let Some(rows) = input.metadata_aggregate(index, &mut columns.values, context)? {
+    let Some(done) = input.integer_aggregate(index, &mut columns.values, context)? else {
+        return Ok(None);
+    };
+    let rows = done.rows();
+    if matches!(done, Completion::Metadata(_)) {
         super::add(
             &metrics.metadata_integer_columns,
             columns.values.len() as u64,
         )?;
         super::add(&metrics.metadata_integer_rows, rows)?;
-        rows
-    } else {
-        // A declined footer may already have filled a constant column.
-        // The page reader replaces all facts together, including counts
-        // and referenced extrema when no measure requests a sum.
-        let mut completed = None;
-        input.with_execution(&mut |execution| {
-            completed = execution.consume_integer_pages(index, &mut columns.values, context)?;
-            Ok(())
-        })?;
-        let Some(rows) = completed else {
-            return Ok(None);
-        };
-        rows
-    };
+    }
     Aggregate::from_integer_facts(
         spec,
         rows,

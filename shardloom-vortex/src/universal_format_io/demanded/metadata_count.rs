@@ -17,7 +17,7 @@ impl PreparedColumnarSource {
                 != self
                     .indexed_file_batches
                     .map_or(self.source.row_groups_total, |d| d.total)
-            || (!columns.is_empty() && !self.supports_integer_metadata())
+            || (!columns.is_empty() && !self.direct_integer_fields())
         {
             return Ok(None);
         }
@@ -28,7 +28,8 @@ impl PreparedColumnarSource {
         }
         self.source
             .validate_generation_controlled(context.cancellation())?;
-        let Some((rows, metadata_read_bytes)) = self.physical_count(context)? else {
+        let Some((rows, metadata_read_bytes)) = self.physical_count(columns.is_empty(), context)?
+        else {
             return Ok(None);
         };
         if !columns.is_empty() && !self.complete_integer_metadata(columns, rows, context)? {
@@ -72,7 +73,11 @@ impl PreparedColumnarSource {
 
     /// Only a provider can establish the exact count and charge the
     /// metadata it consumed. Eligibility is checked before this visit.
-    fn physical_count(&self, context: &NativeExecutionContext<'_>) -> Result<Option<(u64, u64)>> {
+    fn physical_count(
+        &self,
+        count_only: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<(u64, u64)>> {
         let mut metadata_read_bytes = self.source.metadata_read_bytes;
         let rows = if let Some(directory) = self.indexed_file_batches {
             // Only the already paid, fully validated message directory
@@ -84,31 +89,33 @@ impl PreparedColumnarSource {
                 .checked_add(directory.bytes)
                 .ok_or_else(|| failed("metadata byte count overflow"))?;
             self.total_selected_rows()
-        } else if self.source.has_column_chunks() {
-            count_files(
+        } else if self
+            .source
+            .files
+            .first()
+            .is_some_and(|file| file.held_facts().is_some())
+        {
+            let Some(rows) = count_files(
                 self.source
-                    .parquet_metadata()
-                    .map(|metadata| metadata.metadata().as_ref()),
+                    .files
+                    .iter()
+                    .map(|file| match file.held_facts() {
+                        Some(held) => held.count(context.cancellation()),
+                        None => Ok(None),
+                    }),
                 context.cancellation(),
             )?
-        } else if self.source.regions == super::source::RegionAccess::Stripes {
-            let mut rows = 0_u64;
-            for file in &self.source.files {
-                context.check_cancelled()?;
-                let metadata = file
-                    .orc
-                    .as_ref()
-                    .ok_or_else(|| failed("ORC metadata owner missing"))?;
-                let Some(count) = metadata.exact_number_of_rows().map_err(failed)? else {
-                    return Ok(None);
-                };
-                rows = add_rows(rows, count)?;
-            }
+            else {
+                return Ok(None);
+            };
             rows
-        } else if matches!(
-            self.source.regions,
-            super::source::RegionAccess::Messages(_)
-        ) {
+        } else if count_only
+            && self
+                .source
+                .files
+                .iter()
+                .all(super::generic::File::has_count_directory)
+        {
             let Some((rows, headers)) = super::ipc::count_files(&self.source.files, context)?
             else {
                 return Ok(None);
@@ -129,17 +136,18 @@ pub(super) fn add_rows(rows: u64, count: u64) -> Result<u64> {
         .ok_or_else(|| failed("metadata count exceeds the unsigned 64-bit result domain"))
 }
 
-fn count_files<'a>(
-    files: impl Iterator<Item = &'a ParquetMetaData>,
+fn count_files(
+    files: impl Iterator<Item = Result<Option<u64>>>,
     cancellation: &CancellationToken,
-) -> Result<u64> {
+) -> Result<Option<u64>> {
     let mut rows = 0_u64;
-    for metadata in files {
+    for count in files {
         cancellation.check()?;
-        rows = add_rows(rows, file_rows(metadata, cancellation)?)?;
+        let Some(count) = count? else { return Ok(None) };
+        rows = add_rows(rows, count)?;
     }
     cancellation.check()?;
-    Ok(rows)
+    Ok(Some(rows))
 }
 
 pub(super) fn file_rows(
@@ -212,13 +220,24 @@ mod tests {
             metadata(i64::MAX, &[i64::MAX]),
             metadata(1, &[1]),
         ];
-        assert_eq!(count_files(files.iter(), &token).unwrap(), u64::MAX);
+        let checked = |metadata: &ParquetMetaData| file_rows(metadata, &token).map(Some);
+        assert_eq!(
+            count_files(files.iter().map(checked), &token).unwrap(),
+            Some(u64::MAX)
+        );
+        assert_eq!(
+            count_files([Ok(Some(9)), Ok(None)].into_iter(), &token).unwrap(),
+            None
+        );
         let extra = metadata(1, &[1]);
         assert!(
-            count_files(files.iter().chain(std::iter::once(&extra)), &token)
-                .unwrap_err()
-                .to_string()
-                .contains("unsigned 64-bit")
+            count_files(
+                files.iter().chain(std::iter::once(&extra)).map(checked),
+                &token
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("unsigned 64-bit")
         );
     }
 

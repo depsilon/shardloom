@@ -287,6 +287,80 @@ fn totals(input: VortexRelationalPlan) -> VortexRelationalPlan {
 }
 
 #[test]
+fn integer_contributions_share_one_completion_and_never_restart_a_committed_reader() {
+    use crate::universal_format_io::demanded::{ContributionFixture, Fault};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    // Keep the held file, projection and result identical. Vary only the
+    // evidence offered by this adapter and the physical block it lends.
+    for (statistics, fault) in [
+        (true, Fault::None),
+        (false, Fault::None),
+        (false, Fault::InvalidCode),
+        (false, Fault::WrongValidity),
+        (false, Fault::Short),
+        (false, Fault::Cancel),
+        (false, Fault::NoCredit),
+    ] {
+        let fixture = Fixture::striped(signed_input(), statistics, 4);
+        let ordinary = prepare(&fixture.path, totals(scan(&fixture.path, None)))
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let probe = Arc::new(ContributionFixture::new(fault));
+        let prepared = prepare_relational_with_schema(policy(), |preparation| {
+            let mut source = LocalColumnarSource::admit(
+                &fixture.path,
+                "orc",
+                &preparation.shared_memory_pool(),
+                &preparation.cancellation_token(),
+            )?;
+            Arc::get_mut(&mut source).unwrap().contributions = Some(Arc::clone(&probe));
+            preparation.register_local_source(
+                DatasetUri::new(fixture.path.display().to_string())?,
+                source,
+            )?;
+            Ok(totals(scan(&fixture.path, None)))
+        })
+        .unwrap();
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        let active = !statistics && fault != Fault::NoCredit;
+        for iteration in 1..=2 {
+            let token = CancellationToken::default();
+            let result = prepared.collect_jsonl(&token);
+            if iteration == 1 && active && fault != Fault::None {
+                let Err(error) = result else {
+                    panic!("committed {fault:?} was ignored")
+                };
+                let expected = match fault {
+                    Fault::InvalidCode => "dictionary code",
+                    Fault::WrongValidity | Fault::Short => "integer population",
+                    Fault::Cancel => "cancel",
+                    _ => unreachable!(),
+                };
+                assert!(
+                    error.to_string().to_lowercase().contains(expected),
+                    "{error}"
+                );
+            } else {
+                let result = result.unwrap();
+                assert_eq!(json_rows(&result), json_rows(&ordinary));
+                let effects = &result.execution.native_io_certificate.side_effects;
+                assert!(!effects.fallback_attempted);
+                assert_eq!(effects.data_read, !statistics);
+            }
+            assert_eq!(
+                probe.started.load(Relaxed),
+                if active { iteration } else { 0 }
+            );
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+        }
+        if active {
+            assert!(probe.codes.load(Relaxed) > 0 && probe.runs.load(Relaxed) > 0);
+        }
+    }
+}
+
+#[test]
 fn exact_integer_metadata_uses_only_complete_agreeing_stripe_and_file_evidence() {
     for mode in [
         "complete",

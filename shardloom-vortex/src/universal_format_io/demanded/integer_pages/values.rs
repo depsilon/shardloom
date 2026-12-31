@@ -2,7 +2,9 @@
 //! Parquet consumes the levels and bounds the codes to the non-null population.
 //! No validity expansion, row coordinates or intermediate values buffer.
 
-use crate::local_primitives::SignedReduction;
+#[cfg(test)]
+use super::super::integer_input::Work;
+use crate::local_primitives::native_integer::Destination;
 use bytes::Bytes;
 use parquet::{
     arrow::physical_values::{ColumnValueDecoder, DictIndexDecoder, DictionaryBlock},
@@ -120,41 +122,6 @@ impl ColumnValueDecoder for Values {
 
     fn skip_values(&mut self, _: usize) -> Result<usize> {
         Err(invalid("complete integer reductions cannot skip input"))
-    }
-}
-
-#[cfg(test)]
-#[derive(Default, Debug, PartialEq, Eq)]
-pub(in super::super) struct Work {
-    pub(in super::super) dictionary_entries: usize,
-    pub(in super::super) codes: usize,
-    pub(in super::super) repeated: usize,
-    pub(in super::super) plain: usize,
-    pub(in super::super) to_plain: usize,
-}
-
-#[cfg(test)]
-impl Work {
-    pub(super) fn merge(&mut self, other: &Self) {
-        self.dictionary_entries += other.dictionary_entries;
-        self.codes += other.codes;
-        self.repeated += other.repeated;
-        self.plain += other.plain;
-        self.to_plain += other.to_plain;
-    }
-}
-
-pub(crate) struct Destination {
-    pub(crate) reduction: SignedReduction,
-    extrema: bool,
-}
-
-impl Destination {
-    pub(super) fn new(extrema: bool) -> Self {
-        Self {
-            reduction: SignedReduction::default(),
-            extrema,
-        }
     }
 }
 

@@ -73,10 +73,10 @@ fn read_mixed(
         facts: IntegerFacts::default(),
     };
     let mut plan = prepared
-        .integer_page_plan(&[column], context)?
+        .bind_integers(&[column], context)?
         .expect("mixed projection");
     plan.cancel_after_rows = cancel_after_rows;
-    let partial = prepared.read_integer_pages(0..prepared.row_group_count(), &plan, context)?;
+    let partial = plan.read(0..prepared.row_group_count(), context)?;
     assert!(
         cancel_after_rows.is_none(),
         "partial output escaped cancellation"

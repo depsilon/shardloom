@@ -1,34 +1,11 @@
 //! Exact facts for complete signed-integer columns. Readers supply physical
 //! evidence. Aggregate selection, arithmetic and output stay in the engine.
 
-use super::{DataType, NativeExecutionContext, PreparedColumnarSource, Result, failed};
+use super::{
+    DataType, IntegerColumn, IntegerFacts, NativeExecutionContext, PreparedColumnarSource, Result,
+    failed,
+};
 use arrow_schema::Field;
-use vortex::array::dtype::PType;
-
-pub(crate) struct IntegerColumn<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) ptype: PType,
-    pub(crate) needs_sum: bool,
-    pub(crate) needs_bounds: bool,
-    pub(crate) facts: IntegerFacts,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct IntegerFacts {
-    pub(crate) count: u64,
-    pub(crate) bounds: Option<(i64, i64)>,
-    pub(crate) sum: Option<i128>,
-}
-
-impl Default for IntegerFacts {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            bounds: None,
-            sum: Some(0),
-        }
-    }
-}
 
 impl IntegerFacts {
     /// Both extrema must occur. A missing sum is recoverable only for a
@@ -70,26 +47,11 @@ impl IntegerFacts {
         }
         Some(Self { count, bounds, sum })
     }
-
-    pub(crate) fn merge(&mut self, part: Self) -> Option<()> {
-        self.count = self.count.checked_add(part.count)?;
-        if let Some((lo, hi)) = part.bounds {
-            self.bounds = Some(
-                self.bounds
-                    .map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))),
-            );
-        }
-        // A checked u64 population of signed i64 values fits in i128.
-        self.sum = self.sum.zip(part.sum).map(|(a, b)| a + b);
-        Some(())
-    }
 }
 
 impl PreparedColumnarSource {
-    pub(super) fn supports_integer_metadata(&self) -> bool {
-        (self.source.physical_parquet
-            || self.source.regions == super::source::RegionAccess::Stripes)
-            && self.source.table.is_none()
+    pub(super) fn direct_integer_fields(&self) -> bool {
+        self.source.table.is_none()
             && self.source.schema_discovery_read_bytes == 0
             && self
                 .source
@@ -119,15 +81,7 @@ impl PreparedColumnarSource {
                 return Ok(false);
             }
             let field = self.source.schema.field(index);
-            if !field.metadata().is_empty()
-                || !matches!(
-                    (field.data_type(), column.ptype),
-                    (DataType::Int8, PType::I8)
-                        | (DataType::Int16, PType::I16)
-                        | (DataType::Int32, PType::I32)
-                        | (DataType::Int64, PType::I64)
-                )
-            {
+            if !column.matches_field(field) {
                 return Ok(false);
             }
             let mut total = IntegerFacts::default();
@@ -137,19 +91,13 @@ impl PreparedColumnarSource {
                 if file.schema.field_with_name(column.name).ok() != Some(field) {
                     return Ok(false);
                 }
-                let part = if let Some(metadata) = &file.orc {
-                    super::orc::integer_facts(metadata, field, context.cancellation())?
-                } else if let Some(metadata) = &file.parquet {
-                    super::statistics::integer_facts(
-                        metadata,
-                        field,
-                        column.needs_sum,
-                        context.cancellation(),
-                    )?
-                } else {
+                let Some(held) = file.held_facts() else {
                     return Ok(false);
                 };
-                let Some(part) = part else { return Ok(false) };
+                let Some(part) = held.integer(field, column.needs_sum, context.cancellation())?
+                else {
+                    return Ok(false);
+                };
                 if column.needs_sum && part.sum.is_none() {
                     return Ok(false);
                 }

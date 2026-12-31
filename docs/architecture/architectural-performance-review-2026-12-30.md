@@ -1052,6 +1052,38 @@ and [physical reader controls](../../shardloom-vortex/src/local_primitive_relati
 These are architectural and correctness results with no separate
 performance attribution.
 
+#### One scalar integer input
+
+The [relational producer](../../shardloom-vortex/src/local_primitive_relational_batch_integer.rs)
+claims an eligible independent input once. Complete counts and column
+statistics have priority. A name-aligned file must prove every requested
+field. An unavailable fact cannot be mixed into subsequent contributions.
+A [bound input](../../shardloom-vortex/src/universal_format_io/demanded/integer_input.rs)
+ties the ordered physical slots to a complete, unfiltered generation.
+Existing native coverage wins. Denied optional credit leaves the ordinary
+native producer unopened. A committed error ends the request.
+
+The reader owns the projection mask, page and definition decoders, borrowed
+dictionary and compressed chunks. The common
+[destinations](../../shardloom-vortex/src/local_primitives/native_integer.rs)
+check logical and valid counts against contributions, reject missing
+required values and validate every range before ordered merging. The
+memory grant includes those destinations, the binding and the peak
+physical workspace. Existing native arrays, weighted runs, original codes
+and ordinary signed values use the same exact integer state. Aliases and
+COUNT, SUM, AVG, MIN and MAX finish through native scalar finalization.
+
+The [independent test adapter](../../shardloom-vortex/src/universal_format_io/demanded/integer_input/fixture.rs)
+reads real held stripes, supplies borrowed runs and nullable codes, and
+leaves SQL and scheduling to the engine. Its [relational request controls](../../shardloom-vortex/src/local_primitive_relational_source_demand_integer_facts_tests.rs)
+compare against ordinary intake, verify exact metadata precedence, deny
+credit, corrupt a later code, change validity and extent, cancel and reuse
+the prepared source with the original reservation. This fixture makes no
+claim about production ORC dictionary access. Production Parquet coverage
+includes original IDs, V1 and V2 pages, mixed encodings, dictionary resets
+and tight grants. The 117 focused checks and release-feature Clippy passed.
+No additional timing or reduction in compressed I/O is claimed.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

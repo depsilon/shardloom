@@ -43,11 +43,15 @@ mod evidence;
 mod generic;
 pub(crate) use generic::decoder::ExactPayload;
 mod independent;
+mod integer_input;
 mod integer_metadata;
-pub(crate) mod integer_pages;
+mod integer_pages;
+#[cfg(test)]
+pub(crate) use integer_input::fixture::{ContributionFixture, Fault};
+pub(crate) use integer_input::{IntegerInput, IntegerPartial};
 mod ipc;
 mod metadata_count;
-pub(crate) use integer_metadata::{IntegerColumn, IntegerFacts};
+use crate::local_primitives::native_integer::{IntegerColumn, IntegerFacts};
 mod parquet_decoder;
 mod parquet_reader;
 use parquet_decoder::Decoder;

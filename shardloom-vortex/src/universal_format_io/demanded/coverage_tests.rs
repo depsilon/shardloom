@@ -488,11 +488,11 @@ fn read_integer_input(
         })
         .collect::<Vec<_>>();
     let plan = prepared
-        .integer_page_plan(&columns, context)?
+        .bind_integers(&columns, context)?
         .expect("complete integer projection");
-    let partial = prepared.read_integer_pages(0..prepared.row_group_count(), &plan, context)?;
-    for (&slot, out) in plan.slots.values.iter().zip(&partial.totals.values) {
-        let name = names[slot];
+    let partial = plan.read(0..prepared.row_group_count(), context)?;
+    for (slot, out) in plan.slots.values.iter().zip(&partial.totals.values) {
+        let name = names[slot.column];
         let values = (0..fixture.rows).filter_map(|i| match name {
             "a" => Some(i64::try_from(i).unwrap()),
             "b" if i.is_multiple_of(7) => None,
@@ -681,7 +681,7 @@ fn integer_pages_yield_to_partial_coverage_and_tight_grants() {
                 } else {
                     None
                 };
-                let admitted = prepared.integer_page_plan(&columns, ctx)?.is_some();
+                let admitted = prepared.bind_integers(&columns, ctx)?.is_some();
                 drop(grant);
                 assert_eq!(pool.snapshot().reserved_bytes, before);
                 Ok(admitted)

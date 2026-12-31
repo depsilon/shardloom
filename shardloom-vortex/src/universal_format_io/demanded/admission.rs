@@ -328,6 +328,8 @@ fn admit_collection(
         files.push(file);
     }
     let source = Arc::new(LocalColumnarSource {
+        #[cfg(test)]
+        contributions: None,
         collection,
         invalidated: AtomicBool::new(false),
         physical_parquet,

@@ -481,7 +481,7 @@ impl<'a> Aggregate<'a> {
     pub(super) fn from_integer_facts(
         spec: &'a Spec,
         rows: u64,
-        columns: &[crate::universal_format_io::demanded::IntegerColumn<'_>],
+        columns: &[crate::local_primitives::native_integer::IntegerColumn<'_>],
         slots: &[Option<usize>],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
@@ -506,32 +506,7 @@ impl<'a> Aggregate<'a> {
                 add_count(state, rows)?;
                 continue;
             };
-            let facts = columns[*slot].facts;
-            match measure.function {
-                Function::Count => add_count(state, facts.count)?,
-                Function::Sum | Function::Avg => {
-                    state.count = facts.count;
-                    state.sum = NumericAggregateSum::exact_integer(
-                        facts
-                            .sum
-                            .ok_or_else(|| failed("absent exact integer sum"))?,
-                    );
-                }
-                Function::Min | Function::Max => {
-                    state.extreme = facts.bounds.map(|(lo, hi)| {
-                        let value = if measure.function == Function::Min {
-                            lo
-                        } else {
-                            hi
-                        };
-                        match u64::try_from(value) {
-                            Ok(n) => Cell::NonnegativeInteger(n),
-                            Err(_) => Cell::NegativeInteger(value),
-                        }
-                    });
-                }
-                _ => return Err(failed("unsupported integer metadata measure")),
-            }
+            SignedReduction::apply_facts(columns[*slot].facts, state, measure.function)?;
         }
         Ok(aggregate)
     }

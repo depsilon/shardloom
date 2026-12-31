@@ -68,13 +68,8 @@ impl LocalColumnarSource {
         let mut rows = 0_u64;
         for file in &self.files {
             cancellation.check()?;
-            let count = if let Some(metadata) = &file.parquet {
-                Some(super::metadata_count::file_rows(
-                    metadata.metadata(),
-                    cancellation,
-                )?)
-            } else if let Some(metadata) = &file.orc {
-                metadata.exact_number_of_rows().map_err(failed)?
+            let count = if let Some(held) = file.held_facts() {
+                held.count(cancellation)?
             } else {
                 file.text.as_ref().map(|text| text.rows() as u64)
             };
@@ -85,7 +80,54 @@ impl LocalColumnarSource {
     }
 }
 
+/// A provider lends already validated metadata; a name-mapped projection
+/// still needs to prove each field against every file in the collection.
+#[derive(Clone, Copy)]
+pub(super) enum HeldFacts<'a> {
+    Chunks(&'a super::ArrowReaderMetadata),
+    Stripes(&'a orc_rust::reader::metadata::FileMetadata),
+}
+
+impl HeldFacts<'_> {
+    pub(super) fn count(self, cancellation: &CancellationToken) -> Result<Option<u64>> {
+        match self {
+            Self::Chunks(metadata) => {
+                super::metadata_count::file_rows(metadata.metadata(), cancellation).map(Some)
+            }
+            Self::Stripes(metadata) => metadata.exact_number_of_rows().map_err(failed),
+        }
+    }
+
+    pub(super) fn integer(
+        self,
+        field: &arrow_schema::Field,
+        needs_sum: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<super::IntegerFacts>> {
+        match self {
+            Self::Chunks(metadata) => {
+                super::statistics::integer_facts(metadata, field, needs_sum, cancellation)
+            }
+            Self::Stripes(metadata) => super::orc::integer_facts(metadata, field, cancellation),
+        }
+    }
+}
+
 impl File {
+    pub(super) fn held_facts(&self) -> Option<HeldFacts<'_>> {
+        self.parquet
+            .as_ref()
+            .map(HeldFacts::Chunks)
+            .or_else(|| self.orc.as_deref().map(HeldFacts::Stripes))
+    }
+
+    pub(super) fn has_count_directory(&self) -> bool {
+        self.ipc
+            .as_ref()
+            .and_then(|m| m.independent_batches())
+            .is_some()
+    }
+
     /// Admission validated the ORC footer against the stripes. Parquet
     /// keeps a separate declared file count. Never visit the footer again
     /// to qualify a scan for an optional delivery window.

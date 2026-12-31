@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Bind physical contributions to exact aggregate state
+
+Series 3 now has one source admission and completion for exact scalar
+integer inputs. Reader-specific masks and page state stay in the adapter.
+An independent test provider exercises the same bound contribution,
+validation, failure, cancellation and memory recovery path. All 117 focused
+checks and release-feature Clippy passed. See the [decision and controls](architectural-performance-review-2026-12-30.md#one-scalar-integer-input).
+The benchmark history and the remaining inheritance checks stay open.
+
 #### December 31, 2026 — Bind population and budget the actual consumer
 
 The [range and source controls](architectural-performance-review-2026-12-30.md#source-extent-and-live-ownership)

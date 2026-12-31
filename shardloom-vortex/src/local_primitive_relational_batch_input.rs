@@ -15,12 +15,8 @@ use crate::vortex_ingest::ArrowCopyReasons;
 mod ranked;
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-#[path = "local_primitive_relational_batch_metadata_count.rs"]
-mod metadata_count;
-
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-#[path = "local_primitive_relational_batch_integer_pages.rs"]
-mod integer_pages;
+#[path = "local_primitive_relational_batch_integer.rs"]
+mod integer;
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_batch_parallel.rs"]
@@ -619,15 +615,15 @@ pub(super) trait Input {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn delivering_resident_replay(&self, index: usize) -> bool;
 
-    /// Complete an eligible owned source without opening its payload reader.
+    /// Complete exact scalar input with metadata or admitted block contributions.
     /// A schema or producer row hint cannot supply this capability.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    fn metadata_aggregate(
+    fn integer_aggregate(
         &self,
         index: usize,
-        columns: &mut [crate::universal_format_io::demanded::IntegerColumn<'_>],
+        columns: &mut [crate::local_primitives::native_integer::IntegerColumn<'_>],
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<u64>>;
+    ) -> Result<Option<crate::local_primitives::native_integer::Completion>>;
 
     fn run(
         &self,
@@ -1500,13 +1496,13 @@ fn verify_released(
 
 impl Input for Execution<'_, '_> {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    fn metadata_aggregate(
+    fn integer_aggregate(
         &self,
         index: usize,
-        columns: &mut [crate::universal_format_io::demanded::IntegerColumn<'_>],
+        columns: &mut [crate::local_primitives::native_integer::IntegerColumn<'_>],
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<u64>> {
-        self.consume_metadata(index, columns, context)
+    ) -> Result<Option<crate::local_primitives::native_integer::Completion>> {
+        self.consume_integer(index, columns, context)
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]

@@ -103,8 +103,8 @@ impl SignedReduction {
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(crate) fn facts(self) -> crate::universal_format_io::demanded::IntegerFacts {
-        crate::universal_format_io::demanded::IntegerFacts {
+    pub(crate) fn facts(self) -> crate::local_primitives::native_integer::IntegerFacts {
+        crate::local_primitives::native_integer::IntegerFacts {
             count: self.total.count,
             bounds: self.bounds,
             sum: Some(self.total.sum),
@@ -264,6 +264,31 @@ impl SignedReduction {
             counts.encoded_integer_values += result.total.count;
         });
         Ok(Some(result))
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn apply_facts(
+        facts: crate::local_primitives::native_integer::IntegerFacts,
+        state: &mut State,
+        function: Function,
+    ) -> Result<()> {
+        let sum = match function {
+            Function::Sum | Function::Avg => facts
+                .sum
+                .ok_or_else(|| failed("absent exact integer sum"))?,
+            Function::Min | Function::Max if facts.count != 0 && facts.bounds.is_none() => {
+                return Err(failed("absent exact integer bounds"));
+            }
+            _ => 0,
+        };
+        Self {
+            total: IntegerTotal {
+                count: facts.count,
+                sum,
+            },
+            bounds: facts.bounds,
+        }
+        .apply(state, function)
     }
 
     fn apply(self, state: &mut State, function: Function) -> Result<()> {

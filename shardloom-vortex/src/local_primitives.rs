@@ -218,6 +218,14 @@ mod native_relational_aggregate;
     unix
 ))]
 pub(crate) use native_relational_aggregate::SignedReduction;
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
+#[path = "local_primitives/native_integer.rs"]
+pub(crate) mod native_integer;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_relational_aggregate_kind.rs"]
 mod native_relational_aggregate_kind;
