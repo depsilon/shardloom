@@ -42,9 +42,10 @@ def fixtures(test, root):
              for name in FORMATS}
     parquet.write_table(table, paths["parquet"], row_group_size=17, use_dictionary=True)
     orc.write_table(table, paths["orc"])
-    with paths["arrow-ipc"].open("wb") as stream:
-        with test.pa.ipc.new_file(stream, schema) as writer:
-            writer.write_table(table, max_chunksize=17)
+    with test.pa.ipc.new_file(str(paths["arrow-ipc"]), schema) as writer:
+        writer.write_table(table, max_chunksize=17)
+    with test.pa.ipc.new_stream(str(root / "stream.arrow"), schema) as writer:
+        writer.write_table(table, max_chunksize=17)
     for name, delimiter in (("csv", ","), ("tsv", "\t")):
         with paths[name].open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=schema.names, delimiter=delimiter)
@@ -63,6 +64,12 @@ def fixtures(test, root):
     finally:
         owner.close()
     return paths, rows
+
+
+def input_variants(paths):
+    # One format declaration. Only the physical IPC file has a directory.
+    yield from paths.items()
+    yield "arrow-ipc", paths["arrow-ipc"].with_name("stream.arrow")
 
 
 def declaration(test, sl, client, path, peer=None):
@@ -221,7 +228,7 @@ def check_projection(test):
         client = sl.ShardLoomClient(transport="native", memory_bytes=memory, max_parallelism=lanes)
         try:
             expr = test.native.Expression
-            for name, path in paths.items():
+            for name, path in input_variants(paths):
                 source = sl.read(path, client=client)
                 relation = test.native.Relation.scan(str(path))
                 for output, hidden, predicate, typed, wanted in (
@@ -230,7 +237,7 @@ def check_projection(test):
                     ("payload", "n", "n >= 120", expr.column("n") >= expr.literal(120),
                      [row["payload"] for row in rows if row["n"] >= 120]),
                 ):
-                    with test.subTest(format=name, output=output, hidden=hidden):
+                    with test.subTest(format=name, source=path.name, output=output, hidden=hidden):
                         frame = source.filter(predicate).select(output).sort(output)
                         projected = relation.filter(typed).project([(output, expr.column(output))])
                         ordered = projected.sort([(output, False, None)])
@@ -270,12 +277,12 @@ def check_matrix(test):
             owner = test.native.Session(test.native.ExecutionResources(memory, lanes))
             client = sl.ShardLoomClient(transport="native", memory_bytes=memory, max_parallelism=lanes)
             try:
-                for name, path in paths.items():
+                for name, path in input_variants(paths):
                     for mixed in (False, True):
                         frame, relation, statement = declaration(test, sl, client, path,
                             paths["vortex"] if mixed else None)
                         expected = sorted(wanted * (2 if mixed else 1), key=lambda row: row["n"])
-                        with test.subTest(memory=memory, lanes=lanes, input=name, mixed=mixed):
+                        with test.subTest(memory=memory, lanes=lanes, input=name, source=path.name, mixed=mixed):
                             tables = test.all_surfaces(frame, relation, statement, checks(memory, lanes),
                                 file_binding=(path, name), execution_session=owner, resources=(memory, lanes))
                             test.assertEqual(len(tables), 5)
