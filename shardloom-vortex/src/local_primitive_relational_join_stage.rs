@@ -49,7 +49,7 @@ struct Build<'a> {
     input: JoinBuildInput,
     filters: &'a mut join_probe::Filters,
     restriction: Option<&'a super::group_domain::Restriction>,
-    hold: bool,
+    deferred: Option<CountTarget>,
     #[cfg(test)]
     cost: join_cost::Node,
 }
@@ -309,7 +309,7 @@ impl Execution<'_, '_, '_> {
             input: build_input,
             filters: &mut filters,
             restriction,
-            hold: deferred.is_some(),
+            deferred,
             #[cfg(test)]
             cost,
         };
@@ -355,31 +355,6 @@ impl Execution<'_, '_, '_> {
         })
     }
 
-    // Keep intake, validation and detachment in the regular build owner.
-    // An aggregate may choose its index only after observing filtered rows.
-    pub(super) fn hold_records<'a>(
-        &self,
-        left: &Node,
-        right: &Node,
-        spec: &'a Spec,
-    ) -> Result<Join<'a>> {
-        let mut join = Join::bound(spec, &left.fields, self.context.memory())?;
-        let input = self.prepared.join_build_input(&join, right, self.metrics);
-        self.populate(
-            &mut join,
-            Build {
-                right,
-                input,
-                filters: &mut join_probe::Filters::default(),
-                restriction: None,
-                hold: true,
-                #[cfg(test)]
-                cost: cost_node(spec),
-            },
-        )?;
-        Ok(join)
-    }
-
     fn populate(&self, join: &mut Join<'_>, build: Build<'_>) -> Result<()> {
         let Self {
             prepared,
@@ -393,14 +368,14 @@ impl Execution<'_, '_, '_> {
             input: build_input,
             filters,
             restriction,
-            hold,
+            deferred,
             #[cfg(test)]
             cost,
         } = build;
         let (domain, retained) = super::group_domain::Restriction::for_build(restriction);
         context.check_cancelled()?;
         let probes = std::mem::take(&mut filters.build);
-        if !hold
+        if deferred.is_none()
             && domain.is_none()
             && !filters.requires_build_callback()
             && self.try_parallel_build(build_input, right, join, &probes, retained)?
@@ -440,7 +415,7 @@ impl Execution<'_, '_, '_> {
                     held
                 };
                 let array = filters.select(&right.fields, array, context)?;
-                if hold {
+                if deferred.is_some() {
                     join.hold_build(array, context)?;
                 } else if !array.is_empty() {
                     join.build(array, context, batch_rows)?;

@@ -154,24 +154,6 @@ impl Join<'_> {
         Ok(start..end)
     }
 
-    /// A detail prefix exceeded its allowance. Seal the retained records
-    /// once, including the ordinary ordered proof or a complete hash build.
-    pub(in crate::local_primitives) fn index_held(
-        &mut self,
-        left: &[(String, DType)],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        self.index_retained(0..self.right.rows(), context, |prefix, table| {
-            for (start, batch) in table.batches() {
-                if !prefix.extend(batch, start, start + batch.array.len(), context)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        })?;
-        self.finish_build(Some(left), context)
-    }
-
     /// A reversal or NULL invalidates the whole unpublished prefix. After
     /// switching to the exact index, insert only newly retained batches.
     pub(super) fn index_retained(

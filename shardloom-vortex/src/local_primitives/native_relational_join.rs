@@ -82,9 +82,6 @@ mod matches;
 mod witnesses;
 pub(super) use matches::{BuildRows, DimensionMap, MatchEvent, NullableBuild};
 pub(super) use witnesses::probe_domain;
-#[path = "native_relational_join_weighted.rs"]
-mod weighted;
-pub(super) use weighted::{Conditions, Matches as WeightedMatches};
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_join_spill.rs"]
 pub(super) mod spill;

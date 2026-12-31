@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 weighted conditional joins on December 30
+
+- [x] [Series 2 item 3, G235](../benchmarks/overall-workload-2026-12-22/shared-weighted-conditional-joins/README.md).
+  The independent Q12 control indexed 23,651 keys instead of 1,220,000
+  on three inputs. The large side still needed a full set of lookups.
+  All 192 independent answers matched. The Parquet Q12 engine clock
+  rose by 36.031 ms.
+  The 111 Parquet workflows rose by 86.086 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 group identity on repeated matches on December 30
 
 - [x] [Series 2 item 2, G234](../benchmarks/overall-workload-2026-12-22/shared-probe-group-identity/README.md).

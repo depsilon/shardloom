@@ -519,6 +519,13 @@ a real group when both contributions are zero. Reject broad domains,
 order dependence and unaffordable maps. Count avoided index entries
 and pair visits against map updates and the reverse scan.
 
+[Drop G235](../benchmarks/overall-workload-2026-12-22/shared-weighted-conditional-joins/README.md). The independent Q12 control reduced 1,220,000
+indexed keys to 23,651 for three inputs. The original build was already
+ordered. Holding the large side and testing every row against the
+detail domain cost more on every admitted Q12 input. The 192 renamed
+answers matched. Keep this direction closed without a way to avoid
+the full reverse probe.
+
 ### 4. Ordered decimal predicates
 
 Extend [Boolean result words](../benchmarks/overall-workload-2026-12-22/shared-boolean-result-words/README.md)
