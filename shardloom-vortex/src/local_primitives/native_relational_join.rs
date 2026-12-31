@@ -76,6 +76,7 @@ mod output;
 #[path = "native_relational_join_probe.rs"]
 mod probe;
 use output::Coverage;
+pub(super) use probe::visit_rows;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
 #[path = "native_relational_join_witnesses.rs"]
@@ -129,6 +130,12 @@ impl<'a> Summary<'a> {
             Self::Counts(counts) => Summary::Counts(counts),
         }
     }
+}
+
+enum Handoff<'a> {
+    Values,
+    Before(&'a Join<'a>, &'a mut Pairs),
+    After(&'a [SourceRow]),
 }
 
 pub(super) struct Join<'a> {
@@ -515,7 +522,7 @@ impl<'a> Join<'a> {
             self.integer
                 .prepare_once(&self.spec, &self.right, &self.index, &left, context)?;
         }
-        self.probe(&left, context, batch_rows, consume)
+        self.probe(&left, context, batch_rows, Handoff::Values, consume)
     }
 
     pub(super) fn consume_shared(
@@ -531,7 +538,47 @@ impl<'a> Join<'a> {
             ));
         }
         let left = Batch::new(array, &self.spec.left_keys, context)?;
-        self.probe(&left, context, batch_rows, consume)
+        self.probe(&left, context, batch_rows, Handoff::Values, consume)
+    }
+
+    /// Only lend positions from this exact sealed parent. A page from a
+    /// different generation with the same shape must still probe by value.
+    fn can_supply_prefix(&self, next: &Join<'_>) -> bool {
+        next.index.suffixes().is_some_and(|suffixes| {
+            self.lends_unrestricted_positions()
+                && self.spec.unique_inner(&self.index)
+                && self.index.runs().is_some_and(|runs| suffixes.follows(runs))
+        })
+    }
+
+    /// The caller checked that no projection or filter separates the
+    /// stages. A decline returns the complete input before any work.
+    pub(super) fn try_adjacent(
+        &self,
+        next: &Join<'_>,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<Option<ArrayRef>> {
+        if !self.can_supply_prefix(next) || batch_rows == 0 {
+            return Ok(Some(array));
+        }
+        // For a membership-only parent the second row buffer is optional.
+        // Reserve both together or let the normal probe elide coordinates.
+        let Some(mut pairs) = Pairs::try_adjacent(batch_rows.min(array.len()), context.memory())?
+        else {
+            return Ok(Some(array));
+        };
+        let left = Batch::new(array, &self.spec.left_keys, context)?;
+        self.probe(
+            &left,
+            context,
+            batch_rows,
+            Handoff::Before(next, &mut pairs),
+            consume,
+        )?;
+        Ok(None)
     }
 
     fn lookup(
@@ -586,18 +633,47 @@ impl<'a> Join<'a> {
         left: &Batch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
+        handoff: Handoff<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<u64> {
         if self.counts().is_some() {
             return Err(failed("summarized join cannot emit individual matches"));
         }
         let integer = self.integer.probe(left)?;
-        // Skip build ordinals only with an exact, unique directory and no
-        // requested or validation-only build columns.
         let probe_only = integer.is_some()
             && self.spec.unique_inner(&self.index)
             && !self.spec.needs_build_columns();
-        let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
+        let mut owned;
+        let (pairs, next, coordinates) = match handoff {
+            Handoff::Before(next, pairs) => (pairs, Some(next), probe::Coordinates::Rows),
+            Handoff::After(rows) => {
+                owned = Pairs::new(batch_rows, context.memory())?;
+                (&mut owned, None, probe::Coordinates::Parent(rows))
+            }
+            Handoff::Values => {
+                owned = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
+                (
+                    &mut owned,
+                    None,
+                    probe::Coordinates::from_probe_only(probe_only),
+                )
+            }
+        };
+        let mut deliver = |array, positions: &[SourceRow]| {
+            if let Some(next) = next {
+                let page = Batch::new(array, &next.spec.left_keys, context)?;
+                next.probe(
+                    &page,
+                    context,
+                    batch_rows,
+                    Handoff::After(positions),
+                    consume,
+                )
+                .map(|_| ())
+            } else {
+                consume(array)
+            }
+        };
         let mut written = 0;
         let mut selection = self.paired_probe(&left.array, context)?;
         let mut emit = |row, right| {
@@ -614,14 +690,14 @@ impl<'a> Join<'a> {
             }
             pairs.push(Some(row), right, context)?;
             if pairs.len() == pairs.limit {
-                self.select_output(&left.array, &mut pairs, context)?;
-                self.spec.flush(
+                self.select_output(&left.array, pairs, context)?;
+                self.spec.flush_page(
                     &self.right,
                     Some(&left.array),
-                    &mut pairs,
+                    pairs,
                     &mut written,
                     context,
-                    consume,
+                    &mut deliver,
                 )?;
             }
             Ok(())
@@ -636,18 +712,18 @@ impl<'a> Join<'a> {
                 0..left.array.len(),
                 context,
                 integer.as_ref(),
-                probe_only,
+                coordinates,
                 &mut |event| event.pairs(&mut emit),
             )?;
         }
-        self.select_output(&left.array, &mut pairs, context)?;
-        self.spec.flush(
+        self.select_output(&left.array, pairs, context)?;
+        self.spec.flush_page(
             &self.right,
             Some(&left.array),
-            &mut pairs,
+            pairs,
             &mut written,
             context,
-            consume,
+            &mut deliver,
         )?;
         context.check_cancelled()?;
         Ok(written)
@@ -742,6 +818,25 @@ impl Spec {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        self.flush_page(
+            right_table,
+            left,
+            pairs,
+            written,
+            context,
+            &mut |array, _| consume(array),
+        )
+    }
+
+    fn flush_page(
+        &self,
+        right_table: &Table,
+        left: Option<&ArrayRef>,
+        pairs: &mut Pairs,
+        written: &mut u64,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut dyn FnMut(ArrayRef, &[SourceRow]) -> Result<()>,
+    ) -> Result<()> {
         if pairs.len() == 0 {
             return Ok(());
         }
@@ -783,7 +878,7 @@ impl Spec {
         pairs: &mut Pairs,
         written: &mut u64,
         context: &NativeExecutionContext<'_>,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+        consume: &mut dyn FnMut(ArrayRef, &[SourceRow]) -> Result<()>,
         mut right_column: impl FnMut(&str, &DType, &[SourceRow], bool) -> Result<Option<ArrayRef>>,
     ) -> Result<()> {
         let rows = pairs.len();
@@ -876,7 +971,7 @@ impl Spec {
         let downstream = super::native_relational_join_cost::scope(
             super::native_relational_join_cost::Phase::Downstream,
         );
-        consume(array)?;
+        consume(array, &pairs.right.values)?;
         #[cfg(test)]
         drop(downstream);
         context.check_cancelled()?;
@@ -924,6 +1019,25 @@ pub(super) struct Pairs {
 impl Pairs {
     fn new(limit: usize, memory: &LiveMemoryPool) -> Result<Self> {
         Self::for_output(limit, memory, false)
+    }
+
+    fn try_adjacent(limit: usize, memory: &LiveMemoryPool) -> Result<Option<Self>> {
+        if limit == 0 {
+            return Ok(None);
+        }
+        let bytes = super::native_capacity::bytes::<[SourceRow; 2]>(limit)?;
+        if !super::native_capacity::has_headroom(memory, bytes) {
+            return Ok(None);
+        }
+        let Some(mut grant) = memory.try_reserve(bytes)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            limit,
+            left: ReservedVec::from_admitted(grant.split(bytes / 2)?, limit)?,
+            right: ReservedVec::from_admitted(grant, limit)?,
+            probe_prefix: None,
+        }))
     }
 
     fn for_output(limit: usize, memory: &LiveMemoryPool, probe_only: bool) -> Result<Self> {

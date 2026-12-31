@@ -33,6 +33,8 @@ mod output_tests;
 
 #[path = "native_relational_join_integer_tests.rs"]
 mod integer_tests;
+#[path = "native_relational_join_suffix_tests.rs"]
+mod suffix_tests;
 
 #[test]
 fn carried_domains_borrow_the_sealed_key_and_preserve_unrelated_selection() {

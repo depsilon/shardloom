@@ -61,6 +61,26 @@ impl BuildRange {
 }
 
 impl Join<'_> {
+    /// A declined layout has published nothing. Release its entire grant
+    /// before indexing the already validated batches in encounter order.
+    pub(in crate::local_primitives) fn index_by_prefix(
+        &mut self,
+        prefix: super::super::native_relational_index::Prefix,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.join_retained_right_rows += self.right.rows() as u64;
+        });
+        if let Some(index) = prefix.complete(&self.right, context)? {
+            self.index.seal_suffixes(index)?;
+            self.build_finished = true;
+            Ok(())
+        } else {
+            self.hash_from(0, context)
+        }
+    }
+
     pub(in crate::local_primitives) fn range_keys(
         &self,
         fields: &[(String, DType)],

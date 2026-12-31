@@ -77,7 +77,8 @@ pub(in super::super) enum JoinKeys {
 #[derive(Default)]
 pub(super) struct State {
     sealed: bool,
-    pub(super) consecutive_rows: usize,
+    /// Unique keys stored in encounter order with no omitted build rows.
+    pub(super) identity_rows: usize,
     filter: Option<Arc<ProbeMembership>>,
     directory: Directory,
     work: NativeJoinWork,
@@ -96,6 +97,7 @@ enum Directory {
     Empty,
     Building(super::integer::BuildSlots),
     Sealed(Hot),
+    Suffixes(super::Suffixes),
 }
 
 struct Range {
@@ -110,6 +112,33 @@ struct Hot {
 }
 
 impl RowIndex {
+    pub(in super::super) fn suffixes(&self) -> Option<&super::Suffixes> {
+        match &self.adaptive.directory {
+            Directory::Suffixes(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// These entries are already exact physical coordinates. They have
+    /// neither hash entries nor a scan filter over the complete pair.
+    pub(in super::super) fn seal_suffixes(&mut self, index: super::Suffixes) -> Result<()> {
+        self.ensure_building()?;
+        if self.unique_rows() != 0 || index.len() == 0 {
+            return Err(failed());
+        }
+        let rows = index.len();
+        let mut work = NativeJoinWork::default();
+        work.runtime_filter.build_keys = rows as u64;
+        self.adaptive = State {
+            sealed: true,
+            identity_rows: rows,
+            directory: Directory::Suffixes(index),
+            work,
+            ..Default::default()
+        };
+        Ok(())
+    }
+
     pub(in super::super) fn admit_build_slots(
         &mut self,
         key: &super::super::native_relational_keys::KeyColumn,
@@ -301,7 +330,7 @@ impl RowIndex {
             {
                 return Err(failed());
             }
-            state.consecutive_rows = rows;
+            state.identity_rows = rows;
             work.runtime_filter.consecutive_builds = 1;
             rows
         } else {
@@ -391,7 +420,7 @@ impl RowIndex {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Option<Arc<ProbeMembership>>> {
-        if self.unique_rows() == 0 {
+        if self.unique_rows() == 0 || self.suffixes().is_some() {
             return Ok(None);
         }
         // Sixteen bits per distinct key, rounded up to a power of two words.

@@ -50,6 +50,7 @@ struct Build<'a> {
     filters: &'a mut join_probe::Filters,
     restriction: Option<&'a super::group_domain::Restriction>,
     deferred: Option<CountTarget>,
+    prefix: Option<crate::local_primitives::native_relational_index::Prefix>,
     #[cfg(test)]
     cost: join_cost::Node,
 }
@@ -304,7 +305,10 @@ impl Execution<'_, '_, '_> {
         drop(setup_cost);
         #[cfg(test)]
         let build_input_cost = cost.scope(JoinPhase::BuildInput);
+        let (domain, _) = super::group_domain::Restriction::for_build(restriction);
+        let prefix = domain.and_then(|domain| domain.prefix(left, right, spec));
         let build = Build {
+            prefix,
             right,
             input: build_input,
             filters: &mut filters,
@@ -364,6 +368,7 @@ impl Execution<'_, '_, '_> {
             parameter,
         } = *self;
         let Build {
+            prefix,
             right,
             input: build_input,
             filters,
@@ -415,14 +420,18 @@ impl Execution<'_, '_, '_> {
                     held
                 };
                 let array = filters.select(&right.fields, array, context)?;
-                if deferred.is_some() {
+                if deferred.is_some() || prefix.is_some() {
                     join.hold_build(array, context)?;
                 } else if !array.is_empty() {
                     join.build(array, context, batch_rows)?;
                 }
                 Ok(())
             },
-        )
+        )?;
+        if let Some(prefix) = prefix {
+            join.index_by_prefix(prefix, context)?;
+        }
+        Ok(())
     }
 
     /// Check the entire probe side before consuming a single-use build.

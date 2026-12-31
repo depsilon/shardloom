@@ -104,7 +104,7 @@ pub(in crate::local_primitives) fn run(
                 pairs,
                 &mut report.output_rows,
                 context,
-                &mut delivered,
+                &mut |array, _| delivered(array),
                 |name, dtype, rows, retained| {
                     let order = match &selection {
                         Some(order) => order,

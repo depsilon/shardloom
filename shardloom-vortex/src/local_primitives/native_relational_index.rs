@@ -20,6 +20,10 @@ pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership}
 #[path = "native_relational_index_integer.rs"]
 pub(super) mod integer;
 
+#[path = "native_relational_index_suffix.rs"]
+mod suffix;
+pub(super) use suffix::{Prefix, Suffixes};
+
 #[path = "native_relational_index_positions.rs"]
 mod positions;
 pub(in crate::local_primitives) use positions::{Parts as PositionParts, Positions};
@@ -166,7 +170,7 @@ impl RowIndex {
     /// Only a complete physical sequence maps entries directly to rows.
     /// Ordinals over hashed first occurrences can still have duplicates.
     pub(super) fn consecutive(&self) -> Option<Ordinals> {
-        if self.adaptive.consecutive_rows == 0 {
+        if self.adaptive.identity_rows == 0 {
             return None;
         }
         self.ordinals()
@@ -206,9 +210,9 @@ impl RowIndex {
         cancellation: &CancellationToken,
         mut equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Probe> {
-        // Only an exact integer coordinate can address a consecutive build.
-        // A mismatched probe must never read an empty hash table as no match.
-        if self.adaptive.consecutive_rows != 0 || self.runs().is_some() {
+        // An index addressed by physical row or run has no hash buckets.
+        // Never interpret the empty directory as a negative result.
+        if self.adaptive.identity_rows != 0 || self.runs().is_some() {
             return Err(failed());
         }
         if !self.adaptive.might_contain(hash)? {
@@ -427,7 +431,7 @@ impl RowIndex {
             }
             return Ok((runs.first(entry), EMPTY));
         }
-        if entry < self.adaptive.consecutive_rows {
+        if entry < self.adaptive.identity_rows {
             return Ok((entry, EMPTY));
         }
         let stored = self.entries.get(entry).ok_or_else(failed)?;
@@ -478,7 +482,7 @@ impl RowIndex {
 
     pub(super) fn unique_rows(&self) -> usize {
         self.runs().map_or_else(
-            || self.entries.len() + self.adaptive.consecutive_rows,
+            || self.entries.len() + self.adaptive.identity_rows,
             |runs| runs.len(),
         )
     }
@@ -499,7 +503,7 @@ impl RowIndex {
         (0..self.unique_rows()).map(|entry| {
             let row = if let Some(runs) = self.runs() {
                 runs.first(entry)
-            } else if entry < self.adaptive.consecutive_rows {
+            } else if entry < self.adaptive.identity_rows {
                 entry
             } else {
                 self.entries.at(entry).first

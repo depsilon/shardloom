@@ -5,7 +5,7 @@ use super::{
 };
 use std::ops::Range;
 
-pub(super) fn visit_rows(
+pub(in crate::local_primitives) fn visit_rows(
     rows: Range<usize>,
     context: &NativeExecutionContext<'_>,
     mut visit: impl FnMut(usize) -> Result<()>,
@@ -17,6 +17,23 @@ pub(super) fn visit_rows(
         visit(row)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Coordinates<'a> {
+    Rows,
+    ProbeOnly,
+    Parent(&'a [super::SourceRow]),
+}
+
+impl Coordinates<'_> {
+    pub(super) fn from_probe_only(probe_only: bool) -> Self {
+        if probe_only {
+            Self::ProbeOnly
+        } else {
+            Self::Rows
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +67,7 @@ impl Join<'_> {
         rows: Range<usize>,
         context: &NativeExecutionContext<'_>,
         integer: Option<&integer::Probe<'_>>,
-        probe_only: bool,
+        coordinates: Coordinates<'_>,
         visit: &mut impl FnMut(MatchEvent<'_>) -> Result<()>,
     ) -> Result<()> {
         if self.spec.kind == Kind::Cross {
@@ -73,6 +90,7 @@ impl Join<'_> {
             });
         }
 
+        let probe_only = matches!(coordinates, Coordinates::ProbeOnly);
         let output = self.probe_output(probe_only);
         let preserve = self.spec.null_extends_build();
         let mut apply = |row, entry: Option<usize>| {
@@ -96,6 +114,13 @@ impl Join<'_> {
             }
             Ok(())
         };
+        if let Some(suffixes) = self.index.suffixes() {
+            let parents = match coordinates {
+                Coordinates::Parent(positions) => Some(positions),
+                _ => None,
+            };
+            return suffixes.visit(left, parents, rows, context, apply);
+        }
         if let Some(probe) = integer {
             return probe.visit(rows, context, |row, entry| {
                 #[cfg(all(test, debug_assertions))]
