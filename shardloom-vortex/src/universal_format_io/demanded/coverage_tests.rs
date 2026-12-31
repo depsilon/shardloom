@@ -9,7 +9,6 @@ use std::{fs, path::PathBuf, sync::atomic::AtomicU64};
 use vortex::array::{ArrayRef, VortexSessionExecute as _};
 
 mod boundaries;
-mod reuse;
 
 struct Fixture {
     directory: PathBuf,

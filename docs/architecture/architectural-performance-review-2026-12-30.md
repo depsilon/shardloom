@@ -338,16 +338,18 @@ the implementation and retain the negative controls in the trial commit.
   matched. Engine time on the 16 wide-scan requests rose by 62.501 ms.
   The complete Parquet workflow rose by 193.044 ms. Drop G231.
 - [Chrysalis coverage](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs)
-  already reuses eligible complete regions. Price fields separately for
-  one local generation. A dense 250,000 × 32 × 8-byte projection is 64 MB
-  before overhead, beyond the 32 MiB optional ceiling. Measure partial
-  hits and eviction before attempting retention. Test generation changes.
+  retains its earlier eligibility rules. [G232](../benchmarks/overall-workload-2026-12-22/shared-mixed-column-coverage/README.md)
+  tested retaining eligible dates and decimals, reading the remaining
+  fields fresh and preserving small records on oversize demand. A
+  separate warm fixture reused 51,009 field rows with no reads. Both
+  builds passed 344 independent answers. All 444 scored results matched.
+  The complete Parquet workflow rose by 847.241 ms. Drop G232.
 - [Rank admission](../../shardloom-vortex/src/universal_format_io/demanded/ranked_admission.rs)
-  cannot price a second read from ORC stripe totals. Require validated
-  stream extents and real skipped work for disjoint runs. The [earlier
+  cannot price a second read from ORC stripe totals. The [earlier
   stripe trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md)
-  stays dropped. Check partial runs, dense winners, required fields,
-  filtered ranking, invalid late streams and the same sparse IPC controls.
+  stays dropped. The maintainer limited new work to the shared engine
+  after G232. No new reader-specific changes or timing runs followed.
+  All four inputs still verify changes to the common engine.
 
 ### Physical page coordinates
 
@@ -399,20 +401,18 @@ a small job after a large one and exact release.
 ## Deployment evidence
 
 The sequential workload has 109 distinct profile, grant and SQL hash
-combinations. Keep repeated applications separate. Compare the existing
-[serving policy](../../shardloom-vortex/src/resident_session.rs) with exclusive
-reconfiguration for fixed read-only 1×4, 2×2 and 4×1 concurrency at
-equal total resources. Check service throughput, queue delay, median
-and p95, interference, cancellation, I/O, coverage loss and peak memory.
-Preserve prepared identity and invalidation. Require a real remote workload
-and explicit authorization for effects.
+combinations. The existing [load harness](../../shardloom-vortex/src/resident_serving_load_harness.rs)
+mixes writes with reads on a generated fixture. Neither represents an
+application's fixed read-only service mix. Defer the 1×4, 2×2 and 4×1
+comparison until that mix and an equal total grant are available.
 
 [Multi-output execution](../../shardloom-vortex/src/local_primitive_relational_writer_fanout.rs)
-already shares a completed replay. Test bounded immutable batches only for
-compatible incremental consumers. Keep the credit through the slowest
-reader, apply backpressure and preserve staged isolation, spill, cleanup,
-independent readback and all-required publication. A failed writer must
-leave no partial public result.
+already shares a completed replay. [Local publication](../reference/resident-native-results.md#local-file-publication-and-recovery)
+is atomic per file. A failure can leave earlier files published. Existing
+correctness and failure tests do not measure representative ETL throughput
+or establish group rollback. Defer bounded batch fanout until the input,
+consumer mix and slowest sink are specified. No remote effects, writer
+timing or serving tests are part of the sequential decision.
 
 ## Series 2
 

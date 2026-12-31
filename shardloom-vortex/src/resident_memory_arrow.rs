@@ -191,40 +191,6 @@ impl ResidentMemorySource {
         Ok((source, detached))
     }
 
-    // Match the fixed-width and string fields the controlled file intake
-    // can hold with its original credit. Variable string offsets are
-    // checked again on the actual batch before issuing a receipt.
-    pub(crate) fn coverage_field(field: &arrow_schema::Field) -> bool {
-        use arrow_schema::DataType;
-        field.metadata().is_empty()
-            && matches!(
-                field.data_type(),
-                DataType::Int8
-                    | DataType::Int16
-                    | DataType::Int32
-                    | DataType::Int64
-                    | DataType::UInt8
-                    | DataType::UInt16
-                    | DataType::UInt32
-                    | DataType::UInt64
-                    | DataType::Float16
-                    | DataType::Float32
-                    | DataType::Float64
-                    | DataType::Utf8
-                    | DataType::LargeUtf8
-                    | DataType::Utf8View
-                    | DataType::Decimal32(..)
-                    | DataType::Decimal64(..)
-                    | DataType::Decimal128(..)
-                    | DataType::Decimal256(..)
-                    | DataType::Date32
-                    | DataType::Date64
-                    | DataType::Time32(_)
-                    | DataType::Time64(_)
-                    | DataType::Timestamp(..)
-            )
-    }
-
     #[allow(clippy::too_many_lines)] // Keep allocation, validation and final owner publication together.
     fn from_arrow_admitted(
         session: &ResidentVortexSession,
@@ -381,17 +347,40 @@ fn direct_coverage_buffers(batch: &RecordBatch) -> bool {
         .iter()
         .zip(batch.columns())
         .all(|(field, column)| {
-            if !ResidentMemorySource::coverage_field(field) {
+            if !field.metadata().is_empty() {
                 return false;
             }
             match field.data_type() {
+                DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::UInt8
+                | DataType::UInt16
+                | DataType::UInt32
+                | DataType::UInt64
+                | DataType::Float16
+                | DataType::Float32
+                | DataType::Float64
+                | DataType::Utf8View
+                // The local importer preserves the decimal physical width
+                // and wraps the original temporal integer buffer.
+                | DataType::Decimal32(..)
+                | DataType::Decimal64(..)
+                | DataType::Decimal128(..)
+                | DataType::Decimal256(..)
+                | DataType::Date32
+                | DataType::Date64
+                | DataType::Time32(_)
+                | DataType::Time64(_)
+                | DataType::Timestamp(..) => true,
                 DataType::Utf8 => column
                     .as_string_opt::<i32>()
                     .is_some_and(|values| values.offsets()[0] == 0),
                 DataType::LargeUtf8 => column
                     .as_string_opt::<i64>()
                     .is_some_and(|values| values.offsets()[0] == 0),
-                _ => true,
+                _ => false,
             }
         })
 }

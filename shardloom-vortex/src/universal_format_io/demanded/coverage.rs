@@ -6,7 +6,6 @@ use super::{
     Arc, ColumnarReader, NativeExecutionContext, PreparedColumnarSource, ResidentMemorySource,
     ResidentVortexSession, Result, SourceGroup, batch_work, failed,
 };
-use crate::resident_memory_source::{ColumnarIntake, DetachedColumnarBatch};
 use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
 use vortex::array::ArrayRef;
 
@@ -102,28 +101,10 @@ impl ReaderCoverage {
         remaining: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Option<Self> {
-        if !prepared.source.can_realize_columns() {
+        if !prepared.source.can_realize_columns() || !eligible_fields(prepared) {
             return None;
         }
         let (store, operation) = context.columnar_coverage()?;
-        let schema = prepared.source.schema();
-        // A Boolean can be freshly decoded alongside a held key. Its
-        // presence never authorizes a new retained record.
-        let mut read_only = false;
-        for &field in &prepared.projection {
-            let field = schema.field(field);
-            if !ResidentMemorySource::coverage_field(field) {
-                if !field.metadata().is_empty()
-                    || !matches!(field.data_type(), arrow_schema::DataType::Boolean)
-                {
-                    return None;
-                }
-                read_only = true;
-            }
-        }
-        if read_only && store.retained_bytes()? == 0 {
-            return None;
-        }
         let identity = &prepared.source.files[group.file].identity;
         let region = Region {
             index: group.index,
@@ -133,8 +114,7 @@ impl ReaderCoverage {
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
         // Keep complete and partial hits. When every field is missing,
         // avoid expanding a dictionary solely for speculative publication.
-        if (read_only || prepared.prefer_dictionary_on_miss)
-            && acquired.missing.len() == prepared.projection.len()
+        if prepared.prefer_dictionary_on_miss && acquired.missing.len() == prepared.projection.len()
         {
             return None;
         }
@@ -151,6 +131,7 @@ impl ReaderCoverage {
             // reuse before opening a decoder when even the known wrappers
             // would exhaust the current grant. New intake and actual delivery
             // retain their own mandatory reservations.
+            let schema = prepared.source.schema();
             let names = |fields: &[usize]| {
                 crate::native_payload_schema::names_bytes(fields.len(), |i| {
                     schema.field(fields[i]).name().as_str()
@@ -187,12 +168,6 @@ impl ReaderCoverage {
         if self.expected_rows == self.region.rows
             && !self.acquired.missing.is_empty()
             && let Some((store, operation)) = context.columnar_coverage()
-            && fits_record(
-                prepared,
-                &self.acquired.missing,
-                self.region.rows,
-                store.retention_limit(),
-            )
         {
             self.ticket = store.begin(
                 &prepared.source.files[0].identity,
@@ -208,23 +183,6 @@ impl ReaderCoverage {
 
     pub(super) fn hit_fields(&self) -> usize {
         self.acquired.hits.len() - self.acquired.missing.len()
-    }
-
-    /// Reuse the private intake's allocation bound only for a complete
-    /// one-record delivery. Partial projections or row slices can pin
-    /// much more storage than the visible fields of this batch.
-    fn complete_fragment(&self, first_row: u64, rows: usize) -> Option<&DetachedColumnarBatch> {
-        let hits = &self.acquired.hits;
-        let hit = hits.first()?.as_ref()?;
-        if hit.charged_fields != hits.len() as u64 {
-            return None;
-        }
-        let fragments = &hit.coverage.fragments;
-        let index = fragments
-            .binary_search_by_key(&first_row, |f| f.first_row)
-            .ok()?;
-        let batch = &fragments[index].batch;
-        (batch.rows() == rows && batch.columns() == hits.len()).then_some(batch)
     }
 
     fn compose(
@@ -266,11 +224,10 @@ impl ReaderCoverage {
             rows,
             credit,
             match newly_read {
-                Some(source) if self.hit_fields() == 0 => ColumnarIntake::Complete(source),
-                None => self
-                    .complete_fragment(first_row, rows)
-                    .map_or(ColumnarIntake::Fragments(None), ColumnarIntake::Retained),
-                Some(_) => ColumnarIntake::Fragments(newly_read),
+                Some(source) if self.hit_fields() == 0 => {
+                    crate::resident_memory_source::ColumnarIntake::Complete(source)
+                }
+                _ => crate::resident_memory_source::ColumnarIntake::Fragments(newly_read),
             },
             |metadata| {
                 let mut columns = Vec::with_capacity(names.len());
@@ -400,33 +357,30 @@ fn covered_chunks(
     Ok(chunks)
 }
 
-/// The optional store publishes only complete regions. Even a successful
-/// append can evict a useful completed field before a later fragment fails.
-/// Count the minimum payload for the missing fields, leaving metadata,
-/// validity, variable buffers and actual final capacity to the store.
-fn fits_record(
-    prepared: &PreparedColumnarSource,
-    missing: &[usize],
-    rows: u64,
-    limit: u64,
-) -> bool {
+fn eligible_fields(prepared: &PreparedColumnarSource) -> bool {
+    use arrow_schema::DataType;
     let schema = prepared.source.schema();
-    let mut remaining = limit;
-    for &field in missing {
-        let field = schema.field(field);
-        if !ResidentMemorySource::coverage_field(field) {
-            return false;
-        }
-        let width = field.data_type().primitive_width().unwrap_or(0) as u64;
-        let Some(next) = rows
-            .checked_mul(width)
-            .and_then(|bytes| remaining.checked_sub(bytes))
-        else {
-            return false;
-        };
-        remaining = next;
-    }
-    true
+    prepared.projection.iter().all(|&index| {
+        let field = schema.field(index);
+        field.metadata().is_empty()
+            && matches!(
+                field.data_type(),
+                DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+                    | DataType::UInt8
+                    | DataType::UInt16
+                    | DataType::UInt32
+                    | DataType::UInt64
+                    | DataType::Float16
+                    | DataType::Float32
+                    | DataType::Float64
+                    | DataType::Utf8
+                    | DataType::LargeUtf8
+                    | DataType::Utf8View
+            )
+    })
 }
 
 impl ColumnarReader {

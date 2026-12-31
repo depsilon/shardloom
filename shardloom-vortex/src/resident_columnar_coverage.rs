@@ -149,10 +149,6 @@ impl Store {
         }
     }
 
-    pub(crate) fn retention_limit(&self) -> u64 {
-        (self.memory.snapshot().limit_bytes / 16).min(MAX_BYTES)
-    }
-
     fn metadata_limit(&self, bytes: u64) -> Option<u64> {
         let grant = self.memory.snapshot();
         let limit = (grant.limit_bytes / 16).min(MAX_BYTES);
@@ -324,7 +320,7 @@ impl Store {
         first_row: u64,
         batch: DetachedColumnarBatch,
     ) -> bool {
-        let limit = self.retention_limit();
+        let limit = (self.memory.snapshot().limit_bytes / 16).min(MAX_BYTES);
         let Ok(mut state) = self.state.lock() else {
             return false;
         };

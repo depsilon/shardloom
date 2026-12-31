@@ -43,6 +43,10 @@ independent sources. The runtime change was removed.
 before expansion. Its [comparison](shared-integer-code-totals/comparison.md) records all 444 results
 and the complete Parquet decision against G223. The change was removed.
 
+[G232, mixed column coverage](shared-mixed-column-coverage/README.md) tested reusing individual
+completed fields while reading the rest. Its [comparison](shared-mixed-column-coverage/comparison.md)
+records all 444 results against G223. The change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -201,6 +205,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Checked join handoff](shared-join-output-handoff/README.md) | Sealed join preparation | 3.964848 | 4.367397 | Drop |
 | [Mixed field validation](shared-mixed-field-validation/README.md) | Sealed join preparation | 3.994222 | 4.398198 | Drop |
 | [Integer dictionary totals](shared-integer-code-totals/README.md) | Sealed join preparation | 4.007541 | 4.534707 | Drop |
+| [Mixed column coverage](shared-mixed-column-coverage/README.md) | Sealed join preparation | 4.493514 | 5.188904 | Drop |
 
 ### CPU and parallelism
 

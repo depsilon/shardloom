@@ -288,12 +288,13 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — keep useful native fields across mixed projections.**
+**Current task — Series 2, shared composite equality lookup.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
 under [RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
-[Series 2](#series-2--work-between-analytical-operators) follows this series before any older work.
+[Series 2](#series-2--work-between-analytical-operators) is active. Focus on the shared engine. Use all four
+inputs to verify transfer. The maintainer excluded format-specific work.
 The older numbered sections supply controls and history only. An unchecked
 row there cannot start work independently. G218 is **dropped**, with no
 timing decision or carryover. The four-input reference is
@@ -303,7 +304,7 @@ timing decision or carryover. The four-input reference is
   - **Source and intake.** The [evidence and dispositions](architectural-performance-review-2026-12-30.md#review-coverage)
     account for all 30 sections. See [all 19 initiatives and their status](#initiative-status-within-item-20).
     P0 through P3 describe opportunity. Follow the steps in dependency order.
-    Establish evidence for grouped execution and Vortex scans in parallel.
+    Keep the reader-specific dispositions below as history.
     Evaluate changes independently and serialize measurements.
   - **Execution checklist:**
     - [x] Reconcile the source, 444 saved observations, excluded comparisons,
@@ -343,26 +344,25 @@ timing decision or carryover. The four-input reference is
       [G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md)
       dropped [whole-page transfers](architectural-performance-review-2026-12-30.md#positions-and-winners) between adjacent joins.
       Final ranking still needs proof that the keys determine the payload.
-    - [ ] **7. Use proved reader capabilities.** [G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md)
+    - [x] **7. Use proved reader capabilities.** [G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md)
       dropped mixed Parquet staging. [G231](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md)
       dropped [integer dictionary totals](architectural-performance-review-2026-12-30.md#reader-evidence). [Indexed fixtures](architectural-performance-review-2026-12-30.md#physical-page-coordinates) ruled out trusting
-      page offsets alone. Check partial residence, page headers, ORC ranked
-      streams and sparse IPC.
-      Skip further Vortex-only work. Check direct Vortex in the shared cohort.
-    - [ ] **8. Separate deployment throughput (P3).** Qualify [fixed-budget reads and bounded fanout](architectural-performance-review-2026-12-30.md#deployment-evidence)
-      only with a representative service or ETL workload. Document any
-      unmet prerequisite and defer it. Keep prepared reuse, spill and remote
-      evidence separate from sequential analytical acceptance.
+      page offsets alone. [G232](../benchmarks/overall-workload-2026-12-22/shared-mixed-column-coverage/README.md)
+      dropped mixed field reuse. The maintainer ended reader-specific
+      work here. No new page, stripe, IPC or Vortex trial is due.
+    - [x] **8. Separate deployment throughput (P3).** [Fixed-budget service and fanout](architectural-performance-review-2026-12-30.md#deployment-evidence)
+      lack a representative workload. Defer both. No sequential query
+      result establishes service throughput or publication guarantees.
     - [ ] **Across steps.** Check [ownership and scheduling](architectural-performance-review-2026-12-30.md#resource-ownership)
       wherever a representation changes. For each candidate record the
       controlling proof, negative controls, work added, resource bounds,
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Reuse validated fields when another projected field
-    requires a fresh read. Prevent oversized optional publication from
-    displacing a useful entry. Check ownership, cancellation, resource
-    refusal, generation changes and transfer across input formats.
+  - **Next outcome.** Trace a composite inner equality back through the
+    sealed parent. Prove the same key domain, uniqueness and bounded
+    suffix fanout before replacing the pair index. Preserve duplicate
+    order, all validation obligations and one credited owner.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -398,19 +398,19 @@ only once. Retain and drop apply to the named mechanism.
 | P1 | Vortex sparse projection | 3, 7 | **Skipped by maintainer direction.** No further Vortex-only trials. Keep direct Vortex in the shared correctness cohort. |
 | P1 | Mixed-schema late materialization | 7 | **Dropped.** G230 decoded 1,976,227 late rows from 11,106,620 candidates on four separate scans with unchanged compressed bytes. The Parquet workflow rose by 56.535 ms. |
 | P2 | Integer dictionary-aware Parquet reduction | 7 | **Dropped.** G231 folded signed dictionary entries and plain pages into exact totals. The complete Parquet workflow rose by 193.044 ms. |
-| P2 | Physical page-aware Parquet selection | 7 | **Rejected direct index trust.** [Fixture evidence](architectural-performance-review-2026-12-30.md#physical-page-coordinates) covers exact ranges and a shifted row boundary. Test header-based validation separately. |
-| P2 | Partial resident column reuse | 7 | **Active.** Check partial mixed projections, oversized publication, eviction and retained bytes under the existing grant. Reject a changed generation. |
-| P2 | ORC ranked payload capability | 7 | **Needs evidence.** Establish stream-level extents and skipped payload work. Compare sparse IPC and dense winners. The stripe-only approach remains dropped. |
-| P2 | Cross-stage resource admission | All | **Ongoing.** G231 checked concurrent page scratch, held chunks, prior coverage and low grants. Require complete accounting for retained fields and reader directories. CPU studies remain paused. |
+| P2 | Physical page-aware Parquet selection | 7 | **Closed.** Shifted offsets gave the wrong value on a separate fixture. No header-based reader trial. Reader-specific work is outside the current scope. |
+| P2 | Partial resident column reuse | 7 | **Dropped.** G232 reused individual fields, protected existing coverage from oversized records and lent complete warm inputs to replay. The complete Parquet workflow rose by 847.241 ms. |
+| P2 | ORC ranked payload capability | 7 | **Out of scope.** The earlier stripe trial stays dropped. No new ORC or IPC reader trial. Both inputs remain transfer checks for the shared engine. |
+| P2 | Cross-stage resource admission | All | **Ongoing.** G232 checked the full backing allocation, replay detachment, credit lifetime and oversized optional records. Keep reader directories, selected ranges and decoders under one grant. CPU studies remain paused. |
 | P2 | Intermediate position representation | 6 | **Dropped within scope.** G227 dropped narrower reservations. G229 dropped whole-page transfer. The mapped consumer still requires ordinals. Ranked customer payloads lack a dependency proof. |
-| P3 | Concurrent fixed-budget execution | 8 | **Needs a service workload.** Compare repeated requests and prepared contexts at equal total memory and worker budgets. Keep remote operations separate. |
-| P3 | Bounded multi-sink fanout | 8 | **Needs an ETL workload.** Test shared batches against completed replay with a slow sink, spill, cancellation, failed publication and readback. |
+| P3 | Concurrent fixed-budget execution | 8 | **Deferred.** No representative service mix with equal aggregate grants. The existing load harness includes writes. |
+| P3 | Bounded multi-sink fanout | 8 | **Deferred.** No representative multi-sink workload. Keep completed replay and per-file publication semantics. |
 
 ##### Series 2 — work between analytical operators
 
-- [ ] **Start after Series 1 steps 7 and 8 have recorded decisions.**
-  Use the last retained implementation, including any changes after
-  [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
+- [x] **Series 1 decisions recorded.** Begin with the retained
+  [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
+  runtime. Keep reader-specific work outside this series.
   The [Series 2 engineering notes](architectural-performance-review-2026-12-30.md#series-2)
   give proofs, controls and evidence for each row. This is item 20 under
   RFC 0044. The 15 rows below follow the December 30 intake in order.
@@ -419,7 +419,7 @@ only once. Retain and drop apply to the named mechanism.
 
 | Order | Priority | Change in the shared Rust engine | Controls | Decision |
 | ---: | --- | --- | --- | --- |
-| 1 | P0 | [Reuse an exact parent ordinal for composite suffix lookup](architectural-performance-review-2026-12-30.md#1-composite-suffix-lookup) | Q09, Q05, Q20 | Queued first |
+| 1 | P0 | [Reuse an exact parent ordinal for composite suffix lookup](architectural-performance-review-2026-12-30.md#1-composite-suffix-lookup) | Q09, Q05, Q20 | Active |
 | 2 | P0 | [Group by a proved determinant and defer display fields](architectural-performance-review-2026-12-30.md#2-determined-group-fields) | Q10, Q03, Q18, Q16 | Queued |
 | 3 | P0 | [Reverse selective joins into weighted conditional contributions](architectural-performance-review-2026-12-30.md#3-weighted-conditional-joins) | Q12, Q04, Q22 | Queued |
 | 4 | P0 | [Evaluate decimal filter segments in error order](architectural-performance-review-2026-12-30.md#4-ordered-decimal-predicates) | Q06, Q19, Q14 | Queued |

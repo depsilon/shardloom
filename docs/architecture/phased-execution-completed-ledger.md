@@ -23,6 +23,22 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 mixed column coverage on December 30
+
+- [x] [Step 7, G232](../benchmarks/overall-workload-2026-12-22/shared-mixed-column-coverage/README.md).
+  Drop partial reuse across mixed projections. The first attempt
+  copied complete warm records into replay. The repaired control
+  copied only five tail rows, with no payload reads on reuse. Both
+  builds passed 344 independent checks. All 444 scored answers
+  matched. The complete Parquet workflow rose by 847.241 ms.
+  Engine time across four inputs rose by 5040.177 ms.
+  Removed the change and kept G223. CPU studies remain paused.
+- [x] The maintainer limited follow-up to the shared engine. Stopped
+  the independent header control before it produced results. No new
+  reader trial ran. Step 8 lacks a representative service or ETL workload.
+  Both studies are deferred. Start [Series 2](phased-execution-plan.md#series-2--work-between-analytical-operators)
+  with shared composite lookup.
+
 #### Item 20 page identity and Series 2 intake on December 30
 
 - [x] [Step 7 indexed controls](architectural-performance-review-2026-12-30.md#physical-page-coordinates)
