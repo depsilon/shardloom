@@ -9,8 +9,10 @@ use super::{
 use vortex::array::{
     VortexSessionExecute as _,
     arrays::{Dict, Primitive, dict::DictArraySlotsExt as _},
+    dtype::NativePType,
     match_each_integer_ptype,
 };
+use vortex::encodings::runend::{RunEnd, RunEndArrayExt as _, RunEndArraySlotsExt as _};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SignedReduction {
@@ -136,8 +138,33 @@ fn resident_child(
 }
 
 impl SignedReduction {
-    /// Never execute a dictionary child to discover this capability. The
-    /// complete or sliced block must already expose two physical owners.
+    fn runs<const EXTREMA: bool, T: NativePType + Into<i64>>(
+        &mut self,
+        ends: &NativeNumericOwner,
+        labels: &NativeNumericOwner,
+        offset: usize,
+        len: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let values = labels.primitive().as_slice::<T>();
+        super::super::encoded_numeric_reduction::checked_run_ranges(
+            ends,
+            values.len(),
+            offset,
+            len,
+            || context.check_cancelled(),
+            |row, count| {
+                if labels.validity().value(row) {
+                    self.repeat::<EXTREMA>(values[row].into(), count)
+                        .map_err(failed)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Never execute an encoded child to discover this capability. The
+    /// complete or sliced block must already expose its physical owners.
     fn resident<const EXTREMA: bool>(
         array: &ArrayRef,
         context: &NativeExecutionContext<'_>,
@@ -159,6 +186,29 @@ impl SignedReduction {
                 result
                     .repeat::<EXTREMA>(value, range.len())
                     .map_err(failed)?;
+            }
+        } else if let Some(runs) = leaf.as_opt::<RunEnd>() {
+            if runs.values().dtype() != array.dtype() {
+                return Ok(None);
+            }
+            let Some(ends) = resident_child(runs.ends(), context)? else {
+                return Ok(None);
+            };
+            let Some(labels) = resident_child(runs.values(), context)? else {
+                return Ok(None);
+            };
+            let offset = runs
+                .offset()
+                .checked_add(range.start)
+                .ok_or_else(|| failed("nested run slice offset overflow"))?;
+            match labels.ptype() {
+                PType::I32 => {
+                    result.runs::<EXTREMA, i32>(&ends, &labels, offset, range.len(), context)?
+                }
+                PType::I64 => {
+                    result.runs::<EXTREMA, i64>(&ends, &labels, offset, range.len(), context)?
+                }
+                _ => return Ok(None),
             }
         } else if let Some(dict) = leaf.as_opt::<Dict>() {
             if dict.codes().len() != leaf.len()

@@ -256,6 +256,60 @@ fn encoded_numeric_reduction_constants_preserve_null_empty_and_floating_order() 
 }
 
 #[test]
+fn checked_run_ranges_validate_late_ends_and_cancel_before_the_next_tile() {
+    use shardloom_exec::compute_pool::CancellationToken;
+    let mut ctx = vortex::session::VortexSession::empty().create_execution_ctx();
+    let mut owner = |ends: Vec<u32>| {
+        NativeNumericOwner::new(PrimitiveArray::new(ends, Validity::NonNullable), &mut ctx).unwrap()
+    };
+    let bad = owner(vec![2, 8, 8, 20]);
+    let short = owner(vec![2, 4]);
+    for (ends, values, offset, len, reason) in [
+        (&bad, 4, 0, 2, "strictly increasing"),
+        (&short, 2, 1, 4, "do not cover"),
+        (&short, 1, 1, 2, "aligned"),
+        (&short, 2, usize::MAX, 1, "overflow"),
+    ] {
+        let error =
+            checked_run_ranges(ends, values, offset, len, || Ok(()), |_, _| Ok(())).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    let ends = owner((1..=2049).collect());
+    let token = CancellationToken::default();
+    let mut consumed = 0;
+    let result = checked_run_ranges(
+        &ends,
+        2049,
+        0,
+        2049,
+        || token.check(),
+        |_, count| {
+            consumed += count;
+            if consumed == 1024 {
+                token.cancel();
+            }
+            Ok(())
+        },
+    );
+    assert!(matches!(result, Err(ShardLoomError::Cancelled(_))));
+    assert_eq!(consumed, 1024);
+    let mut visible = Vec::new();
+    checked_run_ranges(
+        &ends,
+        2049,
+        2047,
+        2,
+        || Ok(()),
+        |row, n| {
+            visible.push((row, n));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(visible, [(2047, 1), (2048, 1)]);
+}
+
+#[test]
 fn encoded_numeric_reduction_sliced_runs_clip_boundaries_and_keep_row_order() {
     let mut ctx = vortex::session::VortexSession::empty().create_execution_ctx();
     let runs = RunEnd::try_new(

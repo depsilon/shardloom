@@ -545,6 +545,40 @@ fn encoded_integer_borrows_sliced_native_codes_with_two_null_domains() {
 }
 
 #[test]
+fn encoded_integer_large_nullable_runs_fit_without_expanding_the_batch() {
+    use vortex::encodings::runend::RunEnd;
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let mut spec = scalar_spec(Function::Sum);
+    spec.measures[0].input_ptype = Some(PType::I32);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let mut aggregate = Aggregate::new(&spec, context.memory())?;
+            let credit = pool.snapshot().reserved_bytes;
+            let runs = RunEnd::try_new(
+                PrimitiveArray::from_iter([1_u32, 10_000_001, 30_000_001, 40_000_001]).into_array(),
+                PrimitiveArray::from_option_iter([None, Some(i32::MAX), None, Some(i32::MIN)])
+                    .into_array(),
+                &mut execution,
+            )
+            .unwrap()
+            .into_array();
+            aggregate.consume(&batch(runs), context, 1024)?;
+            assert_eq!(aggregate.states.values[0].count, 20_000_000);
+            let NumericAggregateSum::ExactInteger(total) = aggregate.states.values[0].sum else {
+                panic!("expected exact total")
+            };
+            assert_eq!(total.into_i128(), -10_000_000);
+            assert_eq!(pool.snapshot().reserved_bytes, credit);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn encoded_integer_block_refuses_count_overflow_before_a_tile() {
     let mut reduction = integer_blocks::SignedReduction::default();
     reduction.total.count = u64::MAX - 1;

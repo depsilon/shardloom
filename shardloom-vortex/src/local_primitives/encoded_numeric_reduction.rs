@@ -291,17 +291,39 @@ impl RunEndUsize for u64 {
     }
 }
 
-fn validate_strictly_increasing_run_ends(
+/// Validate the entire physical child, including ends outside a slice.
+/// The visitor gets only overlapping runs and must keep its state private
+/// until the complete window is proved. No logical row buffer is needed.
+pub(super) fn checked_run_ranges(
     ends: &NativeNumericOwner,
+    values_len: usize,
+    offset: usize,
     len: usize,
-    stop: usize,
+    mut check: impl FnMut() -> Result<()>,
+    mut visit: impl FnMut(usize, usize) -> Result<()>,
 ) -> Result<()> {
+    let stop = offset
+        .checked_add(len)
+        .ok_or_else(|| failed("run window overflow"))?;
+    if !ends.all_valid() || !ends.ptype().is_unsigned_int() || ends.len() != values_len {
+        return Err(failed(
+            "run ends must be non-null unsigned integers aligned to values",
+        ));
+    }
     let mut previous = None::<usize>;
     with_unsigned_slice!(ends, |slice| {
-        for &raw_end in slice {
+        for (row, &raw_end) in slice.iter().enumerate() {
+            if row.is_multiple_of(1024) {
+                check()?;
+            }
             let end = raw_end.into_usize()?;
             if previous.is_some_and(|prev| end <= prev) {
                 return Err(failed("run ends must be strictly increasing"));
+            }
+            let start = previous.unwrap_or(0).max(offset);
+            let limit = end.min(stop);
+            if start < limit {
+                visit(row, limit - start)?;
             }
             previous = Some(end);
         }
@@ -375,15 +397,7 @@ impl EncodedColumn {
             .checked_add(slice_offset)
             .ok_or_else(|| failed("nested run slice offset overflow"))?;
         let len = array.len();
-        let stop = offset
-            .checked_add(len)
-            .ok_or_else(|| failed("run window overflow"))?;
-        if !ends.all_valid() || !ends.ptype().is_unsigned_int() || ends.len() != values.len() {
-            return Err(failed(
-                "run ends must be non-null unsigned integers aligned to values",
-            ));
-        }
-        validate_strictly_increasing_run_ends(&ends, len, stop)?;
+        checked_run_ranges(&ends, values.len(), offset, len, || Ok(()), |_, _| Ok(()))?;
         add(&mut work.run_end_arrays, 1)?;
         Ok(Self::Runs {
             ends,

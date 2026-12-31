@@ -198,6 +198,86 @@ fn encoded_integer_sharing_stops_at_filter_and_preserves_first_error() {
 }
 
 #[test]
+fn encoded_integer_consumes_only_visible_native_runs_for_all_scalar_measures() {
+    use vortex::encodings::runend::RunEnd;
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let plan = Program::new(spec(
+        [
+            Function::Sum,
+            Function::Min,
+            Function::Max,
+            Function::Count,
+            Function::Avg,
+        ]
+        .into_iter()
+        .map(encoded_measure)
+        .collect(),
+    ));
+    let values = PrimitiveArray::from_option_iter([
+        Some(-99_i64),
+        Some(i64::MIN),
+        None,
+        Some(i64::MAX),
+        Some(88),
+    ])
+    .into_array();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            for ends in [
+                PrimitiveArray::from_iter([2_u8, 5, 10, 16, 22]).into_array(),
+                PrimitiveArray::from_iter([2_u16, 5, 10, 16, 22]).into_array(),
+                PrimitiveArray::from_iter([2_u32, 5, 10, 16, 22]).into_array(),
+                PrimitiveArray::from_iter([2_u64, 5, 10, 16, 22]).into_array(),
+            ] {
+                let column =
+                    RunEnd::try_new_offset_length(ends, values.clone(), 2, 12, &mut execution)
+                        .unwrap()
+                        .into_array();
+                let batch = StructArray::new(
+                    FieldNames::from(["n"]),
+                    vec![column],
+                    12,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                let mut aggregate = plan.start(context.memory())?;
+                let credited = pool.snapshot().reserved_bytes;
+                #[cfg(debug_assertions)]
+                let observer = super::super::native_relational_observation::Session::start();
+                aggregate.consume(&batch, context, 2)?;
+                #[cfg(debug_assertions)]
+                {
+                    let stats = observer.finish();
+                    assert_eq!(
+                        (stats.encoded_integer_rows, stats.encoded_integer_values),
+                        (12, 7)
+                    );
+                    assert_eq!(stats.aggregate_value_preparations, 0);
+                }
+                let states = &aggregate.states.values;
+                assert_eq!(aggregate.canonical_slot(4), 0);
+                assert!(states[..4].iter().all(|state| state.count == 7));
+                assert_eq!(states[1].extreme, Some(Cell::NegativeInteger(i64::MIN)));
+                assert_eq!(
+                    states[2].extreme,
+                    Some(Cell::NonnegativeInteger(i64::MAX as u64))
+                );
+                let NumericAggregateSum::ExactInteger(total) = states[0].sum else {
+                    panic!("expected exact run total")
+                };
+                assert_eq!(total.into_i128(), i128::from(i64::MAX) - 3);
+                assert_eq!(pool.snapshot().reserved_bytes, credited);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn encoded_integer_shares_referenced_bounds_and_totals_until_the_input_changes() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let pool = session.shared_memory_pool();
