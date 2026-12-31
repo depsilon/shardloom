@@ -23,6 +23,44 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 full-width arithmetic and shared integer state on December 31
+
+- [x] Inspect 13 release symbols in the G242 arm64 extension, including
+  arithmetic, dictionary and page decoding, validity, row selection,
+  hashing, probing, predicates and copying. No `muloti4` helper was present.
+  The product branch still contained cross products and carry checks.
+  Of 10,627,387 products in the earlier independent pricing controls,
+  5,815,247 had uncapped result precision below 38. The remaining
+  4,812,140 at the cap require the original domains to decide. These
+  counts describe exposure, with no inference about elapsed time.
+- [x] Prove the product of two validated coefficients fits in decimal128
+  when their original precisions sum to at most 38 (`4901597d6`). Bind
+  once for two physical operands. Keep both validations in expression
+  order even beside NULL, the original scale, cancellation and credited
+  output. This leaves G237's narrowed buffers and the standalone SIMD
+  trial closed. Wider domains and literals keep the checked operation.
+  Pass 176 arithmetic controls and 20 combinations of entry point and
+  input against independent integer products, including a 22-digit input.
+- [x] Remove an accidental SUM prerequisite for COUNT and extrema on
+  incomplete statistics (`742650af0`). Keep exact metadata first.
+  Check real V1 and V2 pages, a plain decline and the same five entry
+  points. An invalid late join key cannot replace an earlier match error.
+  A stalled sink holds exactly the sender, one pending batch and the
+  consumer under credit. Cancellation returns all three.
+- [x] Share one traversal of resident signed integer codes or constants
+  across adjacent eligible scalar measures (`d8fbba620`). Tests reproduced
+  four value preparations and now require none. A change of dictionary
+  between batches, two NULL domains and unused extreme labels produced
+  1,036 contributions from 1,043 rows, total 11,310 and bounds −25 and 19.
+  Stop at a changed filter or alias. Test malformed codes before a count
+  overflow, unchanged later states, release and reuse. All 153 focused
+  controls and feature Clippy passed.
+- [x] Keep the [integrated review](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+  distinct from acceptance. The generated writer and stream controls
+  verify physical behavior only. One frozen comparison covers ordinary
+  collection on the complete implementation. G223 stays the reference
+  until maintainer review, including if the integrated clock is higher.
+
 #### Item 20 bounded delivery for held files on December 31
 
 - [x] Extend the [explicit native window](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)

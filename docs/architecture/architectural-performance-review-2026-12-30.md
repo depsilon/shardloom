@@ -830,6 +830,14 @@ signed checked arithmetic, overflow, cancellation and public precision.
 
 ### Series 3 evidence
 
+For this series the [December 31 decision](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+groups all ten steps into a single build. Verify each change independently
+without timing, then run the 111 statements once per input. Preserve the
+ordinary comparison below and the complete implementation for review
+even on a tie or loss. The standalone storage and streaming clocks below
+remain separate from that run. The untimed file and delivery checks
+establish correctness, resource use and physical reach only.
+
 - For newly written output, use separate deterministic sources and
   destinations. Compare the retained writer and candidate under equal
   limits. Check payloads independently, page metadata, generation and

@@ -308,7 +308,7 @@ and stop after reporting. Keep G223 as the last accepted comparison until
 review. The earlier per-change timing and automatic drop rules do not
 apply within this series.
 
-- [ ] **Make physical execution decisions once for every eligible provider.**
+- [x] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
     - [x] **1. Map shared decisions to production owners.** Separate semantic
       demand, physical capabilities, live grants and completed observations.
@@ -339,10 +339,10 @@ apply within this series.
       with variable batches, exact completion, a held generation and a real
       consumer. Preserve both FIFO credits, final validation, cancellation
       and backing lifetimes. Compare fast, slow and compressed consumers.
-    - [ ] **9. Inspect release instructions in context.** Check actual arm64
+    - [x] **9. Inspect release instructions in context.** Check actual arm64
       output and the surrounding operation. Require new evidence for any
       arithmetic specialization and preserve exact checked semantics.
-    - [ ] **10. Extend demonstrated capabilities.** Recheck favorable and
+    - [x] **10. Extend demonstrated capabilities.** Recheck favorable and
       adverse distributions, provider declines and all public surfaces.
       Extend only mechanisms with a production consumer and evidence.
   - **ShardLoom technique review:** FileKernel and Chrysalis share one
@@ -351,7 +351,7 @@ apply within this series.
     PulseWeave, capillary units, adaptive sizing and the existing live
     grants govern admission and completion. Require `fallback_attempted=false`,
     `external_engine_invoked=false` and `claim_gate_status=not_claim_grade`.
-  - **Acceptance.** Apply the [111 and 444 checks](#5-worker-settings-and-whole-workload-acceptance)
+  - **Integrated verification and review.** Apply the [111 and 444 checks](#5-worker-settings-and-whole-workload-acceptance)
     to shared analytical changes. Use the [distinct complete workflows](architectural-performance-review-2026-12-30.md#series-3-evidence)
     for new output and opt-in streaming. Keep CPU profiling, rival reruns
     and CSV, TSV and Avro timings paused. Preserve the frozen files, all
