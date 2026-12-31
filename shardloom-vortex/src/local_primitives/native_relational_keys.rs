@@ -1222,66 +1222,18 @@ impl DecimalColumn {
     ) -> Result<u64> {
         debug_assert!(start <= end && end - start <= 64 && end <= self.valid.len());
         let max_magnitude = self.max_magnitude();
-        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
-            let values = self.values.buffer::<D>();
-            Self::matching_slice(
-                &values.as_slice()[start..end],
-                valid,
-                max_magnitude,
-                &accepts,
-            )
-        })
-    }
-
-    /// A whole-column predicate can dispatch and borrow the buffer once.
-    /// Keep the exact same conversion and precision checks as a single word.
-    pub(super) fn matching_words(
-        &self,
-        accepts: impl Fn(i128) -> bool,
-        mut write: impl FnMut(usize, usize, u64) -> Result<()>,
-    ) -> Result<()> {
-        let max_magnitude = self.max_magnitude();
-        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
-            let values = self.values.buffer::<D>();
-            let live = values
-                .as_slice()
-                .get(..self.valid.len())
-                .ok_or_else(|| failed("decimal execution changed dtype or row count"))?;
-            for (word, slice) in live.chunks(64).enumerate() {
-                let start = word * 64;
-                let end = start + slice.len();
-                let valid = crate::native_mask::mask_bit_word(&self.valid, start, end);
-                let truth = Self::matching_slice(slice, valid, max_magnitude, &accepts)?;
-                write(start, end, truth)?;
-            }
-        });
-        Ok(())
-    }
-
-    #[inline]
-    fn matching_slice<T: Copy>(
-        values: &[T],
-        valid: u64,
-        max_magnitude: u128,
-        accepts: &impl Fn(i128) -> bool,
-    ) -> Result<u64>
-    where
-        DecimalValue: From<T>,
-    {
         let mut matches = 0;
-        for (offset, &value) in values.iter().enumerate() {
-            let bit = 1_u64 << offset;
-            if valid & bit != 0 {
-                let coefficient = Self::coefficient(DecimalValue::from(value), max_magnitude)?;
-                #[cfg(all(test, debug_assertions))]
-                super::native_relational_observation::record(|counts| {
-                    counts.predicate_decimal_visits += 1;
-                });
-                if accepts(coefficient) {
+        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
+            let values = self.values.buffer::<D>();
+            for (offset, &value) in values.as_slice()[start..end].iter().enumerate() {
+                let bit = 1_u64 << offset;
+                if valid & bit != 0
+                    && accepts(Self::coefficient(DecimalValue::from(value), max_magnitude)?)
+                {
                     matches |= bit;
                 }
             }
-        }
+        });
         Ok(matches)
     }
 }

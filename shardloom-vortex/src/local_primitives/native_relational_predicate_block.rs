@@ -27,10 +27,6 @@ use vortex::{
 #[path = "native_relational_predicate_block_tests.rs"]
 mod tests;
 
-#[path = "native_relational_predicate_segments.rs"]
-mod segments;
-pub(super) use segments::ordered_mask;
-
 const MAX_COLUMNS: usize = 8;
 const MAX_INSTRUCTIONS: usize = 32;
 const MAX_VISITS: usize = 64;
@@ -457,11 +453,15 @@ impl Recipe {
     ) -> Result<Mask> {
         context.check_cancelled()?;
         let owners = self.prepare_owners(input, context)?;
-        let mask = crate::native_mask::pack_with(
+        let float_policy = context.float_policy();
+        let mask = crate::native_mask::pack(
             input.len(),
             &context.native_session().host_allocator(),
             super::vortex_error,
-            |bytes| self.fill_selection(&owners, bytes, input.len(), true, context),
+            |start, end| {
+                context.check_cancelled()?;
+                Ok(self.block(&owners, start, end, float_policy)?.yes)
+            },
         )?;
         context.check_cancelled()?;
         Ok(mask)

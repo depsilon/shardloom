@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 ordered decimal predicates on December 30
+
+- [x] [Series 2 item 4, G236](../benchmarks/overall-workload-2026-12-22/shared-ordered-decimal-filters/README.md).
+  The independent filter control removed 4,881,060 coefficient visits
+  while preserving all 384 answers. Q06 engine time fell on each input,
+  including 10.803 ms on Parquet. Other calls outweighed that gain.
+  The 111 Parquet workflows rose by 33.670 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 weighted conditional joins on December 30
 
 - [x] [Series 2 item 3, G235](../benchmarks/overall-workload-2026-12-22/shared-weighted-conditional-joins/README.md).

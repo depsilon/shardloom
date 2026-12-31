@@ -44,9 +44,6 @@ impl Expression {
         if let Some(recipe) = self.filter_recipe() {
             return recipe.evaluate_mask(input, context);
         }
-        if let Some(mask) = super::predicate_block::ordered_mask(self, input, context)? {
-            return Ok(mask);
-        }
         // General expressions still finish evaluating every live row.
         super::true_mask(&self.evaluate(input, context)?, context)
     }

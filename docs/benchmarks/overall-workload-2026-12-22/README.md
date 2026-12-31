@@ -62,6 +62,11 @@ but required probing the larger population. Q12 slowed on all three
 admitted inputs. G223 remains the reference.
 [All 444 comparisons](shared-weighted-conditional-joins/comparison.md) use G223 as the parent.
 
+[G236, ordered decimal predicates](shared-ordered-decimal-filters/README.md) reduced Q06 engine time across all four
+inputs. The complete Parquet decision was slower. G223 remains the
+reference.
+[All 444 comparisons](shared-ordered-decimal-filters/comparison.md) use G223 as the parent.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -224,6 +229,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Parent ordinal suffix lookup](shared-parent-suffix-lookup/README.md) | Sealed join preparation | 3.998038 | 4.398650 | Drop |
 | [Probe group identity](shared-probe-group-identity/README.md) | Sealed join preparation | 4.012865 | 4.414326 | Drop |
 | [Weighted conditional joins](shared-weighted-conditional-joins/README.md) | Sealed join preparation | 4.026775 | 4.427749 | Drop |
+| [Ordered decimal filters](shared-ordered-decimal-filters/README.md) | Sealed join preparation | 3.972711 | 4.375333 | Drop |
 
 ### CPU and parallelism
 

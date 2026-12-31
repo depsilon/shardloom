@@ -1,7 +1,4 @@
 use super::*;
-
-#[path = "native_relational_predicate_segments_tests.rs"]
-mod segment_tests;
 use crate::{local_primitives::result_batch::Value, resident_session::ResidentVortexSession};
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::{

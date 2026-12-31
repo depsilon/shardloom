@@ -537,6 +537,12 @@ Cover NULLs, scales, inclusive and exclusive bounds, lazy branches,
 projected Boolean results, and selected versus required errors. Count
 coefficient visits, validation, masks, conversions and live products.
 
+[Drop G236](../benchmarks/overall-workload-2026-12-22/shared-ordered-decimal-filters/README.md). The 384 renamed controls passed. One
+selection replaced five Boolean outputs on the independent Q06 input.
+Parquet Q06 engine time fell by 10.803 ms, but the other 110 workflows
+outweighed that gain. The trial runtime was removed. Keep the ordered
+error controls for any different mechanism.
+
 ### 5. Private decimal width
 
 Prove the complete coefficient interval at binding using logical
