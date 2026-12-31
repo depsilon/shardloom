@@ -110,9 +110,11 @@ class NativeOutputWindowBindingTests(unittest.TestCase):
             stripe, ipc = root / "in.orc", root / "in.arrow"
             pq.write_table(table, parquet, row_group_size=911)
             orc.write_table(table, str(stripe), stripe_size=8192)
-            with pa.OSFile(str(ipc), "wb") as sink:
-                with pa.ipc.new_file(sink, table.schema) as writer:
-                    writer.write_table(table, max_chunksize=911)
+            ipc_stream = root / "stream.arrow"
+            for target, open_writer in ((ipc, pa.ipc.new_file), (ipc_stream, pa.ipc.new_stream)):
+                with pa.OSFile(str(target), "wb") as sink:
+                    with open_writer(sink, table.schema) as writer:
+                        writer.write_table(table, max_chunksize=911)
             session = self.session()
             writer_plan = session.sql(
                 f"SELECT n FROM '{parquet}'", files=[(str(parquet), "parquet", None)]
@@ -127,9 +129,10 @@ class NativeOutputWindowBindingTests(unittest.TestCase):
                 (stripe, "orc", "two_batch_window"),
                 (vortex, "vortex", "two_batch_window"),
                 (ipc, "arrow-ipc", "ordinary_ineligible"),
+                (ipc_stream, "arrow-ipc", "ordinary_ineligible"),
             ):
                 for codec in (None, "zstd"):
-                    with self.subTest(provider=provider, compression=codec):
+                    with self.subTest(path=path.name, provider=provider, compression=codec):
                         session = self.session()
                         plan = session.sql(
                             f"SELECT n AS reading FROM '{path}'", files=[(str(path), provider, None)]
@@ -275,6 +278,41 @@ class NativeOutputWindowBindingTests(unittest.TestCase):
                     del table
                     gc.collect()
                     self.assertEqual(native_session.snapshot()["reserved_bytes"], 0)
+
+    def test_public_held_projection_uses_discovered_extent_across_sql_and_dataframe(self):
+        import pyarrow.parquet as pq
+        import shardloom as sl
+
+        with tempfile.TemporaryDirectory() as directory:
+            values = list(range(5157))
+            root = Path(directory)
+            text, parquet = root / "rows.csv", root / "rows.parquet"
+            text.write_text("n\n" + "".join(f"{n}\n" for n in values), encoding="utf-8")
+            pq.write_table(self.pa.table({"n": values}), parquet, row_group_size=911)
+            for path in (text, parquet):
+                for surface in ("sql", "dataframe"):
+                    with self.subTest(path=path.name, surface=surface):
+                        client = sl.ShardLoomClient(transport="native", memory_bytes=64 << 20, max_parallelism=1)
+                        self.addCleanup(client.close)
+                        frame = sl.read(path, client=client)
+                        if surface == "sql":
+                            query = sl.LazyFrame.from_sql(
+                                f"SELECT n AS reading FROM '{path}'", client, source_bindings=(frame.source,)
+                            )
+                        else:
+                            query = frame.select("n AS reading")
+                        with patch("subprocess.Popen", side_effect=AssertionError("execution process")):
+                            with query.iter_batches(batch_rows=257, output_window_bytes=WINDOW) as stream:
+                                actual = [row["reading"] for batch in stream for row in self.rows(batch)]
+                                self.assertEqual(actual, values)
+                                report = stream.report.envelope
+                                self.assertEqual(report.field("columnar_output_window_selected_policy"), "two_batch_window")
+                                self.assertFalse(report.fallback.attempted)
+                        session = client._native_backend.session
+                        del stream, query, frame, report
+                        client.close()
+                        gc.collect()
+                        self.assertEqual(session.snapshot()["reserved_bytes"], 0)
 
     def test_public_producer_remains_lazy_and_ordinary(self):
         import shardloom as sl

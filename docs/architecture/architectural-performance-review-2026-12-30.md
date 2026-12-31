@@ -1158,6 +1158,37 @@ Release-surface Clippy and three narrower writer/reader feature combinations
 passed. The existing ignored timing exercise stayed excluded. These are
 architecture and correctness results. No writer latency comparison was run.
 
+#### Producer and consumer delivery
+
+Removing the Python eligibility check exposed a one-shot input as an
+immutable scan. The public producer test selected two credits for its three
+rows. Preparation now carries the original effect on the resident owner,
+including across session copies. A private decoder batch still needs its
+own ownership proof. The same test now opens each producer exactly once,
+delivers the three rows in order and declines overlap.
+
+The [native admission](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)
+combines an exact cardinality-preserving projection with the consumer's
+requested FIFO protocol, live slots, byte limits and batch boundaries.
+Direct demand and requested overlap share one execution and completion
+call. Only the explicitly requested FIFO promises final acknowledgment.
+The Python channel still holds one queued event plus one under consumption.
+A fixed-partition consumer can accept the native memory contract. File
+delivery requires variable partitions. An unknown extent, insufficient
+file credit or an effectful source keeps one-at-a-time demand. No header
+pass is started for delivery.
+
+The [public checks](../../python/tests/test_native_output_window_binding.py)
+exercised SQL and DataFrame projections of 5,157 CSV and Parquet rows.
+Complete text discovery suffices without a record index. Both unindexed
+streaming IPC and file addresses alone preserved ordinary delivery.
+A held, paid row directory admitted the same indexed input, while a prefix
+or changed generation did not certify success. The 26 focused Rust checks,
+57 observation-feature Rust checks, six targeted binding tests, 14 Python
+observation checks and release-surface Clippy passed. These suites overlap.
+They include limits, retained aliases, cancellation and source replacement
+after the last acknowledgment. No delivery timing was collected.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

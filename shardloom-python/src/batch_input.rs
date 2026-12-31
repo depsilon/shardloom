@@ -209,7 +209,7 @@ impl<'a> BatchReader<'a> {
         cancellation: &CancellationToken,
         errors: &InputErrors,
     ) -> Result<Self> {
-        let builder = MemoryBatchSourceBuilder::new(session, cancellation.clone())?;
+        let builder = MemoryBatchSourceBuilder::new(session, cancellation.clone())?.one_shot();
         let schema = builder.object_input_schema(&declaration.fields)?;
         Ok(Self {
             declaration,

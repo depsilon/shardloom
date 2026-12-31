@@ -339,7 +339,7 @@ inherits each decision. Track the ten requirements below against the
     - [x] **6. Share writer evidence.** Carry bounded numeric observations through native ingestion, query
       export and fanout. Bind each destination once and reopen large
       independent fixtures.
-    - [ ] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,
+    - [x] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,
       ordered acknowledgments and final validation. Verify complete and
       incomplete directories.
     - [ ] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent

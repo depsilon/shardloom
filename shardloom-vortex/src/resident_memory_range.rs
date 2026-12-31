@@ -79,7 +79,7 @@ pub(super) fn source(
         metadata: None,
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         local_batch_capacity: None,
-        is_batch: false,
+        origin: super::MemoryOrigin::Immutable,
         generated_range: Some(GeneratedInt64Range {
             start,
             step,

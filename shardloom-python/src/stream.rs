@@ -10,7 +10,7 @@ use pyo3::{
 use shardloom_core::{ExecutionResources, Result};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_runtime::native::ExecutedArrowNativeOperation;
-use shardloom_vortex::local_primitives::prepared_relational::OutputCreditWindow;
+use shardloom_vortex::local_primitives::prepared_relational::{OutputConsumer, OutputCreditWindow};
 use std::{
     sync::{
         Arc, Mutex,
@@ -66,7 +66,7 @@ struct State {
     completed: Option<Completed>,
     closed: bool,
     next_ordinal: usize,
-    output_window: bool,
+    output_window_bytes: u64,
     #[cfg(feature = "output-window-observation")]
     observation: Arc<StreamObservation>,
 }
@@ -91,7 +91,7 @@ impl NativeExecutionStream {
         resources: ExecutionResources,
         parent: &CancellationToken,
         timeout: Option<Duration>,
-        output_window: bool,
+        output_window_bytes: u64,
     ) -> Self {
         let cancellation = CancellationToken::from_shared_flag_with_parent(
             Arc::new(AtomicBool::new(false)),
@@ -107,7 +107,7 @@ impl NativeExecutionStream {
                 completed: None,
                 closed: false,
                 next_ordinal: 0,
-                output_window,
+                output_window_bytes,
                 #[cfg(feature = "output-window-observation")]
                 observation: Arc::new(StreamObservation::default()),
             }),
@@ -119,7 +119,9 @@ impl NativeExecutionStream {
 impl State {
     #[allow(clippy::too_many_lines)] // One worker owns policy, delivery, cancellation and final evidence.
     fn start(&mut self) -> Result<()> {
-        let output_window = self.output_window;
+        const QUEUED: usize = 1;
+        let window_bytes = self.output_window_bytes;
+        let output_window = window_bytes != 0;
         #[cfg(feature = "output-window-observation")]
         let observation_mode = match std::env::var("SHARDLOOM_OUTPUT_WINDOW_OBSERVATION") {
             Ok(mode) if mode == "clock" => Some(false),
@@ -136,7 +138,17 @@ impl State {
         let (demand, requested) = mpsc::channel();
         // Keep one queued event. The optional policy separately bounds all
         // sent, unacknowledged batches, including the one held by the consumer.
-        let (outgoing, events) = mpsc::sync_channel(1);
+        let (outgoing, events) = mpsc::sync_channel(QUEUED);
+        let consumer = if output_window {
+            OutputConsumer::Fifo {
+                capacity: QUEUED + 1,
+                batch_bytes: window_bytes / 2,
+                window_bytes,
+                variable_batches: true,
+            }
+        } else {
+            OutputConsumer::Direct
+        };
         let plan = Arc::clone(&self.plan);
         let resources = self.resources;
         let cancellation = self.cancellation.clone();
@@ -247,28 +259,20 @@ impl State {
                                     .ok_or_else(|| failed("columnar batch ordinal overflowed"))?;
                                 Ok(())
                             };
-                            let executed = if let Some(input) = input {
-                                let mut next = |uri: &shardloom_core::DatasetUri, ordinal| {
+                            let mut next = input.map(|input| {
+                                move |uri: &shardloom_core::DatasetUri, ordinal| {
                                     input.next(uri, ordinal)
-                                };
-                                operation.for_each_arrow_batch_with_output_window(
-                                    &cancellation,
-                                    Some(shardloom_runtime::native::NativeArrowInput::Sources(
-                                        &mut next,
-                                    )),
-                                    || output_window && plan.output_window_source_allowed(),
-                                    initialize,
-                                    consume,
-                                )
-                            } else {
-                                operation.for_each_arrow_batch_with_output_window(
-                                    &cancellation,
-                                    None,
-                                    || output_window && plan.output_window_source_allowed(),
-                                    initialize,
-                                    consume,
-                                )
-                            };
+                                }
+                            });
+                            let executed = operation.for_each_arrow_batch_with_output_window(
+                                &cancellation,
+                                next.as_mut().map(|next| {
+                                    shardloom_runtime::native::NativeArrowInput::Sources(next)
+                                }),
+                                || consumer,
+                                initialize,
+                                consume,
+                            );
                             let window_active = window.borrow().is_some();
                             let executed = {
                                 let executed = executed.and_then(|execution| {
@@ -343,7 +347,7 @@ impl State {
                         Err(failed(
                             "columnar batch ordinal is duplicate or out of order",
                         ))
-                    } else if self.output_window {
+                    } else if self.output_window_bytes != 0 {
                         self.cancellation.check()
                     } else {
                         Ok(())
@@ -547,7 +551,7 @@ impl NativeExecutionStream {
                         .map(|mut fields| {
                             fields.push((
                                 "columnar_output_window_requested_bytes".into(),
-                                if state.output_window { "4194304" } else { "0" }.into(),
+                                state.output_window_bytes.to_string(),
                             ));
                             fields.push((
                                 "columnar_output_window_selected_policy".into(),

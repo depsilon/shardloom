@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Bind delivery at one native boundary
+
+Series 3 step 7 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+removed the Python eligibility decision. The same native call now binds
+the producer's original effects and the transport's FIFO, partition and
+capacity requirements. Verified same-session and cross-session preparation,
+file and text projections, refusal, acknowledgment and final owner release.
+See [producer and consumer delivery](architectural-performance-review-2026-12-30.md#producer-and-consumer-delivery).
+No timing or change to the accepted reference.
+
 #### December 31, 2026 — Share writer evidence across ingestion, export and fanout
 
 Unified credited result capture and staging for both fanout producers. Bound

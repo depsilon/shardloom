@@ -145,7 +145,7 @@ pub use arrow::ExecutedVortexArrowRelational;
 #[path = "local_primitive_relational_credit_window.rs"]
 mod credit_window;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-pub use credit_window::OutputCreditWindow;
+pub use credit_window::{OutputConsumer, OutputCreditWindow};
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "local_primitive_relational_tests.rs"]
 mod tests;

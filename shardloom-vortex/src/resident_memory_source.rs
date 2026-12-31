@@ -115,6 +115,25 @@ impl Default for MemorySourceBounds {
     }
 }
 
+// Physical ownership cannot erase a producer's original effects. Private
+// decoder batches also carry narrower access rights than a public snapshot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemoryOrigin {
+    Immutable,
+    PrivateBatch,
+    Producer,
+}
+
+impl MemoryOrigin {
+    fn from_batch(is_batch: bool) -> Self {
+        if is_batch {
+            Self::PrivateBatch
+        } else {
+            Self::Immutable
+        }
+    }
+}
+
 struct MemorySourceOwner {
     array: ArrayRef,
     session: ResidentVortexSession,
@@ -134,7 +153,7 @@ struct MemorySourceOwner {
     // Caller-owned batches and arbitrary native views cannot provide this.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     local_batch_capacity: Option<u64>,
-    is_batch: bool,
+    origin: MemoryOrigin,
     generated_range: Option<generated_range::GeneratedInt64Range>,
 }
 
@@ -280,7 +299,7 @@ impl ResidentMemorySource {
             metadata: Some(metadata),
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             local_batch_capacity: None,
-            is_batch: false,
+            origin: MemoryOrigin::Immutable,
             generated_range: None,
         })))
     }
@@ -397,13 +416,13 @@ impl ResidentMemorySource {
             metadata: Some(metadata),
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             local_batch_capacity: None,
-            is_batch,
+            origin: MemoryOrigin::from_batch(is_batch),
             generated_range: None,
         })))
     }
 
     pub(crate) fn is_batch_source(&self) -> bool {
-        self.0.is_batch
+        self.0.origin == MemoryOrigin::PrivateBatch
     }
 
     pub(crate) fn batch_array(
@@ -411,7 +430,7 @@ impl ResidentMemorySource {
         context: &crate::resident_session::NativeExecutionContext<'_>,
     ) -> Result<&ArrayRef> {
         self.0.session.validate_execution_context(context)?;
-        if !self.0.is_batch {
+        if !self.is_batch_source() {
             return Err(memory_error(
                 "SL-NATIVE-BATCH: input requires a private batch source",
             ));
@@ -425,7 +444,7 @@ impl ResidentMemorySource {
     /// wrapper storage. The grant already covers every retained allocation.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) fn replay_capacity(&self) -> Option<u64> {
-        if self.0.is_batch && Arc::strong_count(&self.0) == 1 {
+        if self.is_batch_source() && Arc::strong_count(&self.0) == 1 {
             self.0.local_batch_capacity
         } else {
             None
@@ -453,7 +472,7 @@ impl ResidentMemorySource {
     }
 
     pub(crate) fn batch_release_witness(&self) -> Result<std::sync::Weak<MemoryLease>> {
-        if !self.0.is_batch || Arc::strong_count(&self.0) != 1 {
+        if !self.is_batch_source() || Arc::strong_count(&self.0) != 1 {
             return Err(memory_error(
                 "SL-NATIVE-BATCH: input batch must transfer private ownership",
             ));
@@ -725,6 +744,18 @@ impl PreparedMemoryProjection {
 
     pub(crate) fn source_rows(&self) -> usize {
         self.source.row_count()
+    }
+
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        feature = "universal-format-io"
+    ))]
+    pub(crate) fn complete_output_rows(&self) -> Option<usize> {
+        (self.source.0.origin == MemoryOrigin::Immutable
+            && self.filter.is_none()
+            && self.limit.is_none())
+        .then(|| self.source_rows())
     }
 
     /// A metadata-only proof for removing repeated pure integer/Boolean work.

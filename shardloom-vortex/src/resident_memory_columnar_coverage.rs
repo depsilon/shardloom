@@ -163,7 +163,7 @@ impl ResidentMemorySource {
             local_batch_capacity,
             array,
             metadata: Some(metadata),
-            is_batch: true,
+            origin: super::MemoryOrigin::PrivateBatch,
             generated_range: None,
         })))
     }

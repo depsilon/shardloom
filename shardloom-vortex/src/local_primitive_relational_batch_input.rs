@@ -1726,14 +1726,14 @@ impl VortexRelationalBatchInput<'_, '_> {
     }
 
     /// Preserve ordinary source demand when an output window was requested.
-    /// Actual batch sources are excluded by the prepared-plan policy.
+    /// The bound producer and consumer establish any overlap permission.
     /// # Errors
     /// Propagates input, policy, consumer, cancellation and resource failures.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub fn for_each_arrow_batch_with_output_window(
         self,
         cancellation: &CancellationToken,
-        requested: impl FnOnce() -> bool,
+        consumer: impl FnOnce() -> super::OutputConsumer,
         initialize: impl FnOnce(Option<super::OutputCreditWindow>) -> Result<()>,
         consume: impl FnMut(arrow_array::RecordBatch) -> Result<()>,
     ) -> Result<super::ExecutedVortexArrowRelational> {
@@ -1741,7 +1741,7 @@ impl VortexRelationalBatchInput<'_, '_> {
             .for_each_arrow_batch_with_input_and_output_window(
                 cancellation,
                 Some(self.input),
-                requested,
+                consumer,
                 initialize,
                 consume,
             )
