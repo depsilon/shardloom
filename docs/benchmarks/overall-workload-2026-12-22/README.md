@@ -67,6 +67,11 @@ inputs. The complete Parquet decision was slower. G223 remains the
 reference.
 [All 444 comparisons](shared-ordered-decimal-filters/comparison.md) use G223 as the parent.
 
+[G237, narrow private decimal intermediates](shared-narrow-private-decimal-coefficients/README.md) removed 82,184,720 bytes of cumulative
+coefficient storage on the independent control. The complete Parquet
+workflow was slower. Keep G223 as the reference.
+[All 444 comparisons](shared-narrow-private-decimal-coefficients/comparison.md) use G223 as the parent.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -230,6 +235,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Probe group identity](shared-probe-group-identity/README.md) | Sealed join preparation | 4.012865 | 4.414326 | Drop |
 | [Weighted conditional joins](shared-weighted-conditional-joins/README.md) | Sealed join preparation | 4.026775 | 4.427749 | Drop |
 | [Ordered decimal filters](shared-ordered-decimal-filters/README.md) | Sealed join preparation | 3.972711 | 4.375333 | Drop |
+| [Narrow private decimal coefficients](shared-narrow-private-decimal-coefficients/README.md) | Sealed join preparation | 4.025699 | 4.431437 | Drop |
 
 ### CPU and parallelism
 

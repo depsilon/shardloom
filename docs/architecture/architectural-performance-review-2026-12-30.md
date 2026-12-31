@@ -555,6 +555,12 @@ checked evaluation, cancellation, rounding, nulls, first errors and
 Decimal128 at the public boundary. Test extrema and off-by-one limits.
 Leave shared SUM and AVG trials closed.
 
+[Drop G237](../benchmarks/overall-workload-2026-12-22/shared-narrow-private-decimal-coefficients/README.md). The next operator borrowed every narrow
+buffer on the independent control. The change saved 82,184,720
+cumulative value bytes across eleven calls. All 384 renamed controls
+agreed. Parquet engine time for the ten exposed requests rose by 27.262 ms.
+The complete workflow rose by 89.774 ms. Remove the trial runtime.
+
 ### 6. Restrict before recording
 
 The [group-domain fixture](../benchmarks/overall-workload-2026-12-22/shared-group-domains/README.md)

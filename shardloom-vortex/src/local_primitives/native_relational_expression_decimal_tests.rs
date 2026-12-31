@@ -1,7 +1,4 @@
 use super::*;
-
-#[path = "native_relational_expression_decimal_width_tests.rs"]
-mod widths;
 use crate::{
     local_primitives::native_relational_expression::{
         Expression, Kind, binary_with_float_policy, keys,
@@ -314,7 +311,7 @@ fn decimal_output_respects_narrow_domains_credit_and_cancellation() {
             (&values, &dtype),
             BinaryOp::Multiply,
             (&values, &dtype),
-            (&output, Width::I128),
+            &output,
             context,
         )
         .unwrap_err();

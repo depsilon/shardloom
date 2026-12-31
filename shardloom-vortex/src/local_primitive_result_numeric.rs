@@ -6,10 +6,7 @@ use super::{
     ArrayRef, DType, HostAllocatorRef, PType, PrimitiveArray, Result, Validity, allocate, failed,
     finish_column, finish_validity, multiply, set_bit, width,
 };
-use vortex::array::{
-    dtype::{NativeDecimalType, NativePType},
-    memory::HostBufferElement,
-};
+use vortex::array::{dtype::NativePType, memory::HostBufferElement};
 use vortex::{array::arrays::primitive::PrimitiveArrayExt as _, buffer::ByteBuffer, mask::Mask};
 
 #[cfg(test)]
@@ -26,8 +23,7 @@ pub(super) fn build_column<T: NativePType + HostBufferElement>(
     value: impl FnMut(usize) -> Result<Option<T>>,
 ) -> Result<ArrayRef> {
     check_primitive::<T>(dtype)?;
-    let (data, validity) = typed_buffers(dtype, rows, allocator, value)?;
-    finish_column(dtype, rows, data, validity, None, allocator)
+    build_typed(dtype, rows, allocator, value)
 }
 
 fn check_primitive<T: NativePType>(dtype: &DType) -> Result<()> {
@@ -68,28 +64,14 @@ fn visit_typed<T, S>(
     Ok(())
 }
 
-/// The public result and the ordinary arithmetic path use Decimal128.
+/// Keep signed decimal coefficients on the same credited output owner as
+/// primitive numerics. Callers must still supply the exact declared domain.
 pub(in crate::local_primitives) fn build_decimal(
     dtype: &DType,
     rows: usize,
     allocator: &HostAllocatorRef,
-    value: impl FnMut(usize) -> Result<Option<i128>>,
-) -> Result<ArrayRef> {
-    build_private_decimal::<i128>(dtype, rows, allocator, value)
-}
-
-/// A consumer may use narrower private storage after proving both endpoints.
-/// Check the logical domain before the physical conversion. A bad proof must
-/// fail without publishing a truncated coefficient or retrying the expression.
-pub(in crate::local_primitives) fn build_private_decimal<T>(
-    dtype: &DType,
-    rows: usize,
-    allocator: &HostAllocatorRef,
     mut value: impl FnMut(usize) -> Result<Option<i128>>,
-) -> Result<ArrayRef>
-where
-    T: NativeDecimalType + HostBufferElement + TryFrom<i128>,
-{
+) -> Result<ArrayRef> {
     let DType::Decimal(domain, _) = dtype else {
         return Err(failed("decimal output changed its declared dtype"));
     };
@@ -99,32 +81,21 @@ where
         ));
     }
     let limit = 10_u128.pow(u32::from(domain.precision()));
-    let (data, validity) = typed_buffers(dtype, rows, allocator, |row| {
-        let Some(coefficient) = value(row)? else {
-            return Ok(None);
-        };
-        if coefficient.unsigned_abs() >= limit {
+    build_typed(dtype, rows, allocator, |row| {
+        let coefficient = value(row)?;
+        if coefficient.is_some_and(|v| v.unsigned_abs() >= limit) {
             return Err(failed("value differs from the declared output dtype"));
         }
-        T::try_from(coefficient)
-            .map(Some)
-            .map_err(|_| failed("decimal coefficient exceeds its proved storage width"))
-    })?;
-    let array = crate::native_provider_memory::decimal::from_buffer(
-        super::Buffer::<T>::from_byte_buffer(data),
-        *domain,
-        validity,
-    )
-    .map_err(super::vortex_error)?;
-    super::retain_empty_array_credit(array, allocator).map_err(super::vortex_error)
+        Ok(coefficient)
+    })
 }
 
-fn typed_buffers<T: HostBufferElement>(
+fn build_typed<T: HostBufferElement>(
     dtype: &DType,
     rows: usize,
     allocator: &HostAllocatorRef,
     value: impl FnMut(usize) -> Result<Option<T>>,
-) -> Result<(ByteBuffer, Validity)> {
+) -> Result<ArrayRef> {
     let mut validity = dtype
         .is_nullable()
         .then(|| allocate(allocator, rows.div_ceil(8), 1))
@@ -143,7 +114,7 @@ fn typed_buffers<T: HostBufferElement>(
         .map(|buffer| finish_validity(buffer.freeze(), rows, allocator))
         .transpose()?
         .unwrap_or(Validity::NonNullable);
-    Ok((data.freeze(), validity))
+    finish_column(dtype, rows, data.freeze(), validity, None, allocator)
 }
 
 pub(super) fn copy_column(

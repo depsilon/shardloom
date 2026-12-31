@@ -33,9 +33,7 @@ pub(super) use variant::copy_constant as copy_variant_constant;
 #[path = "local_primitive_result_numeric.rs"]
 mod numeric;
 #[cfg(unix)]
-pub(in crate::local_primitives) use numeric::{
-    build_decimal, build_private_decimal, visit_numeric_column,
-};
+pub(in crate::local_primitives) use numeric::{build_decimal, visit_numeric_column};
 
 #[cfg(unix)]
 #[path = "local_primitive_result_variable.rs"]
