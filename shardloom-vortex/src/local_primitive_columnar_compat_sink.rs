@@ -441,7 +441,10 @@ enum CodecWriter<'a> {
     // completion of an empty producer. It can be taken exactly once.
     PendingParquet(Option<design::Pending<'a>>),
     Ipc(Box<arrow_ipc::writer::FileWriter<CappedWriter<'a>>>),
-    Parquet(Box<ArrowWriter<CappedWriter<'a>>>),
+    Parquet {
+        writer: Box<ArrowWriter<CappedWriter<'a>>>,
+        leaves: usize,
+    },
     Avro(Box<arrow_avro::writer::AvroWriter<CappedWriter<'a>>>),
     Orc(Box<orc_rust::ArrowWriter<CappedWriter<'a>>>),
 }
@@ -504,7 +507,7 @@ impl<'a> Writer<'a> {
             CodecWriter::PendingParquet(_) => return Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(_) => usize::try_from(batches).map_err(vortex_error)?,
             CodecWriter::Avro(_) => 1,
-            CodecWriter::Parquet(writer) => {
+            CodecWriter::Parquet { writer, .. } => {
                 writer.flushed_row_groups().len() + usize::from(writer.in_progress_rows() != 0)
             }
             CodecWriter::Orc(writer) => {
@@ -520,7 +523,7 @@ impl<'a> Writer<'a> {
             CodecWriter::PendingParquet(_) => return Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(_) => (usize::try_from(batches).map_err(vortex_error)?, 1),
             CodecWriter::Avro(_) => (0, 1),
-            CodecWriter::Parquet(writer) => (
+            CodecWriter::Parquet { writer, .. } => (
                 writer.flushed_row_groups().len(),
                 writer
                     .in_progress_rows()
@@ -541,7 +544,7 @@ impl<'a> Writer<'a> {
             return Ok(());
         }
         match &mut self.codec {
-            CodecWriter::Parquet(writer) => writer.flush().map_err(vortex_error)?,
+            CodecWriter::Parquet { writer, .. } => writer.flush().map_err(vortex_error)?,
             CodecWriter::Orc(writer) if writer.in_progress_rows() > 0 => {
                 writer.flush_stripe().map_err(vortex_error)?;
             }
@@ -560,7 +563,10 @@ impl<'a> Writer<'a> {
         bytes: u64,
         work: &mut CompatibilityWork,
     ) -> Result<()> {
-        let retains = matches!(self.codec, CodecWriter::Parquet(_) | CodecWriter::Orc(_));
+        let retains = matches!(
+            self.codec,
+            CodecWriter::Parquet { .. } | CodecWriter::Orc(_)
+        );
         match &mut self.codec {
             CodecWriter::PendingParquet(_) => return Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(writer) => writer.write(batch).map_err(vortex_error)?,
@@ -580,7 +586,7 @@ impl<'a> Writer<'a> {
                     ));
                 }
             }
-            CodecWriter::Parquet(writer) => {
+            CodecWriter::Parquet { writer, .. } => {
                 writer.write(batch).map_err(vortex_error)?;
                 let retained = usize_to_u64(writer.memory_size())?;
                 work.max_observed_parquet_in_progress_bytes =
@@ -595,7 +601,7 @@ impl<'a> Writer<'a> {
         if retains {
             add(&mut self.buffered_input_bytes, bytes)?;
             let empty = match &self.codec {
-                CodecWriter::Parquet(writer) => writer.in_progress_rows() == 0,
+                CodecWriter::Parquet { writer, .. } => writer.in_progress_rows() == 0,
                 CodecWriter::Orc(writer) => writer.in_progress_rows() == 0,
                 _ => false,
             };
@@ -609,7 +615,9 @@ impl<'a> Writer<'a> {
         match self.codec {
             CodecWriter::PendingParquet(_) => Err(error("Parquet writer was not bound")),
             CodecWriter::Ipc(mut writer) => writer.finish().map_err(vortex_error),
-            CodecWriter::Parquet(writer) => (*writer).close().map(|_| ()).map_err(vortex_error),
+            CodecWriter::Parquet { writer, .. } => {
+                (*writer).close().map(|_| ()).map_err(vortex_error)
+            }
             CodecWriter::Avro(mut writer) => writer.finish().map_err(vortex_error),
             CodecWriter::Orc(writer) => writer.close().map_err(vortex_error),
         }

@@ -145,17 +145,21 @@ impl Writer<'_> {
         self.initial = owner.bytes();
         work.writer_reserved_bytes = work.writer_reserved_bytes.max(self.initial);
         work.parquet_encoder_reserved_bytes = self.overhead;
-        work.parquet_physical_columns = usize_to_u64(schema.num_columns())?;
+        let leaves = schema.num_columns();
+        work.parquet_physical_columns = usize_to_u64(leaves)?;
         work.parquet_dictionary_columns = dictionaries;
         work.parquet_byte_stream_split_columns = separated;
         work.parquet_page_bytes = page_bytes;
         let options = ArrowWriterOptions::new()
             .with_properties(properties.set_dictionary_enabled(dictionaries > 0).build())
             .with_parquet_schema(schema);
-        self.codec = CodecWriter::Parquet(Box::new(
-            ArrowWriter::try_new_with_options(sink, Arc::clone(&export.schema), options)
-                .map_err(vortex_error)?,
-        ));
+        self.codec = CodecWriter::Parquet {
+            writer: Box::new(
+                ArrowWriter::try_new_with_options(sink, Arc::clone(&export.schema), options)
+                    .map_err(vortex_error)?,
+            ),
+            leaves,
+        };
         Ok(())
     }
 }

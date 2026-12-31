@@ -156,9 +156,7 @@ impl<'a> ConversionWindow<'a> {
         rows: usize,
         width: u64,
     ) -> Result<WorkCost> {
-        let metadata = self
-            .export
-            .footer_metadata(writer.pending_units(batches, rows)?)?;
+        let metadata = self.export.footer_metadata(writer, batches, rows)?;
         let conversion = width
             .checked_mul(usize_to_u64(rows)?)
             .ok_or_else(|| error("conversion estimate overflow"))?;

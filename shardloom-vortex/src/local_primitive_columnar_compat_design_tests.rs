@@ -66,6 +66,17 @@ fn write_batches(
     assert_eq!(completed.work.native_batches, batches.len() as u64);
     assert_eq!(pool.snapshot().reserved_bytes, before);
     assert!(completed.work.parquet_encoder_reserved_bytes <= completed.work.writer_reserved_bytes);
+    let sink = completed.report.evidence.native_array_sink.unwrap();
+    let file = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
+    let groups = file.metadata().num_row_groups();
+    let leaves = file.metadata().file_metadata().schema_descr().num_columns();
+    assert_eq!(completed.work.output_file_units, groups as u64);
+    assert_eq!(completed.work.parquet_physical_columns, leaves as u64);
+    assert_eq!(
+        sink.metadata_reserved_bytes,
+        CompatibilityLimits::metadata_for_batches(leaves, groups).unwrap(),
+        "each group adds physical column chunks, with one shared schema"
+    );
     completed.work
 }
 
@@ -194,6 +205,23 @@ fn parquet_design_binds_one_plan_to_the_first_validated_batch_and_preserves_ever
     assert_eq!(position, 1707);
     drop(prepared);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn parquet_design_many_groups_share_one_bound_schema() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("groups.parquet");
+    let input = vec![batch(1024, true); 9];
+    let prepared = prepare_output(&input[0], 9 * 1024, 8 << 20);
+    let work = write_batches(&prepared, &path, &input);
+    assert!(work.output_file_units > 1);
+    let file = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
+    let rows = file
+        .build()
+        .unwrap()
+        .map(|batch| batch.unwrap().num_rows())
+        .sum::<usize>();
+    assert_eq!(rows, 9 * 1024);
 }
 
 #[test]

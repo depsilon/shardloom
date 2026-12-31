@@ -52,7 +52,19 @@ impl PreparedCompatibilityExport {
             .ok_or_else(|| error("writer overhead admission overflow"))
     }
 
-    pub(super) fn footer_metadata(&self, units: usize) -> Result<u64> {
+    pub(super) fn footer_metadata(
+        &self,
+        writer: &Writer<'_>,
+        batches: u64,
+        rows: usize,
+    ) -> Result<u64> {
+        let units = writer.pending_units(batches, rows)?;
+        if let CodecWriter::Parquet { leaves, .. } = &writer.codec {
+            // The pinned writer shares one SchemaDescPtr and ColumnDescPtrs.
+            // Pending::prepare already charged the translated schema. Each row
+            // group retains one chunk per physical leaf and borrows its path.
+            return CompatibilityLimits::metadata_for_batches(*leaves, units);
+        }
         let base = CompatibilityLimits::metadata_for_batches(self.schema_fields, units)?;
         // Names and nested paths are resource-admitted, not capped at 256 bytes.
         // Retained file-unit descriptors can repeat those paths.
@@ -189,8 +201,7 @@ impl PreparedCompatibilityExport {
                     writer.flush(work, false)?;
                 }
                 if self.limits.streaming {
-                    *metadata =
-                        self.footer_metadata(writer.pending_units(work.arrow_batches, count)?)?;
+                    *metadata = self.footer_metadata(writer, work.arrow_batches, count)?;
                 }
                 let snapshot = execution.memory().snapshot();
                 let capacity = snapshot
@@ -202,8 +213,7 @@ impl PreparedCompatibilityExport {
                 if admitted > capacity && writer.buffered_input_bytes > 0 {
                     writer.flush(work, true)?;
                     if self.limits.streaming {
-                        *metadata =
-                            self.footer_metadata(writer.pending_units(work.arrow_batches, count)?)?;
+                        *metadata = self.footer_metadata(writer, work.arrow_batches, count)?;
                     }
                     admitted = window.required(0, conversion_bytes, *metadata)?;
                 }
