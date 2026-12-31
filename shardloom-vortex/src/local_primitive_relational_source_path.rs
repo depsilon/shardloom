@@ -362,7 +362,7 @@ impl Metrics<'_> {
             return result;
         }
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        let _ = (input, eligible);
+        let _ = (self, input, eligible);
         run()
     }
 }
