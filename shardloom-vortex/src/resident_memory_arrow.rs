@@ -282,10 +282,19 @@ impl ResidentMemorySource {
             && ownership.allows_zero_copy_transfer()
             && direct_coverage_buffers(&retained))
         .then(|| {
+            // The transfer counters describe payload allocations. A decoder
+            // can also retain a separate credit record per transferred buffer.
+            let extra = match ownership {
+                arrow_ownership::ArrowOwnershipPolicy::Leased(proof) => {
+                    proof.retained_metadata(counts.transferred_buffer_regions)?
+                }
+                _ => 0,
+            };
             counts
                 .copied_allocation_bytes
-                .checked_add(counts.transferred_allocation_bytes)
-                .and_then(|bytes| bytes.checked_add(metadata.bytes()))
+                .checked_add(counts.transferred_allocation_bytes)?
+                .checked_add(extra)?
+                .checked_add(metadata.bytes())
         })
         .flatten();
         context.check_cancelled()?;

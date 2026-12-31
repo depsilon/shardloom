@@ -1,7 +1,7 @@
 //! IPC physical messages keep independent byte, schema and decoder owners.
 //! A projection may omit file buffers. A row slice never shrinks a decode unit.
 
-use super::{OwnedLocalRead, Result, failed, generic::decoder::source_error};
+use super::{ExactPayload, OwnedLocalRead, Result, failed, generic::decoder::source_error};
 use crate::universal_format_io::owned_batch::OwnedBatch;
 use arrow_buffer::Buffer;
 use arrow_ipc::{
@@ -565,11 +565,16 @@ impl Reader {
     pub(super) fn next_physical(
         &mut self,
         memory: &LiveMemoryPool,
-    ) -> Result<Option<(OwnedBatch, bool)>> {
-        let same_pool = self.memory.owns_same_pool(memory);
-        Ok(self
-            .next_frame(&mut Directory::Rows)?
-            .map(|(batch, decoded)| (batch, same_pool && decoded)))
+    ) -> Result<Option<(OwnedBatch, Option<ExactPayload>)>> {
+        let Some((batch, decoded)) = self.next_frame(&mut Directory::Rows)? else {
+            return Ok(None);
+        };
+        let proof = if decoded && self.memory.owns_same_pool(memory) {
+            ExactPayload::for_batch(&batch, 64, memory::reservation_metadata() as u64)
+        } else {
+            None
+        };
+        Ok(Some((batch, proof)))
     }
 
     pub(super) fn next(&mut self) -> Result<Option<OwnedBatch>> {

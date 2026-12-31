@@ -26,11 +26,51 @@ pub(super) enum Decoder {
 /// Can only be issued for unmodified output from a decoder holding a
 /// per-allocation lease from the receiving pool. No Arrow capacity inference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ExactPayload(std::num::NonZeroUsize);
+pub(crate) struct ExactPayload {
+    multiple: std::num::NonZeroUsize,
+    metadata_per_buffer: u64,
+}
 
 impl ExactPayload {
     pub(crate) const fn allocation_multiple(self) -> std::num::NonZeroUsize {
-        self.0
+        self.multiple
+    }
+
+    pub(crate) fn retained_metadata(self, buffers: u64) -> Option<u64> {
+        buffers.checked_mul(self.metadata_per_buffer)
+    }
+
+    pub(in crate::universal_format_io::demanded) fn for_batch(
+        batch: &RecordBatch,
+        multiple: usize,
+        metadata_per_buffer: u64,
+    ) -> Option<Self> {
+        use arrow_schema::DataType;
+        batch
+            .columns()
+            .iter()
+            .all(|column| {
+                column.offset() == 0
+                    && matches!(
+                        column.data_type(),
+                        DataType::Boolean
+                            | DataType::Int8
+                            | DataType::Int16
+                            | DataType::Int32
+                            | DataType::Int64
+                            | DataType::Float32
+                            | DataType::Float64
+                            | DataType::Date32
+                            | DataType::Timestamp(..)
+                            | DataType::Decimal128(..)
+                            | DataType::Utf8
+                            | DataType::Binary
+                    )
+            })
+            .then_some(Self {
+                multiple: std::num::NonZeroUsize::new(multiple)?,
+                metadata_per_buffer,
+            })
     }
 }
 
@@ -62,48 +102,21 @@ impl Decoder {
         &mut self,
         memory: &LiveMemoryPool,
     ) -> Result<Option<(OwnedBatch, Option<ExactPayload>)>> {
-        // The pinned decoded_values::Values owner checks capacity against
-        // length before filling each flat value, offset and validity buffer.
-        let (batch, multiple) = if let Self::Ipc(reader) = self {
-            let Some((batch, decoded)) = reader.next_physical(memory)? else {
-                return Ok(None);
-            };
-            (batch, decoded.then_some(64))
-        } else {
-            let Some(batch) = self.next().transpose().map_err(source_error)? else {
-                return Ok(None);
-            };
-            let leased = matches!(self, Self::Orc(owner) if memory.owns_same_pool(&owner.memory));
-            (batch, leased.then_some(1))
+        if let Self::Ipc(reader) = self {
+            return reader.next_physical(memory);
+        }
+        let Some(batch) = self.next().transpose().map_err(source_error)? else {
+            return Ok(None);
         };
-        let proof = multiple.and_then(|n| Self::exact_payload(&batch, n));
+        // The pinned decoded_values::Values owner verifies exact capacity
+        // and charges the payload alone in each lease.
+        let proof = match self {
+            Self::Orc(owner) if memory.owns_same_pool(&owner.memory) => {
+                ExactPayload::for_batch(&batch, 1, 0)
+            }
+            _ => None,
+        };
         Ok(Some((batch, proof)))
-    }
-
-    fn exact_payload(batch: &RecordBatch, multiple: usize) -> Option<ExactPayload> {
-        use arrow_schema::DataType;
-        batch
-            .columns()
-            .iter()
-            .all(|column| {
-                column.offset() == 0
-                    && matches!(
-                        column.data_type(),
-                        DataType::Boolean
-                            | DataType::Int8
-                            | DataType::Int16
-                            | DataType::Int32
-                            | DataType::Int64
-                            | DataType::Float32
-                            | DataType::Float64
-                            | DataType::Date32
-                            | DataType::Timestamp(..)
-                            | DataType::Decimal128(..)
-                            | DataType::Utf8
-                            | DataType::Binary
-                    )
-            })
-            .then_some(ExactPayload(std::num::NonZeroUsize::new(multiple)?))
     }
 
     pub(super) fn set_batch_size(&mut self, rows: usize) -> Result<()> {

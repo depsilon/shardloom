@@ -65,7 +65,17 @@ fn native_owned_ipc_lease_checks_each_frame_and_charges_full_padding() {
                         assert_eq!(source.intake_columnar_buffer_bytes_copied(), 0);
                         assert_eq!(source.intake_columnar_buffer_bytes_transferred(), 520);
                         assert_eq!(source.intake_columnar_allocation_bytes_transferred(), 576);
-                        held = Some((buffers[0].slice(512..520), source.batch_release_witness()?));
+                        let metadata = source.batch_release_witness()?;
+                        assert_eq!(
+                            source.replay_capacity(),
+                            Some(
+                                metadata.upgrade().unwrap().bytes()
+                                    + 576
+                                    + memory::reservation_metadata() as u64
+                            ),
+                            "replay must compare the full retained lease with the cost of copying"
+                        );
+                        held = Some((buffers[0].slice(512..520), metadata));
                     }
                 }
                 assert!(reader.next_native(&session, context)?.is_none());
