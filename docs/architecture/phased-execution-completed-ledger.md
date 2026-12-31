@@ -23,6 +23,32 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounded delivery for held files on December 31
+
+- [x] Extend the [explicit native window](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)
+  in `a18b5d067`. The same FIFO, two slots, 2 MiB per batch, 4 MiB in
+  total and 1,024-byte metadata lease admit one complete held file when
+  more than 2,048 rows and a direct fixed-width projection can overlap.
+  Require the actual source generation and the full physical directory.
+  Reject prefixes, filters, replay, spill and one-shot producers before
+  advancing any cursor. Keep the exact memory-source partition.
+- [x] Validate short file batches and the cumulative total with checked
+  arithmetic. A final acknowledgment publishes the drained count to the
+  native completion boundary. A successful callback alone cannot certify
+  output. Check generation again before success. Logical delivery never
+  releases a retained buffer. No additional worker or transport queue
+  is created. The CLI retains ordinary delivery.
+- [x] Pass 16 native checks and 32 checks with observation enabled
+  (overlapping suites), seven normal Python tests and 14 observed tests.
+  Native Vortex, Parquet and ORC files streamed 8,195 rows each. The IPC
+  fixture lacked a held row directory and used ordinary demand. Plain and
+  Zstandard IPC output matched the bytes from direct demand. Closing the
+  file session left the borrowed slice charged. Dropping it released the
+  final lease. Check blocked delivery, a deadline, two outstanding credits,
+  cancellation, early close, consumer failure, source replacement after
+  final acknowledgment and reuse. This verifies delivery behavior only.
+  The integrated analytical clock excludes streaming and persistence.
+
 #### Item 20 bounded column evidence and writer design on December 31
 
 - [x] Reproduce a Decimal128 column with 512 identical negative coefficients

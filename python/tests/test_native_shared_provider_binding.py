@@ -252,6 +252,49 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_decimal_output_cases import check_scalars
         check_scalars(self)
 
+    def test_bounded_decimal_products_match_all_inputs_and_five_surfaces(self):
+        from decimal import Decimal
+        import shardloom as sl
+        if __package__:
+            from .native_group_dictionary_cases import write_columnar_inputs
+        else:
+            from native_group_dictionary_cases import write_columnar_inputs
+
+        # Construct the oracle from unbounded integers. Decimal's default
+        # context would round a 38-digit product before the comparison.
+        def coefficient(value, scale):
+            if value is None:
+                return None
+            sign, digits, _ = Decimal(value).as_tuple()
+            return Decimal((sign, digits, -scale))
+
+        pa = self.pa
+        left = [10**22 - 1, 0, -(10**22 - 1), None, 7, -3] * 343
+        right = [10**16 - 1, -8, 10**16 - 1, 47, None, -2] * 343
+        data = pa.table({
+            "rate": pa.array([coefficient(x, 3) for x in left], type=pa.decimal128(22, 3)),
+            "units": pa.array([coefficient(y, 2) for y in right], type=pa.decimal128(16, 2)),
+        })
+        expected = pa.array(
+            [None if x is None or y is None else coefficient(x * y, 5)
+             for x, y in zip(left, right, strict=True)], type=pa.decimal128(38, 5)
+        )
+        column = self.native.Expression.column
+        with tempfile.TemporaryDirectory() as root, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            for suffix, path in write_columnar_inputs(self, root, data, parquet_group_rows=1031):
+                with self.subTest(suffix=suffix):
+                    frame = ctx.read(path).select("rate * units AS cost")
+                    relation = self.native.Relation.scan(str(path)).project([
+                        ("cost", column("rate") * column("units")),
+                    ])
+                    sql = f"SELECT rate * units AS cost FROM '{path}'"
+                    for table in self.all_surfaces(frame, relation, sql):
+                        self.assertEqual(table.column_names, ["cost"])
+                        self.assertEqual(table.schema.field("cost").type, expected.type)
+                        self.assertTrue(table.column(0).combine_chunks().equals(expected))
+
     def test_decimal_literal_bounds_on_all_five_surfaces(self):
         if __package__:
             from .native_decimal_output_cases import check_decimal_bounds

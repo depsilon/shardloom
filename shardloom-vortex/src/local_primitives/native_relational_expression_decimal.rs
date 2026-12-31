@@ -98,6 +98,7 @@ impl<'a> Operand<'a> {
 /// intermediate (which can still cancel exactly) or its original diagnostic.
 struct Arithmetic {
     op: BinaryOp,
+    bounded_product: bool,
     left_factor: i128,
     right_factor: i128,
     limit: u128,
@@ -124,6 +125,10 @@ impl Arithmetic {
         };
         Ok(Some(Self {
             op,
+            // The result precision is capped at 38, so test the original
+            // operand domains. A capped output alone cannot prove this.
+            bounded_product: op == BinaryOp::Multiply
+                && left.precision_scale().0 + right.precision_scale().0 <= 38,
             left_factor: factor(left.precision_scale().1),
             right_factor: factor(right.precision_scale().1),
             limit: 10_u128.pow(u32::from(precision)),
@@ -236,11 +241,46 @@ pub(super) fn binary(
     let Some(arithmetic) = Arithmetic::bind(op, lhs, rhs, dtype)? else {
         return Ok(None);
     };
+    if arithmetic.bounded_product {
+        return bounded_product(&a, &b, dtype, rows, context).map(Some);
+    }
     arithmetic
         .emit((lhs, rhs), dtype, rows, context, |row| {
             Ok((a.read(row)?, b.read(row)?))
         })
         .map(Some)
+}
+
+/// Both readers validate the declared coefficients in encounter order,
+/// even beside a NULL. With p + q <= 38 their product is strictly below
+/// 10^38 in magnitude, including when an operand itself exceeds i64.
+/// Keep the original scale, credited Decimal128 output and final check.
+fn bounded_product(
+    left: &Operand<'_>,
+    right: &Operand<'_>,
+    dtype: &DType,
+    rows: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|counts| {
+        counts.expression_decimal_rows += rows as u64;
+        counts.expression_bounded_product_rows += rows as u64;
+    });
+    result_batch::build_decimal(
+        dtype,
+        rows,
+        &context.native_session().host_allocator(),
+        |row| {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let (Some(x), Some(y)) = (left.read(row)?, right.read(row)?) else {
+                return Ok(None);
+            };
+            Ok(Some(x * y))
+        },
+    )
 }
 
 impl Arithmetic {
