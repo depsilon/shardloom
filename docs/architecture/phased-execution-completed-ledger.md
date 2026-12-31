@@ -23,6 +23,42 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 bounded column evidence and writer design on December 31
+
+- [x] Reproduce a Decimal128 column with 512 identical negative coefficients
+  reporting 256 distinct hashes from row positions. Observe actual
+  coefficients, sliced validity and referenced dictionary values in
+  `5c419c77a`. Unsupported representations give unknown cardinality.
+  Distinguish a bounded sample from a saturated lower bound. Neither can
+  establish uniqueness. The 13 evidence checks and 10 ingest checks passed.
+- [x] Bind the [numeric writer objectives](../../shardloom-vortex/src/writer_physical.rs)
+  to existing native layout probes and the first admitted compatibility
+  batch in `a436c4465`. The complete native probe can omit the known
+  dictionary schemes when a collision-safe lower bound rules them out.
+  For persistence, require two diverse half samples, at least 512 rows
+  and two predictable high bytes. Borrow at most 1,024 coefficients and
+  use two 1 KiB stack bitsets. Only a direct INT64 decimal leaf with
+  matching precision and scale can lower this to byte-stream splitting.
+  Keep Snappy, metadata, publication and all ordinary reads intact.
+- [x] Use the translated physical leaf count and page targets before
+  production. Admit 96 KiB per selected interner before opening the
+  encoder, excluding Boolean and byte-separated leaves. Decline optional
+  dictionaries on denial. The first validated batch stays with its
+  existing owner and is delivered once. Empty output binds at completion.
+  The writer report distinguishes fixed grants from observed state.
+  The 34 focused Rust checks, two public CLI checks, Python round trip,
+  feature Clippy and both provider feature combinations passed.
+- [x] Check six generated 65,537-row IPC inputs against G223, with
+  independent Parquet reopening, native readback, SUM and COUNT on the
+  full and filtered values. All values and answers agreed. The diverse
+  fixture fell from 419,981 to 97,457 bytes. Eleven values, sparse
+  validity, wide coefficients and late diversity kept their original
+  sizes. The adverse shift from diverse to repetitive after 2,048 rows
+  grew from 25,235 to 31,811 bytes. A bounded prefix cannot predict that
+  shift. The fixed file plan never restarts a producer to change encodings.
+  No ingest or latency conclusion follows from file size. These separate
+  fixtures did not change the analytical inputs. Explicit delivery follows.
+
 #### Item 20 shared lookup and handoff on December 31
 
 - [x] Interleave the dependent bucket loads in a sealed general join index

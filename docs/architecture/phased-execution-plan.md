@@ -325,13 +325,13 @@ apply within this series.
       transfer permissions, resource leases and consumer costs to choose
       direct, ordered, assisted or independent work. Test pending depth,
       reader and operator sizing separately. Do not resume worker studies.
-    - [ ] **5. Repair and qualify column evidence.** Reproduce the Decimal128
+    - [x] **5. Repair and qualify column evidence.** Reproduce the Decimal128
       defect first. Observe coefficients and distinguish missing, sampled
       and saturated evidence. Check unsupported and dictionary inputs.
-    - [ ] **6. Share physical design across writers.** Bind supported objectives
+    - [x] **6. Share physical design across writers.** Bind supported objectives
       from existing evidence. Use one plan for physical leaves, credit,
       construction and reporting. Keep the first charged batch exactly once.
-    - [ ] **7. Lower the first selective encoding.** Compare INT64 decimal
+    - [x] **7. Lower the first selective encoding.** Compare INT64 decimal
       byte-stream splitting with existing Snappy output on new fixtures.
       Verify encoding, size, write, reopen, dense and filtered reads, exact
       round trips and breaks in the sampled distribution.
