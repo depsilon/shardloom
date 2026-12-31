@@ -1390,10 +1390,10 @@ impl<'a> Aggregate<'a> {
         let mut selected_filter = None;
         let mut selected = None;
         let mut numeric_reuse_from = None;
-        let mut completed_extrema_end = 0;
+        let mut completed_end = 0;
         for (measure_index, measure) in self.spec.measures.iter().enumerate() {
             context.check_cancelled()?;
-            if measure_index < completed_extrema_end {
+            if measure_index < completed_end {
                 continue;
             }
             if self.is_canonical_follower(measure_index) {
@@ -1479,12 +1479,23 @@ impl<'a> Aggregate<'a> {
                 .transpose()?;
             if matches!(ordinals, GroupOrdinals::Scalar(_))
                 && self.compact.is_none()
-                && matches!(measure.function, Function::Sum | Function::Avg)
+                && matches!(
+                    measure.function,
+                    Function::Sum | Function::Avg | Function::Min | Function::Max
+                )
                 && decimal_slot.is_none()
                 && reuse_from.is_none()
                 && let Some(source) = &column
-                && self.states.values[measure_index].consume_encoded_integer(source, context)?
+                && let Some(end) = integer_blocks::consume_encoded_integer(
+                    &self.spec.measures,
+                    self.canonical_slots.as_deref(),
+                    &mut self.states.values,
+                    measure_index,
+                    source,
+                    context,
+                )?
             {
+                completed_end = end;
                 prepared = None;
                 continue;
             }
@@ -1557,7 +1568,7 @@ impl<'a> Aggregate<'a> {
                         input.completed_numeric_policy,
                         context,
                     )? {
-                        completed_extrema_end = end;
+                        completed_end = end;
                         if end == measure_index + 3 {
                             let valid = owner.validity().clone();
                             let input = prepared.as_mut().expect("numeric column is prepared");
@@ -1813,7 +1824,7 @@ impl<'a> Aggregate<'a> {
                     owner,
                     context,
                 )? {
-                    completed_extrema_end = end;
+                    completed_end = end;
                     if end == measure_index + 3 {
                         // COUNT would replace value preparation with this same
                         // source's executed mask. Keep that ownership/reuse state.

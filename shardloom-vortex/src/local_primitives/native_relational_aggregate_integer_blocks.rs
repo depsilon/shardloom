@@ -2,8 +2,9 @@
 //! state crosses blocks. Invalid or unreferenced slots are never gathered.
 
 use super::{
-    ArrayRef, DType, IntegerTotal, NativeExecutionContext, NativeNumericOwner, PType, Result,
-    State, failed, native_payload,
+    ArrayRef, Cell, DType, Function, IntegerTotal, Measure, NativeExecutionContext,
+    NativeNumericOwner, PType, Result, State, add_count, extrema, failed, native_payload,
+    ordinals::CountRun,
 };
 use vortex::array::{
     VortexSessionExecute as _,
@@ -134,25 +135,18 @@ fn resident_child(
     .map(Some)
 }
 
-impl State {
-    /// Share the same checked accumulator with a native Vortex dictionary
-    /// without executing a child or expanding the parent into a value array.
-    pub(super) fn consume_encoded_integer(
-        &mut self,
+impl SignedReduction {
+    /// Never execute a dictionary child to discover this capability. The
+    /// complete or sliced block must already expose two physical owners.
+    fn resident<const EXTREMA: bool>(
         array: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
-        if !matches!(array.dtype(), DType::Primitive(PType::I32 | PType::I64, _))
-            || array.is::<Primitive>()
-            || !self.admits_integer_total(array.len())
-        {
-            return Ok(false);
-        }
+    ) -> Result<Option<Self>> {
         let Some((leaf, range)) = native_payload::resident_leaf(array) else {
-            return Ok(false);
+            return Ok(None);
         };
         if leaf.dtype() != array.dtype() || range.len() != array.len() {
-            return Ok(false);
+            return Ok(None);
         }
         let mut result = SignedReduction::default();
         if let Some(value) = leaf.as_constant() {
@@ -160,9 +154,11 @@ impl State {
             if !value.is_null() {
                 let Some(Some(value)) = value.as_primitive_opt().and_then(|p| p.as_opt::<i64>())
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
-                result.repeat::<false>(value, range.len()).map_err(failed)?;
+                result
+                    .repeat::<EXTREMA>(value, range.len())
+                    .map_err(failed)?;
             }
         } else if let Some(dict) = leaf.as_opt::<Dict>() {
             if dict.codes().len() != leaf.len()
@@ -173,13 +169,13 @@ impl State {
                     .union_nullability(dict.codes().dtype().nullability())
                     != *array.dtype()
             {
-                return Ok(false);
+                return Ok(None);
             }
             let Some(codes) = resident_child(dict.codes(), context)? else {
-                return Ok(false);
+                return Ok(None);
             };
             let Some(labels) = resident_child(dict.values(), context)? else {
-                return Ok(false);
+                return Ok(None);
             };
             match_each_integer_ptype!(codes.ptype(), |C| {
                 let input = &codes.primitive().as_slice::<C>()[range.clone()];
@@ -189,35 +185,117 @@ impl State {
                     let live = |row| codes.validity().value(origin + row);
                     let valid = |index| labels.validity().value(index);
                     match labels.ptype() {
-                        PType::I32 => result.codes::<false, _, _>(
+                        PType::I32 => result.codes::<EXTREMA, _, _>(
                             part,
                             labels.primitive().as_slice::<i32>(),
                             live,
                             valid,
                             i64::from,
                         ),
-                        PType::I64 => result.codes::<false, _, _>(
+                        PType::I64 => result.codes::<EXTREMA, _, _>(
                             part,
                             labels.primitive().as_slice::<i64>(),
                             live,
                             valid,
                             std::convert::identity,
                         ),
-                        _ => return Ok(false),
+                        _ => return Ok(None),
                     }
                     .map_err(failed)?;
                 }
             });
         } else {
-            return Ok(false);
+            return Ok(None);
         }
         context.check_cancelled()?;
-        self.add_integer_total(result.total);
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.encoded_integer_rows += range.len() as u64;
             counts.encoded_integer_values += result.total.count;
         });
-        Ok(true)
+        Ok(Some(result))
     }
+
+    fn apply(self, state: &mut State, function: Function) -> Result<()> {
+        match function {
+            Function::Sum | Function::Avg => state.add_integer_total(self.total),
+            Function::Count => CountRun::scalar(self.total.count).apply(&mut state.count)?,
+            Function::Min | Function::Max => {
+                if let Some((low, high)) = self.bounds {
+                    let minimum = function == Function::Min;
+                    let value = shardloom_core::StatValue::Int64(if minimum { low } else { high });
+                    add_count(state, self.total.count)?;
+                    extrema::update_extreme(state, &value, minimum)?;
+                }
+            }
+            _ => return Err(failed("invalid encoded integer measure")),
+        }
+        Ok(())
+    }
+}
+
+/// Only the current, already selected batch can lend a block. Do not
+/// look up a future field or execute its predicate. A leading COUNT
+/// keeps its validity-only path. A following COUNT can borrow a
+/// completed population. Canonical aliases still use their leader.
+pub(super) fn consume_encoded_integer(
+    measures: &[Measure],
+    slots: Option<&[usize]>,
+    states: &mut [State],
+    index: usize,
+    source: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<usize>> {
+    if !matches!(source.dtype(), DType::Primitive(PType::I32 | PType::I64, _))
+        || source.is::<Primitive>()
+    {
+        return Ok(None);
+    }
+    let first = &measures[index];
+    let mut end = index;
+    let mut extrema = false;
+    while let Some(measure) = measures.get(end) {
+        if slots.is_some_and(|slots| slots[end] != end)
+            || measure.column != first.column
+            || measure.filter_column != first.filter_column
+            || measure.decimal_source.is_some()
+            || measure.secondary_column.is_some()
+            || measure.selection.is_some()
+        {
+            break;
+        }
+        let state = &states[end];
+        match measure.function {
+            Function::Sum | Function::Avg if state.admits_integer_total(source.len()) => {}
+            Function::Min | Function::Max
+                if measure.dtype == source.dtype().as_nullable()
+                    && state.count.checked_add(source.len() as u64).is_some()
+                    && matches!(
+                        state.extreme,
+                        None | Some(Cell::NegativeInteger(_) | Cell::NonnegativeInteger(_))
+                    ) =>
+            {
+                extrema = true;
+            }
+            Function::Count if end > index => {}
+            _ => break,
+        }
+        end += 1;
+    }
+    if end == index {
+        return Ok(None);
+    }
+    let result = if extrema {
+        SignedReduction::resident::<true>(source, context)?
+    } else {
+        SignedReduction::resident::<false>(source, context)?
+    };
+    let Some(result) = result else {
+        return Ok(None);
+    };
+    for (state, measure) in states[index..end].iter_mut().zip(&measures[index..end]) {
+        context.check_cancelled()?;
+        result.apply(state, measure.function)?;
+    }
+    Ok(Some(end))
 }
