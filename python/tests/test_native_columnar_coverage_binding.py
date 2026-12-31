@@ -92,6 +92,36 @@ class NativeColumnarCoverageTests(unittest.TestCase):
         del cold, partial, reused, written
         self.assertEqual(native_session.snapshot()["reserved_bytes"], 0)
 
+    def test_mixed_projection_retains_exact_values_and_reads_only_new_fields(self):
+        from datetime import date, timedelta
+        from decimal import Decimal
+
+        rows = [
+            dict(k=i, day=None if i % 5 == 0 else date(2024, 1, 1) + timedelta(days=i),
+                 amount=None if i % 7 == 0 else Decimal(i - 100).scaleb(-2), flag=i % 2 == 0)
+            for i in range(257)
+        ]
+        self.schema = self.pa.schema([
+            ("k", self.pa.int64()), ("day", self.pa.date32()),
+            ("amount", self.pa.decimal128(24, 2)), ("flag", self.pa.bool_()),
+        ])
+        self.parquet.write_table(self.pa.Table.from_pylist(rows, schema=self.schema),
+                                 self.path, row_group_size=97)
+        first = self.context.read_parquet(self.path).select("k").collect(check=True)
+        self.checked(first, rows, ["k"], 257, 0)
+        partial = self.context.sql(f"SELECT day,k,amount FROM '{self.path}'").collect(check=True)
+        self.checked(partial, rows, ["day", "k", "amount"], 257, 257)
+        for _ in range(2):
+            mixed = self.context.read_parquet(self.path).select("amount", "flag", "k").collect(check=True)
+            self.checked(mixed, rows, ["amount", "flag", "k"], 257, 514)
+        warm = self.context.sql(f"SELECT amount,day,k FROM '{self.path}'").collect(check=True)
+        self.checked(warm, rows, ["amount", "day", "k"], 0, 771)
+        self.context.close()
+        self.path.unlink()
+        self.assertEqual(warm.to_arrow().to_pylist(), [
+            {k: row[k] for k in ("amount", "day", "k")} for row in rows
+        ])
+
     def test_wide_partial_and_complete_coverage_keep_projection_order_and_ownership(self):
         names = [f"x{i}" for i in range(257)]
         table = self.pa.table({name: [i, None, -i] for i, name in enumerate(names)})
