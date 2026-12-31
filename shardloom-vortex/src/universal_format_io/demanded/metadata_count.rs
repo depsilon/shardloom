@@ -11,8 +11,12 @@ impl PreparedColumnarSource {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(u64, ColumnarReadReport)>> {
         context.check_cancelled()?;
-        if self.max_rows.is_some()
-            || self.row_groups.len() != self.source.row_groups_total
+        let evidence = self.evidence();
+        if !evidence.unrestricted()
+            || self.row_groups.len()
+                != self
+                    .indexed_file_batches
+                    .map_or(self.source.row_groups_total, |d| d.total)
             || (!columns.is_empty() && !self.supports_integer_metadata())
         {
             return Ok(None);
@@ -24,45 +28,7 @@ impl PreparedColumnarSource {
         }
         self.source
             .validate_generation_controlled(context.cancellation())?;
-        let mut metadata_read_bytes = self.source.metadata_read_bytes;
-        let (rows, format) = if self.source.has_column_chunks() {
-            (
-                count_files(
-                    self.source
-                        .parquet_metadata()
-                        .map(|metadata| metadata.metadata().as_ref()),
-                    context.cancellation(),
-                )?,
-                "parquet",
-            )
-        } else if self.source.regions == super::source::RegionAccess::Stripes {
-            let mut rows = 0_u64;
-            for file in &self.source.files {
-                context.check_cancelled()?;
-                let metadata = file
-                    .orc
-                    .as_ref()
-                    .ok_or_else(|| failed("ORC metadata owner missing"))?;
-                let Some(count) = metadata.exact_number_of_rows().map_err(failed)? else {
-                    return Ok(None);
-                };
-                rows = add_rows(rows, count)?;
-            }
-            (rows, "orc")
-        } else if matches!(
-            self.source.regions,
-            super::source::RegionAccess::Messages(_)
-        ) && self.source.table.is_none()
-        {
-            let Some((rows, headers)) = super::ipc::count_files(&self.source.files, context)?
-            else {
-                return Ok(None);
-            };
-            metadata_read_bytes = metadata_read_bytes
-                .checked_add(headers)
-                .ok_or_else(|| failed("IPC metadata read byte count overflow"))?;
-            (rows, self.source.format)
-        } else {
+        let Some((rows, metadata_read_bytes)) = self.physical_count(context)? else {
             return Ok(None);
         };
         if !columns.is_empty() && !self.complete_integer_metadata(columns, rows, context)? {
@@ -71,13 +37,15 @@ impl PreparedColumnarSource {
         self.source
             .validate_generation_controlled(context.cancellation())?;
         let report = ColumnarReadReport {
-            format,
+            format: self.source.format,
             table_snapshot: None,
             parquet_selected_chunks: self.source.has_column_chunks(),
             projected_columns: 0,
             available_columns: self.source.schema().fields().len(),
             physical_leaf_columns: 0,
-            row_groups_total: self.source.row_groups_total,
+            row_groups_total: self
+                .indexed_file_batches
+                .map_or(self.source.row_groups_total, |d| d.total),
             row_groups_read: 0,
             rows_decoded: 0,
             native_coverage_field_rows: 0,
@@ -100,6 +68,59 @@ impl PreparedColumnarSource {
             selected_chunk_bytes_read: 0,
         };
         Ok(Some((rows, report)))
+    }
+
+    /// Only a provider can establish the exact count and charge the
+    /// metadata it consumed. Eligibility is checked before this visit.
+    fn physical_count(&self, context: &NativeExecutionContext<'_>) -> Result<Option<(u64, u64)>> {
+        let mut metadata_read_bytes = self.source.metadata_read_bytes;
+        let rows = if let Some(directory) = self.indexed_file_batches {
+            // Only the already paid, fully validated message directory
+            // can replace a count visit. Framing still owes value checks.
+            if directory.coordinates != super::independent::Coordinates::Validated {
+                return Ok(None);
+            }
+            metadata_read_bytes = metadata_read_bytes
+                .checked_add(directory.bytes)
+                .ok_or_else(|| failed("metadata byte count overflow"))?;
+            self.total_selected_rows()
+        } else if self.source.has_column_chunks() {
+            count_files(
+                self.source
+                    .parquet_metadata()
+                    .map(|metadata| metadata.metadata().as_ref()),
+                context.cancellation(),
+            )?
+        } else if self.source.regions == super::source::RegionAccess::Stripes {
+            let mut rows = 0_u64;
+            for file in &self.source.files {
+                context.check_cancelled()?;
+                let metadata = file
+                    .orc
+                    .as_ref()
+                    .ok_or_else(|| failed("ORC metadata owner missing"))?;
+                let Some(count) = metadata.exact_number_of_rows().map_err(failed)? else {
+                    return Ok(None);
+                };
+                rows = add_rows(rows, count)?;
+            }
+            rows
+        } else if matches!(
+            self.source.regions,
+            super::source::RegionAccess::Messages(_)
+        ) {
+            let Some((rows, headers)) = super::ipc::count_files(&self.source.files, context)?
+            else {
+                return Ok(None);
+            };
+            metadata_read_bytes = metadata_read_bytes
+                .checked_add(headers)
+                .ok_or_else(|| failed("IPC metadata read byte count overflow"))?;
+            rows
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((rows, metadata_read_bytes)))
     }
 }
 

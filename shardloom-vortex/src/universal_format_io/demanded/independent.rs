@@ -24,81 +24,39 @@ pub(super) struct BatchDirectory {
     pub(super) total: usize,
     pub(super) bytes: u64,
     workspace: Option<u64>,
+    pub(super) coordinates: Coordinates,
 }
 
-impl From<usize> for BatchDirectory {
-    fn from(total: usize) -> Self {
+/// Validated message lengths establish cumulative populations. Framing
+/// offsets alone only establish where a decoder can start checking records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Coordinates {
+    Validated,
+    Framing,
+}
+
+impl BatchDirectory {
+    pub(super) fn messages(total: usize) -> Self {
         Self {
             total,
             bytes: 0,
             workspace: None,
+            coordinates: Coordinates::Validated,
+        }
+    }
+
+    fn records(total: usize) -> Self {
+        Self {
+            total,
+            bytes: 0,
+            workspace: None,
+            coordinates: Coordinates::Framing,
         }
     }
 }
 
 impl PreparedColumnarSource {
-    /// Never interpret an unopened directory as an empty source.
-    pub(crate) fn bound_extent(&self) -> Option<u64> {
-        (self.has_bound_regions() || self.indexed_file_batches.is_some())
-            .then(|| self.total_selected_rows())
-    }
-
-    /// Only a held, complete physical directory proves how many rows an
-    /// unfiltered stream must deliver. Missing IPC message lengths, table
-    /// deletes, a prefix or a selected subset must never become zero rows.
-    /// The binding loop already checked cumulative offsets for overflow.
-    pub(crate) fn complete_output_rows(&self) -> Option<usize> {
-        let [file] = self.source.files.as_slice() else {
-            return None;
-        };
-        if self.max_rows.is_some() || self.source.table.is_some() {
-            return None;
-        }
-        let total = self
-            .row_groups
-            .last()
-            .map_or(Some(0), |group| group.first_row.checked_add(group.rows))?;
-        let regions = if let Some(directory) = self.indexed_file_batches {
-            directory.total
-        } else {
-            // Parquet has a separate file count. The ORC provider checks the
-            // stripe sum when it constructs its footer. A missing ORC count
-            // cannot justify a positive delivery window.
-            let declared = if let Some(meta) = &file.parquet {
-                u64::try_from(meta.metadata().file_metadata().num_rows()).ok()?
-            } else {
-                file.orc.as_ref()?.number_of_rows()
-            };
-            if declared != total {
-                return None;
-            }
-            self.source.row_groups_total
-        };
-        (self.row_groups.len() == regions)
-            .then(|| usize::try_from(total).ok())
-            .flatten()
-    }
-
-    /// Ordered replay needs complete coordinates, including a global
-    /// origin for every batch. A sample or a table snapshot cannot supply
-    /// the same completion evidence as an unrestricted physical source.
-    pub(crate) fn supports_ordered_replay(&self) -> bool {
-        self.max_rows.is_none()
-            && self.source.table.is_none()
-            && (self.has_bound_regions() || self.indexed_group_count().is_some())
-    }
-
-    pub(super) fn independent_group_count(&self) -> Option<usize> {
-        if self.max_rows.is_some() || self.indexed_file_batches.is_some() {
-            return None;
-        }
-        if self.has_bound_regions() {
-            return Some(self.row_groups.len()).filter(|&n| n > 1);
-        }
-        self.indexed_group_count().filter(|&n| n > 1)
-    }
-
-    fn indexed_group_count(&self) -> Option<usize> {
+    pub(super) fn indexed_group_count(&self) -> Option<usize> {
         let source = &self.source;
         let super::source::RegionAccess::Messages(count) = source.regions else {
             return None;
@@ -177,6 +135,7 @@ impl PreparedColumnarSource {
                 total: count,
                 bytes,
                 workspace,
+                coordinates: Coordinates::Validated,
             });
             Ok(Some(source.total_selected_rows()))
         })
@@ -236,7 +195,7 @@ impl PreparedColumnarSource {
         if self.source.regions == super::source::RegionAccess::Records {
             return self.record_ranges(context, directory_bytes, can_open);
         }
-        let Some(count) = self.independent_group_count() else {
+        let Some(count) = self.evidence().independent_group_count() else {
             return Ok(None);
         };
         if !context.memory().owns(&self.metadata) {
@@ -277,7 +236,8 @@ impl PreparedColumnarSource {
                 source: Arc::clone(&self.source),
                 projection: self.projection.clone(),
                 row_groups,
-                indexed_file_batches: Some(count.into()),
+                indexed_file_batches: Some(BatchDirectory::messages(count)),
+                scope: self.scope,
                 max_rows: None,
                 metadata,
                 region_selection: self.region_selection,

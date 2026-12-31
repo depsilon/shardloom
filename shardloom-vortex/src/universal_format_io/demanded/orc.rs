@@ -105,7 +105,7 @@ pub(super) fn range_workspace(
     cancellation: &CancellationToken,
 ) -> Result<ReaderCost> {
     let source = &prepared.source;
-    let mut peak = ReaderCost::default();
+    let mut peak = super::batch_work::RegionCosts::default();
     for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
         let index = groups[0].file;
         let file = &source.files[index];
@@ -134,11 +134,11 @@ pub(super) fn range_workspace(
                 .saturating_add(stripe.index_length())
                 .saturating_add(stripe.footer_length());
             if fixed.is_some() {
-                super::batch_work::include_region(&mut peak, bytes, cost, group.rows);
+                peak.include(bytes, cost, group.rows);
             } else {
                 // Unproven retention keeps the entire old envelope per owner.
                 let rows = group.rows.min(super::batch_work::MAX_ROWS as u64);
-                peak.batch = peak.batch.max(
+                peak.opaque(
                     bytes
                         .saturating_add(cost.fixed_bytes)
                         .saturating_add(rows.saturating_mul(cost.bytes_per_unit)),
@@ -146,7 +146,7 @@ pub(super) fn range_workspace(
             }
         }
     }
-    Ok(peak)
+    Ok(peak.finish())
 }
 
 fn excluded(

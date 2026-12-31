@@ -176,20 +176,48 @@ pub(super) fn fixed_projection(
 
 /// Adjacent regions can overlap at a blocked send. Keep the largest batch
 /// even when the next cursor opens on a different (larger) region.
-pub(super) fn include_region(peak: &mut ReaderCost, cursor: u64, cost: WorkCost, rows: u64) {
-    let batch = cost.fixed_bytes.saturating_add(
-        cost.bytes_per_unit
-            .saturating_mul(rows.min(MAX_ROWS as u64)),
-    );
-    peak.cursor = peak.cursor.max(cursor);
-    peak.batch = peak.batch.max(batch);
+#[derive(Default)]
+pub(super) struct RegionCosts {
+    cursor: u64,
+    batch: u64,
+    combined: Option<u64>,
+}
+
+impl RegionCosts {
+    pub(super) fn include(&mut self, cursor: u64, cost: WorkCost, rows: u64) {
+        let batch = cost.fixed_bytes.saturating_add(
+            cost.bytes_per_unit
+                .saturating_mul(rows.min(MAX_ROWS as u64)),
+        );
+        self.cursor = self.cursor.max(cursor);
+        self.batch = self.batch.max(batch);
+    }
+
+    pub(super) fn opaque(&mut self, bytes: u64) {
+        self.combined = Some(self.combined.unwrap_or(0).max(bytes));
+    }
+
+    pub(super) fn finish(self) -> ReaderCost {
+        // A proof for one file cannot discharge the next file's owners.
+        let separate = ReaderCost::Separate {
+            cursor: self.cursor,
+            batch: self.batch,
+        };
+        match self.combined {
+            Some(bytes) => separate.live(1).max(bytes).into(),
+            None => separate,
+        }
+    }
 }
 
 pub(super) fn column_chunks(
     prepared: &PreparedColumnarSource,
     cancellation: &CancellationToken,
 ) -> Result<ReaderCost> {
-    let mut peak = ReaderCost::from(64 * 1024);
+    let mut peak = RegionCosts {
+        batch: 64 * 1024,
+        ..RegionCosts::default()
+    };
     for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
         let index = groups[0].file;
         let file = prepared.source.parquet_file(index);
@@ -214,13 +242,13 @@ pub(super) fn column_chunks(
                 .saturating_add(wire)
                 .saturating_add(SelectedChunks::directory_bytes(count).unwrap_or(u64::MAX));
             if let Some(cost) = batch {
-                include_region(&mut peak, held, cost, group.rows);
+                peak.include(held, cost, group.rows);
             } else {
-                peak.batch = peak.batch.max(held);
+                peak.opaque(held);
             }
         }
     }
-    Ok(peak)
+    Ok(peak.finish())
 }
 
 /// Preserve the admitted Parquet page/decode envelope independently of the
@@ -245,4 +273,26 @@ fn selected_workspace(
             sum.checked_add(size)
                 .ok_or_else(|| failed("decoder workspace overflow"))
         })
+}
+
+#[test]
+fn mixed_reader_lifetimes_require_proof_for_every_region() {
+    for first in [true, false] {
+        let mut peak = RegionCosts::default();
+        if first {
+            peak.opaque(12);
+        }
+        peak.include(
+            40,
+            WorkCost {
+                fixed_bytes: 10,
+                bytes_per_unit: 1,
+            },
+            50,
+        );
+        if !first {
+            peak.opaque(12);
+        }
+        assert_eq!(peak.finish(), ReaderCost::from(100));
+    }
 }

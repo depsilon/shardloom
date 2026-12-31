@@ -26,6 +26,7 @@ fn input() -> (ParquetFixture, PathBuf) {
 
 #[test]
 fn projected_reader_cost_uses_held_fields_and_releases_the_session() {
+    use crate::native_work_sizing::ReaderCost;
     let (fixture, path) = input();
     let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
     let pool = session.shared_memory_pool();
@@ -46,18 +47,30 @@ fn projected_reader_cost_uses_held_fields_and_releases_the_session() {
                 let before = pool.snapshot().reserved_bytes;
                 let selected = narrow.bound_workspace(ctx)?;
                 let all = full.bound_workspace(ctx)?;
-                assert!(selected.cursor > 0);
-                assert!(selected.batch > 0);
+                let ReaderCost::Separate { cursor, batch } = selected else {
+                    panic!("missing fixed projection proof")
+                };
+                assert!(cursor > 0 && batch > 0);
                 if format == "orc" {
-                    assert_eq!(selected.cursor, all.cursor);
-                    assert!(selected.batch < all.batch, "{selected:?} vs {all:?}");
+                    let ReaderCost::Separate {
+                        cursor: other,
+                        batch: wide,
+                    } = all
+                    else {
+                        panic!("missing whole stripe proof")
+                    };
+                    assert_eq!(cursor, other);
+                    assert!(batch < wide, "{selected:?} vs {all:?}");
                 } else {
-                    assert_eq!(all.cursor, 0, "text backing has no separate lifetime proof");
+                    assert!(
+                        matches!(all, ReaderCost::Combined(_)),
+                        "text backing has no separate lifetime proof"
+                    );
                     let group = local.parquet_file(0);
                     let physical = group.metadata.metadata().row_group(0);
                     let column = physical.column(0);
                     assert_eq!(
-                        selected.cursor,
+                        cursor,
                         8192 + chunks::SelectedChunks::directory_bytes(1)?
                             + u64::try_from(column.uncompressed_size()).unwrap()
                             + u64::try_from(column.compressed_size()).unwrap()

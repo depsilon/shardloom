@@ -102,7 +102,7 @@ impl PreparedColumnarSource {
             || !self.supports_integer_metadata()
             || !self.source.collection.is_single_file()
             || self.source.files.len() != 1
-            || self.max_rows.is_some()
+            || !self.evidence().unrestricted()
             || self.row_groups.is_empty()
             || self.row_groups.len() != self.source.row_groups_total
             || self.projection.len() != columns.len()

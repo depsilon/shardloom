@@ -39,6 +39,7 @@ mod coverage;
 mod coverage_tests;
 mod decisions;
 mod early_filter;
+mod evidence;
 mod generic;
 pub(crate) use generic::decoder::ExactPayload;
 mod independent;
@@ -174,6 +175,7 @@ impl LocalColumnarSource {
             row_groups,
             indexed_file_batches: None,
             max_rows: demand.max_rows,
+            scope: evidence::Scope::of(demand),
             metadata: credit,
             region_selection,
             prefer_dictionary_on_miss: false,
@@ -258,6 +260,7 @@ pub(crate) struct PreparedColumnarSource {
     // Coordinates belong to the admitted read. Keep the original
     // physical total even if selection retains no groups.
     indexed_file_batches: Option<independent::BatchDirectory>,
+    scope: evidence::Scope,
     max_rows: Option<u64>,
     metadata: MemoryLease,
     region_selection: Option<decisions::RegionSelection>,
@@ -421,17 +424,13 @@ impl PreparedColumnarSource {
     /// input order. The provider still has to prove each key, payload type,
     /// selection and physical mapping before it can skip any values.
     pub(crate) fn can_stage_payload(&self) -> bool {
-        self.source.has_column_chunks()
-            && self.max_rows.is_none()
-            // A runtime key need not appear in the projected payload.
-            && self.source.schema.fields().len() > 1
-            && !self.row_groups.is_empty()
+        self.evidence().key_first().is_some()
     }
 
     /// The physical row groups or stripes were bound at source admission.
     /// Other readers acquire their directory separately for an admitted take.
     pub(crate) fn has_bound_regions(&self) -> bool {
-        self.source.regions.held() && self.source.table.is_none()
+        self.evidence().held_groups().is_some()
     }
 
     #[must_use]

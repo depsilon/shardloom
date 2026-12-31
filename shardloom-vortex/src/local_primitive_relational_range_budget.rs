@@ -11,8 +11,24 @@ use super::{
 use crate::native_work_sizing::ReaderCost;
 use shardloom_exec::pulseweave::flow_inventory_capacity;
 
+/// Only these two transitions change the number of simultaneous owners.
+/// Fixed work, including the single-producer pipeline, cannot switch depth.
+#[derive(Clone, Copy)]
+enum Inventory {
+    Fixed,
+    Ordered {
+        shallow: u64,
+        full: u64,
+    },
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Direct {
+        assisted: u64,
+    },
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::local_primitives) struct Budget {
+    inventory: Inventory,
     reader: u64,
     reader_limit: u64,
     limit: u64,
@@ -24,6 +40,7 @@ pub(in crate::local_primitives) struct Budget {
 impl Budget {
     pub(in crate::local_primitives) fn new(reader: u64, reader_limit: u64) -> Self {
         Self {
+            inventory: Inventory::Fixed,
             reader,
             reader_limit,
             limit: u64::MAX,
@@ -37,24 +54,58 @@ impl Budget {
         Self::new(cost.live(super::ORDERED_BATCHES_PER_READER), reader_limit)
     }
 
-    /// Only an ordered receiver can exchange one queued slot for another
-    /// independently readable unit. Keep the deeper queue on a tie. Both
-    /// grants include the blocked sender and the batch being consumed.
-    pub(in crate::local_primitives) fn delivery(
-        cost: ReaderCost,
-        reader_limit: u64,
-        units: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Self {
-        let full = Self::ordered(cost, reader_limit);
-        let readers = full.capacity(units, context);
-        if readers < units.min(context.compute_lanes()) {
-            let shallow = Self::one_pending(cost, reader_limit);
-            if shallow.capacity(units, context) > readers {
-                return shallow;
+    /// A synchronous operator releases each input before advancing.
+    /// A combined workspace without a separate lifetime proof retains
+    /// the conservative charge. Assistance is a different grant.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn direct(cost: ReaderCost, reader_limit: u64) -> Self {
+        let owners = match cost {
+            ReaderCost::Separate { .. } => 1,
+            ReaderCost::Combined(_) => super::ORDERED_BATCHES_PER_READER,
+        };
+        Self {
+            inventory: Inventory::Direct {
+                assisted: cost.live(super::ASSIST_BATCHES_PER_LANE),
+            },
+            pending: 0,
+            ..Self::new(cost.live(owners), reader_limit)
+        }
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn assisted(mut self) -> Self {
+        if let Inventory::Direct { assisted } = self.inventory {
+            self.reader = self.reader.max(assisted);
+            self.inventory = Inventory::Fixed;
+        }
+        self
+    }
+
+    /// Bound the possible lane count using one pending batch. Commit the
+    /// depth only after pool, source and operator limits have all applied.
+    pub(in crate::local_primitives) fn delivery(cost: ReaderCost, reader_limit: u64) -> Self {
+        let shallow = Self::one_pending(cost, reader_limit);
+        Self {
+            inventory: Inventory::Ordered {
+                shallow: shallow.reader,
+                full: Self::ordered(cost, reader_limit).reader,
+            },
+            ..shallow
+        }
+    }
+
+    pub(super) fn for_lanes(self, lanes: usize, context: &NativeExecutionContext<'_>) -> Self {
+        if let Inventory::Ordered { full, .. } = self.inventory {
+            let deeper = Self {
+                reader: full,
+                pending: super::BOUNDED_CHANNEL_DEPTH,
+                ..self
+            };
+            if deeper.capacity(lanes, context) == lanes {
+                return deeper;
             }
         }
-        full
+        self
     }
 
     fn one_pending(cost: ReaderCost, reader_limit: u64) -> Self {
@@ -77,6 +128,10 @@ impl Budget {
 
     // Preserve prior ceilings and simultaneous state when refining a grant.
     pub(in crate::local_primitives) fn with_state(mut self, shared: u64, private: u64) -> Self {
+        if let Inventory::Ordered { shallow, .. } = self.inventory {
+            self.reader = shallow;
+            self.pending = 1;
+        }
         self.shared = self.shared.max(shared);
         self.private = self.private.max(private);
         self
@@ -157,12 +212,12 @@ impl Budget {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(in crate::local_primitives) fn lending(cost: ReaderCost, summary: Option<u64>) -> Self {
         let state = summary.unwrap_or(0);
-        let reader = if cost.cursor == 0 {
-            Self::ordered(cost, u64::MAX)
-        } else {
-            Self::new(cost.batch, u64::MAX)
-        };
-        reader.with_state(cost.cursor.saturating_add(state), state)
+        match cost {
+            ReaderCost::Separate { cursor, batch } => {
+                Self::new(batch, u64::MAX).with_state(cursor.saturating_add(state), state)
+            }
+            ReaderCost::Combined(_) => Self::ordered(cost, u64::MAX).with_state(state, state),
+        }
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -199,7 +254,10 @@ impl Budget {
         if context.compute_lanes() < 2
             || batch_rows == 0
             || rows < (MIN_PARALLEL_ROWS * 4).max((batch_rows as u64).saturating_mul(4))
-            || workspace.batch == 0
+            || matches!(
+                workspace,
+                ReaderCost::Combined(0) | ReaderCost::Separate { batch: 0, .. }
+            )
         {
             return Ok(None);
         }
@@ -257,7 +315,7 @@ impl Budget {
             mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
             ranges: split(units, count),
             schedule: Schedule::Ranges,
-            budget: self,
+            budget: self.for_lanes(workers, context),
         }))
     }
 }

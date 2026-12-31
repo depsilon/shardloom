@@ -565,6 +565,7 @@ fn native_owned_ipc_prefix_reports_full_physical_decode_and_zero_prefix_does_no_
                 projection: vec![0],
                 row_groups: vec![],
                 indexed_file_batches: None,
+                scope: crate::universal_format_io::demanded::evidence::Scope::Scan,
                 max_rows: Some(limit),
                 metadata: pool.reserve(0).unwrap(),
             };

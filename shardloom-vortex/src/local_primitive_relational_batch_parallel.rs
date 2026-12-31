@@ -209,6 +209,27 @@ pub(super) enum Consumer<'a> {
     },
 }
 
+impl Consumer<'_> {
+    fn budget(self, cost: ReaderCost, limit: u64) -> ranges::Budget {
+        let cost = cost.with_minimum_batch(64 * 1024);
+        match self {
+            Self::Ordered { .. } => ranges::Budget::delivery(cost, limit),
+            Self::Operator {
+                sink,
+                recording: None,
+                spilling: false,
+            } if matches!(
+                sink,
+                RangeSink::ExactReduction(_) | RangeSink::DirectReduction
+            ) =>
+            {
+                sink.budget(ranges::Budget::direct(cost, limit))
+            }
+            Self::Operator { sink, .. } => sink.budget(ranges::Budget::ordered(cost, limit)),
+        }
+    }
+}
+
 pub(super) fn admit_ranges(
     execution: &Execution<'_, '_>,
     state: &SourceState,
@@ -219,35 +240,12 @@ pub(super) fn admit_ranges(
     if state.directory_read.get() || context.cpu_lanes() <= 1 {
         return Ok(None);
     }
-    let (sink, schema, ordered, lends_batches) = match consumer {
-        Consumer::Ordered {
-            recording,
-            blocking,
-        } => (
-            if blocking {
-                RangeSink::Blocking
-            } else {
-                RangeSink::Streaming
-            },
-            recording,
-            true,
-            false,
-        ),
-        Consumer::Operator {
-            sink,
-            recording,
-            spilling,
-        } => (
-            sink,
-            recording,
-            false,
-            matches!(sink, RangeSink::ExactReduction(_)) && recording.is_none() && !spilling,
-        ),
-    };
+    let ordered = matches!(consumer, Consumer::Ordered { .. });
+    let (Consumer::Ordered { recording, .. } | Consumer::Operator { recording, .. }) = consumer;
     let usage = state.usage.get();
     let replay = if usage.admits_independent_read() {
         None
-    } else if let Some(schema) = schema
+    } else if let Some(schema) = recording
         && (usage.records_complete_read() || (usage.prefills() && ordered))
         && prepared.supports_ordered_replay()
     {
@@ -256,42 +254,39 @@ pub(super) fn admit_ranges(
         return Ok(None);
     };
     let mut directory_bytes = 0;
-    let budget = |mut cost: ReaderCost, limit, units| {
-        cost.batch = cost.batch.max(64 * 1024);
-        if ordered {
-            ranges::Budget::delivery(cost, limit, units, context)
-        } else {
-            sink.budget(ranges::Budget::ordered(cost, limit))
-        }
-    };
-    // A single bound region is not two independently readable regions.
-    // An exact consumer can lend batches. A blocking ordered consumer can
-    // drain a single producer without changing its order of evaluation.
-    let pipeline = ordered && sink == RangeSink::Blocking && replay.is_none();
-    if (lends_batches || pipeline)
-        && prepared.has_bound_regions()
+    // One region can lend whole batches to exact consumers or feed
+    // one ordered blocking receiver. A recorder retains its own input.
+    if prepared.has_bound_regions()
         && prepared.row_group_count() == 1
         && prepared.max_rows().is_none()
     {
-        let rows = prepared.total_selected_rows();
-        let workspace = prepared.bound_workspace(context)?;
         let session = &execution.prepared.session;
-        let plan = if pipeline {
-            ranges::Budget::pipeline(session, rows, scan::SCAN_ROWS, workspace, context)?
-        } else if let RangeSink::ExactReduction(summary) = sink {
-            ranges::Budget::lending(workspace, summary).admit_batches(
-                session,
-                rows,
-                scan::SCAN_ROWS,
-                context,
-            )?
-        } else {
-            return Ok(None);
+        let rows = prepared.total_selected_rows();
+        let plan = match consumer {
+            Consumer::Ordered { blocking: true, .. } if replay.is_none() => {
+                ranges::Budget::pipeline(
+                    session,
+                    rows,
+                    scan::SCAN_ROWS,
+                    prepared.bound_workspace(context)?,
+                    context,
+                )?
+            }
+            Consumer::Operator {
+                sink: RangeSink::ExactReduction(summary),
+                recording: None,
+                spilling: false,
+            } => ranges::Budget::lending(prepared.bound_workspace(context)?, summary)
+                .admit_batches(session, rows, scan::SCAN_ROWS, context)?,
+            _ => None,
         };
         return Ok(plan.map(|plan| (plan, Arc::clone(prepared))));
     }
     let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
-        budget(bytes.into(), u64::MAX, units).capacity(units, context) >= 2
+        consumer
+            .budget(bytes.into(), u64::MAX)
+            .capacity(units, context)
+            >= 2
     })?;
     execution.record_directory(state, directory_bytes)?;
     let Some(read) = read else {
@@ -301,7 +296,7 @@ pub(super) fn admit_ranges(
     let reader_budget = replay.map_or(u64::MAX, |schema| {
         schema.parallel_reader_budget(rows, context)
     });
-    let admission = budget(read.workspace, reader_budget, read.source.row_group_count()).admit(
+    let admission = consumer.budget(read.workspace, reader_budget).admit(
         &execution.prepared.session,
         rows,
         read.source.row_group_count(),
@@ -563,7 +558,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             if state.local_reader.borrow().is_some() {
                 return Ok(());
             }
-            let recording = (sink != RangeSink::Streaming
+            let recording = (!matches!(sink, RangeSink::Streaming | RangeSink::DirectReduction)
                 && metrics.spill.is_none()
                 && state.usage.get().records_complete_read()
                 && prepared.supports_ordered_replay())

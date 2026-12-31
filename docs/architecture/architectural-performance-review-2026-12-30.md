@@ -1012,6 +1012,46 @@ attached to the revisions that produced them.
 | Runtime and adapters | No completed-operation report grants permission. Physical bindings stay inside providers. All supported entry points reach the same native engine. No fallback, duplicate scheduler or implicit preparation. |
 | Evidence | Identify tested production paths, conservative refusals, unsupported combinations and deferred work. Preserve the analytical decision separately from the architectural assessment. |
 
+#### Source extent and live ownership
+
+The [bound demand](../../shardloom-vortex/src/universal_format_io/demanded/evidence.rs)
+borrows its generation, projection and selected groups. It separates
+a complete population from a pruned or bounded one and from unverified
+framing. A directory can establish independent reads without proving
+the total. Conversely, successful text discovery can establish the
+total without any offsets. A predicate, prefix, ranking pass or table
+mapping prevents the use of that count for full output. The plan still
+has to prove it preserves rows. Reading a directory just to activate
+delivery is excluded.
+
+The [range budget](../../shardloom-vortex/src/local_primitive_relational_range_budget.rs)
+prices the live cursor once when every contributing region establishes
+that separation. The same consumer decision applies to Parquet chunks
+and ORC stripes. Ordered delivery holds the queued batches plus a blocked
+sender and one receiver. An operator releasing its input synchronously
+needs one batch. Recording, spill and combined estimates keep the
+conservative charge. Lending shares a single cursor. Assistance must
+fund a complete portion per lane independently of queue depth. Fixed
+state, task reservations, reader limits, live memory and available
+compute lanes constrain admission before the deeper queue wins a tie.
+The actual leases stay with each allocation. Native ranges keep their
+existing file and array owners and use the same controller.
+
+The two-region control reads 16,386 rows through each provider.
+Under the same constrained grant within each file, the direct MAX
+uses two workers while the ordered scan remains serial. Both return
+all expected values, including the short final batch. A one-worker
+pool limit restores the deeper queue when a shallow one cannot add a
+reader. The controls account for optional column coverage, reclaim it
+and check final release. An indexed IPC file supplies 3,501 rows only
+after a funded directory. Its addresses alone and a bounded prefix
+decline. Text discovery supplies 3,151 or 32,777 rows regardless of
+offsets. Provisional Avro framing supplies no exact count. See the
+[range controls](../../shardloom-vortex/src/local_primitive_relational_ranges_tests.rs)
+and [physical reader controls](../../shardloom-vortex/src/local_primitive_relational_source_demand_orc_range_tests.rs).
+These are architectural and correctness results with no separate
+performance attribution.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

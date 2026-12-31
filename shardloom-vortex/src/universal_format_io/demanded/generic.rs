@@ -85,6 +85,21 @@ impl LocalColumnarSource {
     }
 }
 
+impl File {
+    /// Admission validated the ORC footer against the stripes. Parquet
+    /// keeps a separate declared file count. Never visit the footer again
+    /// to qualify a scan for an optional delivery window.
+    pub(super) fn confirms_rows(&self, rows: u64) -> bool {
+        if let Some(meta) = &self.parquet {
+            u64::try_from(meta.metadata().file_metadata().num_rows()).ok() == Some(rows)
+        } else {
+            self.orc
+                .as_ref()
+                .is_some_and(|meta| rows > 0 && meta.number_of_rows() == rows)
+        }
+    }
+}
+
 pub(super) struct File {
     pub(super) identity: Arc<SourceIdentity>,
     pub(super) text: Option<Arc<TextSource>>,

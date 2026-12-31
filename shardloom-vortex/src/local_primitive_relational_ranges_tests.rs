@@ -314,7 +314,7 @@ fn ordered_delivery_charges_open_cursors_once_and_every_live_batch() {
             }
             let cursor = 2 << 20;
             let batch = 128 << 10;
-            let cost = ReaderCost { cursor, batch };
+            let cost = ReaderCost::Separate { cursor, batch };
             let shallow = 2 * (cursor + 3 * batch);
             let full = 2 * (cursor + 4 * batch);
             for (limit, slots, lanes) in [
@@ -323,14 +323,14 @@ fn ordered_delivery_charges_open_cursors_once_and_every_live_batch() {
                 (full - 1, 1, 2),
                 (full, 2, 2),
             ] {
-                let budget = Budget::delivery(cost, limit, 2, ctx);
+                let budget = Budget::delivery(cost, limit);
                 assert_eq!(budget.capacity(2, ctx), lanes);
-                assert_eq!(budget.pending, slots);
+                assert_eq!(budget.for_lanes(lanes, ctx).pending, slots);
             }
             // The same bytes without an independent lifetime proof still
             // have to be affordable for every simultaneous owner.
             assert_eq!(
-                Budget::delivery((cursor + batch).into(), full, 2, ctx).capacity(2, ctx),
+                Budget::delivery((cursor + batch).into(), full).capacity(2, ctx),
                 0
             );
             let memory = ctx.memory();
@@ -344,6 +344,68 @@ fn ordered_delivery_charges_open_cursors_once_and_every_live_batch() {
             assert_eq!(exact.capacity(2, ctx), 1);
             drop((pressure, last));
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+fn direct_assisted_and_ordered_admission_price_distinct_live_owners() {
+    use crate::native_work_sizing::ReaderCost;
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let cost = ReaderCost::Separate {
+                cursor: 512 << 10,
+                batch: 128 << 10,
+            };
+            let two = 2 * cost.live(1);
+            assert_eq!(Budget::direct(cost, two - 1).capacity(2, ctx), 1);
+            assert_eq!(Budget::direct(cost, two).capacity(2, ctx), 2);
+            assert!(Budget::delivery(cost, two).capacity(2, ctx) < 2);
+            assert!(Budget::direct(cost.live(1).into(), two).capacity(2, ctx) < 2);
+            let both = 2 * cost.live(ASSIST_BATCHES_PER_LANE);
+            for limit in [two, both - 1, both] {
+                let mut plan = Budget::direct(cost, limit)
+                    .admit(&session, 524_288, 2, 1, ctx)?
+                    .unwrap();
+                plan.assist_readers(32_768, Some(1024), ctx);
+                assert_eq!(
+                    matches!(plan.schedule, Schedule::Assist { .. }),
+                    limit >= both
+                );
+                assert_eq!(plan.workers, 2);
+                assert_eq!(plan.budget.pending, 0);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ordered_delivery_resolves_queue_depth_after_the_compute_pool_limit() {
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 3 {
+                return Ok(());
+            }
+            let pool = ctx.shared_compute_pool(3)?.unwrap();
+            let before = pool.set_active_worker_limit(1);
+            let batch = 256_u64 << 10;
+            let plan = Budget::delivery(batch.into(), 9 * batch)
+                .admit(&session, 131_072, 3, 1, ctx)?
+                .unwrap();
+            assert_eq!((plan.workers, plan.ordered_owners()), (2, 4));
+            let _ = pool.set_active_worker_limit(before);
+            let plan = Budget::delivery(batch.into(), 9 * batch)
+                .admit(&session, 131_072, 3, 1, ctx)?
+                .unwrap();
+            assert_eq!((plan.workers, plan.ordered_owners()), (3, 3));
             Ok(())
         })
         .unwrap();
@@ -364,9 +426,9 @@ fn ordered_delivery_shortens_only_when_an_additional_range_fits() {
                 (8 * batch - 1, 1, 2),
                 (8 * batch, 2, 2),
             ] {
-                let budget = Budget::delivery(batch.into(), limit, 2, ctx);
+                let budget = Budget::delivery(batch.into(), limit);
                 assert_eq!(budget.capacity(2, ctx), capacity);
-                assert_eq!(budget.pending, depth);
+                assert_eq!(budget.for_lanes(capacity, ctx).pending, depth);
                 let plan = budget.admit(&session, 65_536, 2, 1, ctx)?;
                 if capacity < 2 {
                     assert!(plan.is_none());
@@ -380,11 +442,11 @@ fn ordered_delivery_shortens_only_when_an_additional_range_fits() {
             let before = memory.snapshot();
             let minimum = 2 * (3 * batch + TASK_RESERVATION_BYTES);
             let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - minimum)?;
-            let budget = Budget::delivery(batch.into(), u64::MAX, 2, ctx);
+            let budget = Budget::delivery(batch.into(), u64::MAX);
             assert_eq!(budget.pending, 1);
             assert_eq!(budget.capacity(2, ctx), 2);
             let denied = memory.reserve(1)?;
-            assert!(Budget::delivery(batch.into(), u64::MAX, 2, ctx).capacity(2, ctx) < 2);
+            assert!(Budget::delivery(batch.into(), u64::MAX).capacity(2, ctx) < 2);
             drop((pressure, denied));
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
             Ok(())
@@ -587,12 +649,12 @@ fn one_cursor_reserves_decoder_once_but_a_task_and_summary_per_lent_batch() {
             if ctx.compute_lanes() < 2 {
                 return Ok(());
             }
-            let cost = ReaderCost {
+            let cost = ReaderCost::Separate {
                 cursor: 3 << 20,
                 batch: 128 << 10,
             };
             let fixed = 8192;
-            let grant = cost.cursor + fixed + 2 * (cost.batch + fixed + TASK_RESERVATION_BYTES);
+            let grant = cost.live(2) + fixed + 2 * (fixed + TASK_RESERVATION_BYTES);
             let before = ctx.memory().snapshot();
             let pressure = ctx
                 .memory()

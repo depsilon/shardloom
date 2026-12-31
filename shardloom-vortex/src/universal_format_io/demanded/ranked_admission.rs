@@ -61,7 +61,7 @@ impl PreparedColumnarSource {
         {
             return None;
         }
-        self.independent_group_count()
+        self.evidence().independent_group_count()
     }
 
     fn parquet_cost(
@@ -260,7 +260,9 @@ impl PreparedColumnarSource {
                 source: Arc::clone(&self.source),
                 projection,
                 row_groups: indexed_groups.unwrap_or_else(|| self.row_groups.clone()),
-                indexed_file_batches: indexed.then(|| count.into()),
+                indexed_file_batches: indexed
+                    .then(|| super::super::independent::BatchDirectory::messages(count)),
+                scope: super::super::evidence::Scope::Ranked,
                 max_rows: None,
                 metadata: credit,
                 region_selection: self.region_selection,

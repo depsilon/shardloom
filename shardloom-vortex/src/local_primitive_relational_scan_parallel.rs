@@ -63,6 +63,8 @@ pub(super) enum RangeSink {
     Streaming,
     Blocking,
     ExactReduction(Option<u64>),
+    /// Ordered merge of synchronously reduced partials. No batch lending.
+    DirectReduction,
 }
 
 impl RangeSink {
@@ -81,7 +83,7 @@ impl RangeSink {
         match self {
             Self::ExactReduction(_) => workers,
             Self::Blocking => workers.saturating_mul(ordered.unwrap_or(0)),
-            Self::Streaming => 0,
+            Self::Streaming | Self::DirectReduction => 0,
         }
     }
 
@@ -105,6 +107,8 @@ impl ScanPath<'_, '_> {
     ) -> Result<Option<Admitted<'a>>> {
         let sink = if spec.merges_exact_ranges() {
             RangeSink::ExactReduction(spec.fixed_summary_bytes())
+        } else if spec.mergeable {
+            RangeSink::DirectReduction
         } else {
             RangeSink::Streaming
         };
@@ -952,10 +956,9 @@ pub(super) fn try_ordered_scan(
     let Some(chain) = ScanPath::build(prepared, input, &[]) else {
         return Ok(false);
     };
-    let ScanSource::File(index) = chain.source else {
+    if !matches!(chain.source, ScanSource::File(_)) {
         return Ok(false);
-    };
-    let units = split_count(prepared.sources[*index].file().row_count());
+    }
     // Use the scan's schema cost, including metadata and validity. This
     // estimates scheduling headroom only. The same allocator still admits
     // actual variable values and decode workspace on every range.
@@ -969,12 +972,7 @@ pub(super) fn try_ordered_scan(
         context,
         metrics,
         RangeSink::Blocking,
-        ranges::Budget::delivery(
-            estimate.into(),
-            optional_headroom(context.memory()),
-            units,
-            context,
-        ),
+        ranges::Budget::delivery(estimate.into(), optional_headroom(context.memory())),
     )?
     else {
         return Ok(false);

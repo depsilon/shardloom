@@ -28,9 +28,9 @@ impl Execution<'_, '_> {
         let session = &self.prepared.session;
         let cost = source.phase.bound_workspace(context)?;
         let budget = if payload {
-            ranges::Budget::delivery(cost, u64::MAX, source.phase.row_group_count(), context)
+            ranges::Budget::delivery(cost, u64::MAX)
         } else {
-            ranges::Budget::ordered(cost, u64::MAX)
+            ranges::Budget::direct(cost, u64::MAX)
         };
         let Some(mut admission) = budget.admit(
             session,

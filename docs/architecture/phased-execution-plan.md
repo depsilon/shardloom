@@ -334,7 +334,7 @@ inherits each decision. Track the ten requirements below against the
       finalization.
     - [ ] **4. Share selection and late materialization.** Separate key and payload obligations from physical mappings. Admit
       region or exact row retrieval by cost and validation evidence.
-    - [ ] **5. Admit actual live owners.** Distinguish direct, ordered, recording and assisted consumers. Apply
+    - [x] **5. Admit actual live owners.** Distinguish direct, ordered, recording and assisted consumers. Apply
       grants and state limits before deciding queue depth.
     - [ ] **6. Share writer evidence.** Carry bounded numeric observations through native ingestion, query
       export and fanout. Bind each destination once and reopen large

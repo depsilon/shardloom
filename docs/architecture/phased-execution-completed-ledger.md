@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Bind population and budget the actual consumer
+
+The [range and source controls](architectural-performance-review-2026-12-30.md#source-extent-and-live-ownership)
+reproduced the overcharge on direct reduction, a shallow queue under
+a reduced pool grant and two incorrect extent decisions. The combined
+fix passed 319 focused tests and release-feature Clippy. Optional
+coverage remained charged to the prepared source until reclamation.
+These checks do not change the analytical reference or open another
+measurement.
+
 #### December 31, 2026 — Check actual acknowledgments on held output
 
 The explicit file window can drain one credit at a time after four

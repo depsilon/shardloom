@@ -404,6 +404,86 @@ fn ordered_replay_uses_a_single_indexed_directory_in_source_order() {
 }
 
 #[test]
+fn indexed_delivery_requires_a_funded_complete_directory_for_this_generation() {
+    let files = Indexed::new();
+    let file = "held.arrow";
+    let headers = files.write(
+        file,
+        &[plain(0, 1081), plain(1081, 2403), plain(3484, 17)],
+        None,
+    );
+    let token = CancellationToken::default();
+    let mut prefix = files.prepare(|input| {
+        VortexRelationalPlan::Limit(Box::new(crate::relational_query::VortexRelationalLimit {
+            input,
+            offset: 0,
+            count: 17,
+        }))
+    });
+    assert!(prefix.output_credit_window(true).unwrap().is_none());
+    let limited = prefix.batch_sources[0].local.as_mut().unwrap();
+    assert_eq!(
+        limited
+            .hold_complete_extent(&prefix.session, &token)
+            .unwrap(),
+        None
+    );
+    assert_eq!(limited.complete_output_rows(), None);
+    assert_eq!(json_rows(&prefix.collect_jsonl(&token).unwrap()).len(), 17);
+    drop(prefix);
+    let mut prepared = files.prepare(|scan| scan);
+    let pool = prepared.session.shared_memory_pool();
+    let initial = pool.snapshot().reserved_bytes;
+    assert!(prepared.output_credit_window(true).unwrap().is_none());
+    assert_eq!(pool.snapshot().reserved_bytes, initial);
+    let local = prepared.batch_sources[0].local.as_mut().unwrap();
+    assert_eq!(local.complete_output_rows(), None);
+    let live = pool.snapshot();
+    let pressure = pool
+        .reserve(live.limit_bytes - live.reserved_bytes)
+        .unwrap();
+    assert_eq!(
+        local
+            .hold_complete_extent(&prepared.session, &token)
+            .unwrap(),
+        None
+    );
+    drop(pressure);
+    assert_eq!(local.complete_output_rows(), None);
+    assert_eq!(
+        local
+            .hold_complete_extent(&prepared.session, &token)
+            .unwrap(),
+        Some(3501)
+    );
+    let charged = pool.snapshot().reserved_bytes;
+    assert!(charged > initial);
+    assert_eq!(local.complete_output_rows(), Some(3501));
+    assert!(headers > 0);
+    assert!(prepared.output_credit_window(false).unwrap().is_none());
+    super::credit_window_file_tests::verify_held_rows(&prepared, 3501);
+    assert_eq!(pool.snapshot().reserved_bytes, charged);
+    let replacement = files.0.join("replacement");
+    fs::copy(files.0.join(file), &replacement).unwrap();
+    fs::rename(replacement, files.0.join(file)).unwrap();
+    let mut sent = 0;
+    let failure = prepared.for_each_arrow_batch_with_output_window(
+        &token,
+        || true,
+        |_| Ok(()),
+        |_| {
+            sent += 1;
+            Ok(())
+        },
+    );
+    assert!(failure.is_err());
+    assert_eq!(sent, 0);
+    assert_eq!(prepared.snapshot().completed_executions, 1);
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn independent_ipc_checks_workspace_before_any_header_read() {
     let files = Indexed::new();
     let batches = [plain(0, 8192), plain(8192, 8192)];
@@ -679,6 +759,8 @@ fn independent_ipc_rejects_streams_and_dictionary_files_before_the_directory() {
             |scan| scan,
         );
         let source = prepared.batch_sources[0].local.as_ref().unwrap();
+        assert_eq!(source.complete_output_rows(), None);
+        assert!(prepared.output_credit_window(true).unwrap().is_none());
         prepared
             .session
             .with_native_execution_context(&token, |context| {

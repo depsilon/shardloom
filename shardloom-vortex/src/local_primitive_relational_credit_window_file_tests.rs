@@ -4,6 +4,47 @@ use std::cell::RefCell;
 
 const ROWS: usize = 5_157;
 
+/// Run the real projected scan through completion, including every FIFO
+/// acknowledgment. Both the sequential text and held message readers use it.
+pub(super) fn verify_held_rows(prepared: &PreparedVortexRelational, rows: usize) {
+    let ledger = RefCell::new(None::<OutputCreditWindow>);
+    let mut next = 0;
+    let result =
+        prepared
+            .for_each_arrow_batch_with_output_window(
+                &CancellationToken::default(),
+                || true,
+                |window| {
+                    let admitted = window.expect("complete fixed-width delivery");
+                    assert_eq!(admitted.expected_rows(), rows);
+                    *ledger.borrow_mut() = Some(admitted);
+                    Ok(())
+                },
+                |batch| {
+                    let mut guard = ledger.borrow_mut();
+                    let window = guard.as_mut().unwrap();
+                    window.enqueue(batch.num_rows(), batch.get_array_memory_size())?;
+                    let ids = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    assert!(ids.iter().eq(
+                        (next..next + batch.num_rows()).map(|i| Some(i64::try_from(i).unwrap()))
+                    ));
+                    next += batch.num_rows();
+                    while window.requires_acknowledgment() {
+                        window.acknowledge(window.oldest_ordinal().unwrap())?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+    ledger.borrow().as_ref().unwrap().finish().unwrap();
+    assert_eq!(next, rows);
+    assert!(result.execution.native_io_certificate.is_certified());
+}
+
 fn held_input() -> ParquetFixture {
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![

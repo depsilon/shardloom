@@ -338,6 +338,42 @@ fn delimited_ranges_are_exact_under_read_ahead_quotes_blank_lines_and_crlf() {
 }
 
 #[test]
+fn discovered_population_is_independent_of_text_offsets() {
+    let files = Indexed::new();
+    let path = files.0.join("rows.csv");
+    for count in [3_151, ROWS] {
+        fs::write(&path, records(count)).unwrap();
+        let prepared = prepare(&path, 2, None);
+        let held = prepared.batch_sources[0].local.as_ref().unwrap();
+        assert_eq!(held.bound_extent(), Some(count as u64));
+        assert_eq!(held.complete_output_rows(), Some(count));
+        assert!(!held.has_bound_regions());
+        let pool = prepared.session.shared_memory_pool();
+        let before = pool.snapshot().reserved_bytes;
+        let mut bytes = 0;
+        prepared
+            .session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let indexed = held.independent_read(context, &mut bytes, |_, _| true)?;
+                assert_eq!(indexed.is_some(), count == ROWS);
+                if let Some(read) = indexed {
+                    assert_eq!(read.source.complete_output_rows(), Some(count));
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(bytes, 0);
+        assert_eq!(pool.snapshot().reserved_bytes, before);
+        super::credit_window_file_tests::verify_held_rows(&prepared, count);
+        drop(prepared);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+
+        let limited = prepare(&path, 2, Some(3000));
+        assert!(limited.output_credit_window(true).unwrap().is_none());
+    }
+}
+
+#[test]
 fn delimited_ranges_hold_one_generation_and_release_on_cancellation() {
     let files = Indexed::new();
     let path = files.0.join("rows.csv");
