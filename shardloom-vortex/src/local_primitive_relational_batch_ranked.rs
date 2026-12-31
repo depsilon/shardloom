@@ -28,10 +28,7 @@ impl Execution<'_, '_> {
             .batch_sources
             .get(index)
             .ok_or_else(|| failed("ranked input declaration is absent"))?;
-        if state.started()
-            || state.directory_read.get()
-            || !state.usage.get().admits_independent_read()
-        {
+        if !state.independent()? || !state.can_bind_regions() {
             return Ok(false);
         }
         let Some(source) = &declaration.local else {

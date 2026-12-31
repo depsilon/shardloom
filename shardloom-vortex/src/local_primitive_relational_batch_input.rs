@@ -735,6 +735,11 @@ enum ProducerPhase {
     Complete,
 }
 
+enum NextRead {
+    Original,
+    Replay,
+}
+
 struct SourceState {
     phase: Cell<ProducerPhase>,
     next_batch: Cell<u64>,
@@ -755,6 +760,31 @@ impl SourceState {
 
     fn complete(&self) -> bool {
         self.phase.get() == ProducerPhase::Complete
+    }
+
+    // A failed call leaves the producer in Reading. Reconsidering an
+    // optional operation can never turn that state into a fresh read.
+    fn next_read(&self) -> Result<NextRead> {
+        match self.phase.get() {
+            ProducerPhase::Ready => Ok(NextRead::Original),
+            ProducerPhase::Complete if self.usage.get().requires_replay() => Ok(NextRead::Replay),
+            ProducerPhase::Reading | ProducerPhase::Complete => Err(failed(
+                "source reuse must be declared before its first input demand and requires completed input",
+            )),
+        }
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn independent(&self) -> Result<bool> {
+        Ok(matches!(self.next_read()?, NextRead::Original)
+            && self.usage.get().admits_independent_read())
+    }
+
+    // A declined cost probe can leave a paid directory visit. Continue
+    // through the original cursor without fetching the directory twice.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn can_bind_regions(&self) -> bool {
+        !self.directory_read.get() && self.local_reader.borrow().is_none()
     }
 
     fn begin(&self, duplicate: &'static str) -> Result<()> {
@@ -1087,11 +1117,6 @@ impl<'p, 'i> Execution<'p, 'i> {
         metrics: &Metrics<'_>,
         consume: &mut dyn FnMut(&ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        if !state.complete() || !state.usage.get().requires_replay() {
-            return Err(failed(
-                "source reuse must be declared before its first input demand and requires completed input",
-            ));
-        }
         let replay = state
             .replay
             .try_borrow()
@@ -1577,8 +1602,7 @@ impl Input for Execution<'_, '_> {
                 self.states.values.get(index),
                 self.prepared.batch_sources.get(index),
             )
-            && !state.started()
-            && state.usage.get().admits_independent_read()
+            && state.independent()?
             && let Some(source) = &declaration.local
         {
             let dtype = declaration.schema.dtype();
@@ -1634,10 +1658,11 @@ impl Input for Execution<'_, '_> {
             .ok_or_else(|| failed("streaming input declaration is absent"))?;
         context.check_cancelled()?;
         self.prefill_if_needed(index, state, context, metrics)?;
-        if state.started() {
-            self.consume_replay(state, declaration, context, metrics, consume)
-        } else {
-            self.run_producer(index, context, metrics, Consumption::Query, consume)
+        match state.next_read()? {
+            NextRead::Replay => self.consume_replay(state, declaration, context, metrics, consume),
+            NextRead::Original => {
+                self.run_producer(index, context, metrics, Consumption::Query, consume)
+            }
         }
     }
 

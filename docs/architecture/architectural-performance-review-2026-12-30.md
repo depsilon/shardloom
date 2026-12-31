@@ -1189,6 +1189,29 @@ observation checks and release-surface Clippy passed. These suites overlap.
 They include limits, retained aliases, cancellation and source replacement
 after the last acknowledgment. No delivery timing was collected.
 
+#### Source commitment and reuse
+
+A second request after an injected ranked payload failure originally
+returned an ordinary admission miss. A second read was already illegal.
+The [existing source state](../../shardloom-vortex/src/local_primitive_relational_batch_input.rs)
+now makes that distinction once. A ready producer can begin its original
+read. Only a declared, completed replay can supply another consumer.
+A committed failure rejects subsequent ranked, integer and ordinary demand
+in the same execution. The original consumer error still propagates.
+
+The integer, ranking and range decisions share the check for an already
+opened cursor or a paid directory visit. An unsuccessful cost probe leaves
+the original data cursor available. Its header bytes are still recorded.
+Decisions consult the held source, its current use and the resource owner.
+Completed capability reports only describe the resulting work. No extra
+queue, source scan, allocation or retry was introduced.
+
+The [lifecycle regression](../../shardloom-vortex/src/local_primitive_relational_source_demand_ranked_lifecycle_tests.rs)
+verifies unchanged callback counts, rejected certification and recovery in a
+new execution. The 92 targeted release-feature controls cover rank, integer
+contributions, directory refusal, original owner release and declared replay.
+The final focused check and release-surface Clippy passed.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Bind source reuse to completed input
+
+Series 3 step 2 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+uses one [source commitment decision](architectural-performance-review-2026-12-30.md#source-commitment-and-reuse)
+for new reads, completed replay and failed demand. A consumer sentinel stays
+the first error. Further demand before disposal cannot return an eligibility
+miss, issue another callback or certify completion. The focused suite and
+release-surface Clippy passed.
+
 #### December 31, 2026 — Bind delivery at one native boundary
 
 Series 3 step 7 on [#2020](https://github.com/depsilon/shardloom/pull/2020)

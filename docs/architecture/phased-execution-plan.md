@@ -327,7 +327,7 @@ inherits each decision. Track the ten requirements below against the
   - **Execution checklist:**
     - [x] **1. Bind independent physical evidence.** Distinguish validated extent from offsets, projection, replay,
       selection, ownership and batching on the held generation.
-    - [ ] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
+    - [x] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
       and propagate committed failures without a second read.
     - [x] **3. Unify encoded contributions.** Move exact integer facts, partials and completion above physical
       page access. Preserve metadata priority, native owners and

@@ -237,7 +237,7 @@ pub(super) fn admit_ranges(
     consumer: Consumer<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, Arc<PreparedColumnarSource>)>> {
-    if state.directory_read.get() || context.cpu_lanes() <= 1 {
+    if context.cpu_lanes() <= 1 || !state.can_bind_regions() {
         return Ok(None);
     }
     let ordered = matches!(consumer, Consumer::Ordered { .. });
@@ -471,7 +471,7 @@ fn admit_resident(
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<(ranges::Admission, Units)>> {
     let usage = state.usage.get();
-    if !state.complete() || !(usage.records_complete_read() || usage.prefills()) {
+    if !(usage.records_complete_read() || usage.prefills()) {
         return Ok(None);
     }
     let replay = state
@@ -549,15 +549,12 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
         {
             execution.prefill_if_needed(index, state, context, metrics)?;
         }
-        let (admission, source) = if state.started() {
+        let (admission, source) = if matches!(state.next_read()?, super::NextRead::Replay) {
             let Some(admitted) = admit_resident(execution, state, sink, context)? else {
                 return Ok(());
             };
             admitted
         } else {
-            if state.local_reader.borrow().is_some() {
-                return Ok(());
-            }
             let recording = (!matches!(sink, RangeSink::Streaming | RangeSink::DirectReduction)
                 && metrics.spill.is_none()
                 && state.usage.get().records_complete_read()
