@@ -300,12 +300,20 @@ from an earlier loss.
 
 ##### Series 3 — physical representation and throughput
 
+**Maintainer decision, December 31.** Finish the complete overhaul before
+timing. Keep every correctness, ownership, budget and independence gate.
+Use untimed controls for individual mechanisms. Run one serialized timing
+pass on the integrated build, retain its changes for review even if slower,
+and stop after reporting. Keep G223 as the last accepted comparison until
+review. The earlier per-change timing and automatic drop rules do not
+apply within this series.
+
 - [ ] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
     - [x] **1. Map shared decisions to production owners.** Separate semantic
       demand, physical capabilities, live grants and completed observations.
       Bind choices at plan, operator, region or batch boundaries.
-    - [ ] **2. Consume original integer codes.** Start after exact metadata
+    - [x] **2. Consume original integer codes.** Start after exact metadata
       and before expansion. Share checked totals across native and transient
       blocks. Handle runs, packed codes, NULLs and plain transitions. Protect
       repeated input reuse, independent reads and the complete cursor.

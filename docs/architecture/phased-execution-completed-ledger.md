@@ -23,6 +23,34 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 universal integer execution on December 31
+
+- [x] Implement the [original-code reducer](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+  in `986fe17fa`. Exact metadata still wins. Native constant and dictionary
+  arrays and original signed Parquet pages feed one checked total. The
+  provider owns levels, padding, V1/V2 transitions and mixed plain values.
+  It visits valid codes directly and weights runs in bounded tiles. Existing
+  aggregate finalization handles aliases, counts, NULLs and overflow.
+  No new histogram was justified. The G231 widening loss motivated a separate
+  lease for complete compressed regions. Reuse requires the same session,
+  file generation, projected leaf and byte range. Native covered values
+  retain priority. Pressure can decline optional retention before use.
+- [x] Check the provider and license pins, 2,067 feature tests, workspace
+  formatting, Clippy and tests, the installed wheel and CLI, and 60 public
+  checks including original dictionary input at all five entry points.
+  The 376 independent generated answers agreed with G223 under one and
+  four workers, including negative controls and the 24 MiB case. Of the
+  94 Parquet executions, 68 no longer emitted a dense input batch.
+  Reader-reported data bytes across the sessions fell from 197,987,757 to
+  165,644,208 with reuse. This is separate from the change in value expansion.
+  Reported decoded rows rose from 12,137,172 to 12,401,732. Across all
+  inputs peak grants fell on 106 requests and rose on 35. Every check stayed
+  inside its grant. The overall Parquet peak rose by 1,192 bytes. These are
+  independent correctness and physical work controls, without timings.
+- [x] Record the maintainer's integrated evaluation decision in the
+  [live checklist](phased-execution-plan.md#series-3--physical-representation-and-throughput).
+  G223 remains the comparison. Continue with independent join lookups.
+
 #### Item 20 universal execution intake on December 31
 
 - [x] Reconcile the [physical execution brief](architectural-performance-review-2026-12-30.md#universal-execution-contract)
