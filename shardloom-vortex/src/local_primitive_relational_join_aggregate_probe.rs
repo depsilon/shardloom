@@ -107,7 +107,6 @@ impl Execution {
                 mapping: dimension::Mapping::default(),
             });
         }
-        dimension::bind(&mut stages.values);
         Ok(Self {
             position_plan: false,
             stages,
@@ -213,20 +212,6 @@ impl Execution {
         let Some((stage, rest)) = stages.split_first() else {
             return consume(array);
         };
-        if let Some(link) = stage.mapping.link
-            && array.len() <= batch_rows
-            && stage.composed(link, rest, &array, context, &mut |next| {
-                Self::ordinary(
-                    &rest[link.following()..],
-                    next,
-                    context,
-                    batch_rows,
-                    consume,
-                )
-            })?
-        {
-            return Ok(());
-        }
         stage.before.apply(array, context, &mut |array| {
             stage
                 .join

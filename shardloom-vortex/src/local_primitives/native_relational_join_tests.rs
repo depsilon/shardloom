@@ -10,9 +10,6 @@ use vortex::array::{
 #[path = "native_relational_join_condition_tests.rs"]
 mod condition_tests;
 
-#[path = "native_relational_join_composition_tests.rs"]
-mod composition_tests;
-
 #[path = "native_relational_join_existence_tests.rs"]
 mod existence_tests;
 

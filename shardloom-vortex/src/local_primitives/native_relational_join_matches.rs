@@ -325,24 +325,8 @@ impl Join<'_> {
         rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<DimensionMap>> {
-        if self.integer.directory().is_none() {
-            return Ok(None);
-        }
-        self.map_signed_domain(parts, rows, context)
-    }
-
-    /// An assembled chain can end at a small dimension with no integer
-    /// directory. Use its existing exact hash index, including collision
-    /// checks. Physical rows are still obtained from the sealed index.
-    pub(super) fn map_signed_domain(
-        &self,
-        parts: &super::super::native_relational_keys::SegmentedKeys,
-        rows: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<DimensionMap>> {
         use super::super::{
             native_capacity::{bytes, has_headroom},
-            native_relational_keys::signed_key_hash,
             native_relational_matches::Operand,
         };
 
@@ -352,15 +336,12 @@ impl Join<'_> {
         {
             return Ok(None);
         }
-        let directory = self.integer.directory();
-        if directory.is_none() && (self.index.consecutive().is_some() || self.index.runs().is_some()
-            || self.spec.right_keys.len() != 1
-            || !self.right.batches().all(|(_, batch)| matches!(
-                batch.key_column(0), Some(super::super::native_relational_keys::KeyColumn::Numeric(v)) if v.is_integer()
-            ))) {
+        let Some(directory) = self.integer.directory() else {
             return Ok(None);
-        }
-        let values = Operand::source(parts, rows)?;
+        };
+        let Some(values) = Operand::source(parts, rows)? else {
+            return Ok(None);
+        };
         let Some(mut map) = ReservedVec::try_with_capacity(context.memory(), rows)? else {
             return Ok(None);
         };
@@ -369,26 +350,7 @@ impl Join<'_> {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let key = if let Some(values) = &values {
-                values.value(row)?
-            } else {
-                // Smaller signed keys can use the same exact hash without
-                // widening or copying a column into an i64 buffer.
-                let (column, local) = parts.locate(row)?;
-                column.exact_i64(local)?
-            };
-            let entry = match (key, directory) {
-                (None, _) => None,
-                (Some(value), Some(directory)) => directory.entry(value),
-                (Some(value), None) => self.index.find_in_batch(
-                    signed_key_hash(value),
-                    context.cancellation(),
-                    |build| {
-                        let (key, local) = self.right.key(build, 0)?;
-                        Ok(key.exact_i64(local)? == Some(value))
-                    },
-                )?,
-            };
+            let entry = values.value(row)?.and_then(|key| directory.entry(key));
             let Some(entry) = entry else {
                 selective = true;
                 map.values.push(DimensionMap::ABSENT);

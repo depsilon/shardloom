@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 composed sealed dimensions on December 31
+
+- [x] [Series 2 item 8, G240](../benchmarks/overall-workload-2026-12-22/shared-composed-sealed-dimensions/README.md).
+  All 320 independent controls matched G223. Separate Q05 and Q09
+  controls used 4,483 and 251,801 mapped positions. Q07 used none.
+  Q09 gained 2.427 ms of Parquet engine time. The five joined
+  requests together took 12.169 ms longer.
+  The 111 Parquet workflows rose by 367.062 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 counted inequality witnesses on December 31
 
 - [x] [Series 2 item 7, G239](../benchmarks/overall-workload-2026-12-22/shared-counted-inequality-witnesses/README.md).

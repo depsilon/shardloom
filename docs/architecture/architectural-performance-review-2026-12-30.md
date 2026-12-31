@@ -603,6 +603,11 @@ overlap of old and new allocations. Compare one-use keys, very selective
 fact filters and duplicate chains. Retain the pairwise equality for Q05,
 the opposing pairs for Q07 and the whole denominator for Q08.
 
+[Drop G240](../benchmarks/overall-workload-2026-12-22/shared-composed-sealed-dimensions/README.md). Across the independent controls, 256,284
+matches skipped a later lookup and 3,035,061 intermediate cells.
+The five Parquet requests took 12.169 ms more engine time. Drop G240
+and keep G223 after the full workflow rose by 367.062 ms.
+
 ### 9. Conditional decimal sums
 
 Fold selected values directly into an independent numerator and retain
