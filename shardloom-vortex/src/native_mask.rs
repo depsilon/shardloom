@@ -99,15 +99,29 @@ pub(crate) fn pack(
     allocation_error: impl FnOnce(vortex::error::VortexError) -> ShardLoomError,
     mut word: impl FnMut(usize, usize) -> Result<u64>,
 ) -> Result<Mask> {
+    pack_with(rows, allocator, allocation_error, |bits| {
+        for (index, output) in bits.chunks_mut(8).enumerate() {
+            let start = index * 64;
+            let end = rows.min(start.saturating_add(64));
+            let truth = word(start, end)? & tail_mask(end - start);
+            output.copy_from_slice(&truth.to_le_bytes()[..output.len()]);
+        }
+        Ok(())
+    })
+}
+
+/// Several ordered predicates can share the credited allocation before
+/// the final mask becomes immutable. The producer fills every live bit.
+pub(crate) fn pack_with(
+    rows: usize,
+    allocator: &HostAllocatorRef,
+    allocation_error: impl FnOnce(vortex::error::VortexError) -> ShardLoomError,
+    fill: impl FnOnce(&mut [u8]) -> Result<()>,
+) -> Result<Mask> {
     let mut bits = allocator
         .allocate(rows.div_ceil(8), Alignment::none())
         .map_err(allocation_error)?;
-    for (index, output) in bits.as_mut_slice().chunks_mut(8).enumerate() {
-        let start = index * 64;
-        let end = rows.min(start.saturating_add(64));
-        let truth = word(start, end)? & tail_mask(end - start);
-        output.copy_from_slice(&truth.to_le_bytes()[..output.len()]);
-    }
+    fill(bits.as_mut_slice())?;
     Ok(Mask::from_buffer(BitBuffer::new(bits.freeze(), rows)))
 }
 
