@@ -136,6 +136,47 @@ impl Calculated {
 }
 
 impl Aggregate<'_> {
+    pub(in crate::local_primitives) fn consume_weighted_group(
+        &mut self,
+        array: vortex::array::ArrayRef,
+        contributions: &[crate::local_primitives::native_relational_join::WeightedMatches],
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+    ) -> Result<()> {
+        let groups = self
+            .groups
+            .as_mut()
+            .ok_or_else(|| failed("missing conditional group"))?;
+        if array.len() != contributions.len() {
+            return Err(failed("conditional measures changed group cardinality"));
+        }
+        let mapped = groups.intern_batch(array, context, batch_rows)?;
+        let count = groups.rows();
+        self.reserve_states_for_merged(count, context)?;
+        let spec = self.spec.clone();
+        for (row, (&group, counts)) in mapped.values.iter().zip(contributions).enumerate() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let mut slot = 0;
+            for (i, measure) in spec.measures.iter().enumerate() {
+                let mut state = super::State::default();
+                if measure.function == Function::Count {
+                    state.count = counts.rows;
+                } else {
+                    let mut total = super::IntegerTotal::default();
+                    let positive = counts.positive[slot];
+                    total.repeat(1, positive);
+                    total.repeat(0, counts.rows - positive);
+                    state.apply_match_total(measure.function, total)?;
+                    slot += 1;
+                }
+                self.merge_group_state(i, measure, group, &state, context)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::local_primitives) fn count_key_name(&self, dtype: &DType) -> Result<&str> {
         match (&self.spec.groups[..], &self.spec.measures[..]) {
             ([(name, key)], [m])

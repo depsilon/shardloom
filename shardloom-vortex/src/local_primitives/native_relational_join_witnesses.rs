@@ -287,6 +287,20 @@ impl<T: Copy> Witnesses<T> {
         &self.entries.values[position].value
     }
 
+    /// Use the existing order proof for a forward merge. An out-of-order
+    /// value on the other side must resume exact lookup at that very row.
+    pub(super) fn ascending_keys(&self) -> Option<impl Fn(usize) -> Option<i64> + '_> {
+        if matches!(&self.build, Build::Ordered(order) if !order.descending()) {
+            Some(|i: usize| self.entries.values.get(i).map(|entry| entry.key))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn value_mut(&mut self, position: usize) -> &mut T {
+        &mut self.entries.values[position].value
+    }
+
     pub(super) fn build_rows(
         &mut self,
         index: &mut RowIndex,

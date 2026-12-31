@@ -31,6 +31,10 @@ use vortex::array::{
 #[path = "local_primitive_relational_join_measure_bind.rs"]
 mod measure_bind;
 
+#[path = "local_primitive_relational_join_weighted.rs"]
+mod weighted;
+pub(super) use weighted::weighted_join;
+
 #[path = "local_primitive_relational_join_aggregate_probe.rs"]
 mod probe;
 pub(super) use probe::Execution as Probe;

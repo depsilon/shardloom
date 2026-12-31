@@ -2562,20 +2562,16 @@ impl PreparedVortexRelational {
                 metrics.record_unary(usage.items, usage.all_input_retained)?;
                 return finish(aggregate);
             }
-            if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
-                let aggregate =
-                    plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
-                return finish(aggregate);
-            }
-            if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
-                self,
+            if let Some(aggregate) = self.direct_aggregate(
                 input,
                 spec,
                 count_partial,
                 domain,
                 context,
                 metrics,
+                batch_rows,
                 input_rows,
+                exact,
             )? {
                 return match aggregate {
                     group_completion::Reduction::Single(state) => finish(state),
@@ -2595,6 +2591,47 @@ impl PreparedVortexRelational {
             aggregate.consume_batch(&array, context, batch_rows, count_partial)
         })?;
         finish(aggregate)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn direct_aggregate(
+        &self,
+        input: &Node,
+        spec: &native_relational_aggregate::Program,
+        count_partial: bool,
+        domain: Option<&group_domain::Filter>,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        input_rows: usize,
+        exact: bool,
+    ) -> Result<Option<group_completion::Reduction>> {
+        if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
+            let aggregate = plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
+            return Ok(Some(group_completion::Reduction::Single(aggregate)));
+        }
+        if exact && !count_partial && domain.is_none() {
+            let stages = join_stage::Execution {
+                prepared: self,
+                context,
+                metrics,
+                batch_rows,
+                parameter: None,
+            };
+            if let Some(aggregate) = join_aggregate::weighted_join(input, spec, &stages)? {
+                return Ok(Some(group_completion::Reduction::Single(aggregate)));
+            }
+        }
+        scan_parallel::run_parallel_aggregate(
+            self,
+            input,
+            spec,
+            count_partial,
+            domain,
+            context,
+            metrics,
+            input_rows,
+        )
     }
 
     #[inline(never)]
