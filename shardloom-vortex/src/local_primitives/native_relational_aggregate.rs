@@ -310,8 +310,6 @@ pub(super) struct Program {
     slots: Option<Arc<[usize]>>,
     set_count: Option<Arc<SetCount>>,
     pub(super) mergeable: bool,
-    /// A complete ordering removes first-group encounter as a tie break.
-    pub(super) unordered_count: bool,
     pub(super) prefix: Option<CompletedPrefix>,
 }
 
@@ -331,7 +329,6 @@ impl Program {
             spec: Arc::new(spec),
             slots,
             set_count: None,
-            unordered_count: false,
             mergeable,
             prefix: None,
         }

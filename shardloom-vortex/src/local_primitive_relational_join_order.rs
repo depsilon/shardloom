@@ -12,11 +12,7 @@ fn signed_keys(node: &Node, keys: &[String]) -> bool {
     })
 }
 
-pub(in crate::local_primitives::prepared_relational) fn keyed_inner(
-    spec: &Spec,
-    left: &Node,
-    right: &Node,
-) -> bool {
+fn keyed_inner(spec: &Spec, left: &Node, right: &Node) -> bool {
     spec.kind == JoinKind::Inner
         && spec.asof.is_none()
         && spec.condition.is_none()

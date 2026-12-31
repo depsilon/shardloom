@@ -7,7 +7,6 @@ use super::super::native_relational_expression::{Kind as Expr, compare};
 use super::super::native_relational_index::UniqueMarks;
 use super::super::native_relational_probe_filter::BuildKeys;
 use super::ReservedVec;
-use super::contributions::Population;
 use super::witnesses::{Witnesses, signed, signed_values};
 use super::{
     ArrayRef, Batch, DType, LiveMemoryPool, NativeExecutionContext, Result, RowIndex, Side, Spec,
@@ -53,11 +52,6 @@ fn merge_pair(state: &mut [Bounds; 2], value: [Bounds; 2]) {
 // still stores just two endpoints per key.
 enum Directory {
     Single(Witnesses<Bounds>),
-    Counted {
-        witnesses: Witnesses<Population>,
-        predicate: Arc<Expression>,
-        rows: u64,
-    },
     Paired {
         witnesses: Witnesses<[Bounds; 2]>,
         predicate: Arc<Expression>,
@@ -143,36 +137,10 @@ impl Extrema {
         Ok(())
     }
 
-    pub(super) fn count_selected(
-        &mut self,
-        predicate: Arc<Expression>,
-        memory: &LiveMemoryPool,
-    ) -> Result<()> {
-        if self.op != ComparisonOp::NotEq
-            || !matches!(&self.directory, Directory::Single(keys) if keys.len() == 0)
-        {
-            return Err(failed("paired COUNT requires new inequality witnesses"));
-        }
-        self.directory = Directory::Counted {
-            witnesses: Witnesses::new(memory)?,
-            predicate,
-            rows: 0,
-        };
-        Ok(())
-    }
-
-    pub(super) fn populations(&self) -> Result<&Witnesses<Population>> {
-        match &self.directory {
-            Directory::Counted { witnesses, .. } => Ok(witnesses),
-            _ => Err(failed("paired COUNT has no qualifying population")),
-        }
-    }
-
     pub(super) fn len(&self) -> usize {
         match &self.directory {
             Directory::Single(witnesses) => witnesses.len(),
             Directory::Paired { witnesses, .. } => witnesses.len(),
-            Directory::Counted { witnesses, .. } => witnesses.len(),
         }
     }
 
@@ -180,7 +148,6 @@ impl Extrema {
         match &self.directory {
             Directory::Single(witnesses) => witnesses,
             Directory::Paired { witnesses, .. } => witnesses,
-            Directory::Counted { witnesses, .. } => witnesses,
         }
     }
 
@@ -188,7 +155,6 @@ impl Extrema {
         match &self.directory {
             Directory::Single(keys) => keys.mark(context),
             Directory::Paired { witnesses, .. } => witnesses.mark(context),
-            Directory::Counted { witnesses, .. } => witnesses.mark(context),
         }
     }
 
@@ -201,7 +167,6 @@ impl Extrema {
         match &mut self.directory {
             Directory::Single(witnesses) => witnesses.finish(index, pages, context),
             Directory::Paired { witnesses, .. } => witnesses.finish(index, pages, context),
-            Directory::Counted { witnesses, .. } => witnesses.finish(index, pages, context),
         }
     }
 
@@ -230,24 +195,6 @@ impl Extrema {
                 |_, bounds| bounds,
                 Bounds::merge,
             ),
-            Directory::Counted {
-                witnesses,
-                predicate,
-                rows,
-            } => {
-                *rows = rows
-                    .checked_add(batch.array.len() as u64)
-                    .ok_or_else(|| failed("paired COUNT batch size overflow"))?;
-                let mask = predicate.filter_mask(&batch.array, context)?;
-                accumulate(
-                    witnesses,
-                    index,
-                    &batch,
-                    context,
-                    |row, bounds| Population::row(bounds.min, mask.value(row)),
-                    Population::merge,
-                )
-            }
             Directory::Paired {
                 witnesses,
                 predicate,
@@ -294,7 +241,6 @@ impl Extrema {
                             .accepts(value, self.op, self.reversed)
                     }))
             }
-            Directory::Counted { .. } => Err(failed("paired COUNT cannot probe detail rows")),
             Directory::Paired {
                 witnesses,
                 op,
@@ -350,30 +296,23 @@ impl Extrema {
 /// The bound columns and comparison senses are identical on each range.
 pub(super) struct Layout {
     positions: (usize, usize, ComparisonOp, bool),
-    reduction: Reduction,
-}
-
-enum Reduction {
-    Single,
-    Paired(Arc<Expression>, ComparisonOp, bool),
-    Counted(Arc<Expression>),
+    exclusion: Option<(Arc<Expression>, ComparisonOp, bool)>,
 }
 
 impl Extrema {
     pub(super) fn layout(&self) -> Layout {
-        let reduction = match &self.directory {
-            Directory::Single(_) => Reduction::Single,
-            Directory::Counted { predicate, .. } => Reduction::Counted(Arc::clone(predicate)),
+        let exclusion = match &self.directory {
+            Directory::Single(_) => None,
             Directory::Paired {
                 predicate,
                 op,
                 reversed,
                 ..
-            } => Reduction::Paired(Arc::clone(predicate), *op, *reversed),
+            } => Some((Arc::clone(predicate), *op, *reversed)),
         };
         Layout {
             positions: (self.probe, self.build, self.op, self.reversed),
-            reduction,
+            exclusion,
         }
     }
 
@@ -395,23 +334,6 @@ impl Extrema {
                     witnesses: other, ..
                 },
             ) => target.merge(index, other, merge_pair, context),
-            (
-                Directory::Counted {
-                    witnesses: target,
-                    rows,
-                    ..
-                },
-                Directory::Counted {
-                    witnesses: incoming,
-                    rows: n,
-                    ..
-                },
-            ) => {
-                *rows = rows
-                    .checked_add(*n)
-                    .ok_or_else(|| failed("paired COUNT range size overflow"))?;
-                target.merge(index, incoming, Population::merge, context)
-            }
             _ => Err(failed("ordered join witness arity changed")),
         }
     }
@@ -419,10 +341,10 @@ impl Extrema {
 
 impl Layout {
     pub(super) fn value_bytes(&self) -> usize {
-        match &self.reduction {
-            Reduction::Single => size_of::<Bounds>(),
-            Reduction::Paired(..) => size_of::<[Bounds; 2]>(),
-            Reduction::Counted(_) => size_of::<Population>(),
+        if self.exclusion.is_some() {
+            size_of::<[Bounds; 2]>()
+        } else {
+            size_of::<Bounds>()
         }
     }
 
@@ -435,14 +357,8 @@ impl Layout {
             op,
             reversed,
         };
-        match &self.reduction {
-            Reduction::Single => {}
-            Reduction::Paired(predicate, op, reversed) => {
-                bounds.exclude(Arc::clone(predicate), *op, *reversed, memory)?;
-            }
-            Reduction::Counted(predicate) => {
-                bounds.count_selected(Arc::clone(predicate), memory)?;
-            }
+        if let Some((predicate, op, reversed)) = &self.exclusion {
+            bounds.exclude(Arc::clone(predicate), *op, *reversed, memory)?;
         }
         Ok(bounds)
     }

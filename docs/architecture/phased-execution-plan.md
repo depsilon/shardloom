@@ -288,7 +288,7 @@ That ledger preserves earlier results, decisions and exceptions.
 
 #### CPU, shared execution and Vortex work queue
 
-**Current task — Series 2, consume paired existence summaries directly.**
+**Current task — Series 2, compose sealed dimension mappings before the fact probe.**
 The [architectural performance review](architectural-performance-review-2026-12-30.md)
 supersedes the previous eight-item order. Follow the checklist below before
 any earlier optimization or later Planned item. Its steps belong to item 20
@@ -359,11 +359,11 @@ timing decision or carryover. The four-input reference is
       transfer across inputs, regressions and decision. Apply the
       [verification and timing gate](#5-worker-settings-and-whole-workload-acceptance)
       and move each completed disposition to the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-  - **Next outcome.** Prove an exact shared population and predicate
-    before replacing a detail probe with grouped weights. Keep duplicate
-    multiplicity, NULL semantics, first errors and cancellation. Validate
-    every two-way split against literal existence tests and compare the
-    full workflow with the retained parent.
+  - **Next outcome.** Reuse validated dimension positions across
+    eligible join stages. Compare probes removed against map construction,
+    look for one-use and duplicate keys, preserve correlated predicates
+    and denominators, and measure overlapping reservations. Keep the
+    retained build for any unsafe or unprofitable shape.
   - **ShardLoom technique review:** FileKernel and Chrysalis retain source
     and normalization evidence. Prefer metadata, then validated encodings,
     positions or exact state. Keep PulseWeave and capillary work within
@@ -426,8 +426,8 @@ only once. Retain and drop apply to the named mechanism.
 | 4 | P0 | [Evaluate decimal filter segments in error order](architectural-performance-review-2026-12-30.md#4-ordered-decimal-predicates) | Q06, Q19, Q14 | [Drop G236](../benchmarks/overall-workload-2026-12-22/shared-ordered-decimal-filters/README.md) |
 | 5 | P1 | [Narrow private decimal coefficients under exact bounds](architectural-performance-review-2026-12-30.md#5-private-decimal-width) | Q01, Q03, Q05, Q07–Q10, Q14, Q15, Q19 | [Drop G237](../benchmarks/overall-workload-2026-12-22/shared-narrow-private-decimal-coefficients/README.md) |
 | 6 | P1 | [Restrict inputs before recording a shared replay](architectural-performance-review-2026-12-30.md#6-restrict-before-recording) | Q17, Q20, Q18 | [Drop G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md) |
-| 7 | P1 | [Consume paired existence summaries directly](architectural-performance-review-2026-12-30.md#7-paired-existence-summaries) | Q21 | Active |
-| 8 | P1 | [Compose sealed dimension mappings before the fact probe](architectural-performance-review-2026-12-30.md#8-dimension-chains) | Q05, Q07, Q08 | Queued |
+| 7 | P1 | [Consume paired existence summaries directly](architectural-performance-review-2026-12-30.md#7-paired-existence-summaries) | Q21 | [Drop G239](../benchmarks/overall-workload-2026-12-22/shared-counted-inequality-witnesses/README.md) |
+| 8 | P1 | [Compose sealed dimension mappings before the fact probe](architectural-performance-review-2026-12-30.md#8-dimension-chains) | Q05, Q07, Q08 | Active |
 | 9 | P1 | [Consume conditional decimals without restoring a CASE column](architectural-performance-review-2026-12-30.md#9-conditional-decimal-sums) | Q14, Q08 | Queued |
 | 10 | P1 | [Resolve the global group before DISTINCT membership](architectural-performance-review-2026-12-30.md#10-group-identity-before-distinct) | Q16 | Queued |
 | 11 | P2 | [Carry correlated branch eligibility into join pruning](architectural-performance-review-2026-12-30.md#11-correlated-branches) | Q19 | Queued |

@@ -35,7 +35,6 @@ mod held_demand;
 mod join_demand;
 #[path = "local_primitive_relational_join_order.rs"]
 mod join_order;
-pub(super) use join_order::keyed_inner;
 #[path = "local_primitive_relational_join_predicate.rs"]
 mod join_predicate;
 #[path = "local_primitive_relational_membership_pushdown.rs"]

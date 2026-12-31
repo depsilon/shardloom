@@ -77,7 +77,7 @@ impl Usage {
     /// still require separate application of their predicates and limits.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     fn records_complete_read(self) -> bool {
-        self.uses >= 2
+        self.uses == 2
             && self.replay == ReplayRequirement::Record
             && !self.detach_before_consume
             && !self.validate_if_unread
@@ -93,7 +93,7 @@ impl Usage {
     /// scans became one physical scan under a complete static consumer.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn shared_read(self) -> Option<Self> {
-        (self.uses == 2 && self.records_complete_read()).then_some(Self {
+        self.records_complete_read().then_some(Self {
             uses: 1,
             ..Self::default()
         })
@@ -115,8 +115,7 @@ impl Usage {
     }
 
     fn combine(mut self, other: Self) -> Self {
-        // Distinguish the complete pair and triple from any additional consumer.
-        let uses = (self.uses + other.uses).min(4);
+        let uses = (self.uses + other.uses).min(2);
         self.extend(other);
         self.uses = uses;
         if uses > 1 {
@@ -828,29 +827,6 @@ impl<'p, 'i> Execution<'p, 'i> {
             states,
             report: RefCell::new(ExecutedVortexBatchInput::default()),
         })
-    }
-
-    /// Consume the three static references (detail, positive witness
-    /// and filtered exclusion) in their single proved population read.
-    /// Never relax preparation for a later execution or another reader.
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn collapse_witness_read(&self, index: usize) -> bool {
-        if let super::PreparedRoot::Bound(_) = &self.prepared.root
-            && let Some(state) = self.states.values.get(index)
-            && !state.started()
-            && let Some(declaration) = self.prepared.batch_sources.get(index)
-            && !declaration.external()
-            && declaration.usage == state.usage.get()
-            && declaration.usage.uses == 3
-            && declaration.usage.records_complete_read()
-        {
-            state.usage.set(Usage {
-                uses: 1,
-                ..Usage::default()
-            });
-            return true;
-        }
-        false
     }
 
     fn record_input(

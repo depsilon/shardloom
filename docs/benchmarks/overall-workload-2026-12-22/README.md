@@ -77,6 +77,11 @@ controls with no increases. The complete Parquet workflow rose by 304.461 ms.
 Keep G223 and remove the candidate.
 [All 444 comparisons](shared-restricted-replay-domain/comparison.md) use G223 as the parent.
 
+[G239, counted inequality witnesses](shared-counted-inequality-witnesses/README.md) removed replay in 96 of 320 controls.
+The complete Parquet workflow rose by 321.317 ms. Keep G223 and remove
+the candidate.
+[All 444 comparisons](shared-counted-inequality-witnesses/comparison.md) use G223 as the parent.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -242,6 +247,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Ordered decimal filters](shared-ordered-decimal-filters/README.md) | Sealed join preparation | 3.972711 | 4.375333 | Drop |
 | [Narrow private decimal coefficients](shared-narrow-private-decimal-coefficients/README.md) | Sealed join preparation | 4.025699 | 4.431437 | Drop |
 | [Restrict replay to a shared key domain](shared-restricted-replay-domain/README.md) | Sealed join preparation | 4.118229 | 4.646124 | Drop |
+| [Consume paired witnesses as weighted counts](shared-counted-inequality-witnesses/README.md) | Sealed join preparation | 4.138733 | 4.662980 | Drop |
 
 ### CPU and parallelism
 

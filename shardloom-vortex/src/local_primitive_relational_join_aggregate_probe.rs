@@ -92,7 +92,7 @@ impl Execution {
     /// no position keys and never claim a declined direct reduction.
     pub(in super::super) fn from_values(
         mut joins: ReservedVec<Join<'static>>,
-        fields: &[(String, DType)],
+        fact: &Node,
         after: WorkerSteps,
         count_partial: bool,
         context: &NativeExecutionContext<'_>,
@@ -111,7 +111,7 @@ impl Execution {
             position_plan: false,
             stages,
             after,
-            fields: fields.to_vec(),
+            fields: fact.fields.clone(),
             reduction: None,
             count_partial,
         })

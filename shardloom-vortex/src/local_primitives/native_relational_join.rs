@@ -61,8 +61,6 @@ mod build;
 pub(super) use build::BuildRange;
 #[path = "native_relational_join_condition.rs"]
 mod condition;
-#[path = "native_relational_join_contributions.rs"]
-mod contributions;
 #[path = "native_relational_join_counts.rs"]
 mod counts;
 pub(super) use counts::CountTarget;
@@ -175,17 +173,6 @@ impl<'a> Join<'a> {
             integer: integer::State::default(),
             sequence: integer::admits_sequence(spec, left).then(Sequence::default),
         })
-    }
-
-    pub(super) fn count_selected(
-        &mut self,
-        predicate: std::sync::Arc<Expression>,
-        memory: &LiveMemoryPool,
-    ) -> Result<()> {
-        let Some(Summary::Ordered(bounds)) = &mut self.summary else {
-            return Err(failed("paired COUNT requires signed inequality witnesses"));
-        };
-        bounds.count_selected(predicate, memory)
     }
 
     pub(super) fn exclude_ordered(

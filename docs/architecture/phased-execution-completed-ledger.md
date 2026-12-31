@@ -23,6 +23,15 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 counted inequality witnesses on December 31
+
+- [x] [Series 2 item 7, G239](../benchmarks/overall-workload-2026-12-22/shared-counted-inequality-witnesses/README.md).
+  All 320 renamed controls matched. Replay decreased on 96 and did
+  not increase on the others. The literal witness model checked 37,449
+  sequences and 219,345 splits. A fourth reader kept both replays.
+  The 111 Parquet workflows rose by 321.317 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
 #### Item 20 restricted replay recording on December 31
 
 - [x] [Series 2 item 6, G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md).

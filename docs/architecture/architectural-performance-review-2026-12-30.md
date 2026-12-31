@@ -590,6 +590,10 @@ after classification. Test all two-way splits, repeated and absent
 identities, unknown predicates and duplicate dimension multiplicity
 against literal EXISTS and NOT EXISTS semantics.
 
+[Drop G239](../benchmarks/overall-workload-2026-12-22/shared-counted-inequality-witnesses/README.md). The shared population removed 2,359,296
+replayed rows across 320 controls. Q21 improved, but the 111 Parquet
+workflows rose by 321.317 ms. Keep G223 and remove the candidate.
+
 ### 8. Dimension chains
 
 Compose only complete, sealed, unique relationships through the
