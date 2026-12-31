@@ -328,9 +328,8 @@ the implementation and retain the negative controls in the trial commit.
   The complete Parquet workflow rose by 56.535 ms. Drop G230.
 - All 17 Parquet input digests matched the [G216 inventory](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/paired_resources.json).
   Across 118 row groups and 1,709 chunks, no footer reported a column
-  or offset index. Require separate indexed fixtures for page selection,
-  with dictionary ranges, corrupt metadata, fragmented masks and nested
-  controls. Reading the flat integer data-page headers separated 1,238
+  or offset index. See the [separate indexed controls](#physical-page-coordinates).
+  Reading the flat integer data-page headers separated 1,238
   dictionary-only, 161 mixed and 88 plain chunks. All 8,320 data pages
   for the 32 wide measures used RLE dictionary codes. An [Arrow type hint](../../vendor/parquet/src/arrow/array_reader/primitive_array.rs)
   repacks decoded integers. [G231](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md) used original codes after
@@ -349,6 +348,35 @@ the implementation and retain the negative controls in the trial commit.
   stripe trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md)
   stays dropped. Check partial runs, dense winners, required fields,
   filtered ranking, invalid late streams and the same sparse IPC controls.
+
+### Physical page coordinates
+
+On a separate 32,768-row nullable integer fixture, [the same positions](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/indexed_pages.rs)
+selected seven values on four of 32 pages. The control used the ordinary
+selection and cursor with the provider's optional offset index. It checked
+each original value, physical position, requested extent and read count.
+Totals include the required offset index and dictionary. They exclude
+the same initial file admission. These are requested bytes.
+
+| Encoding | Whole chunk | Seven positions | Every other row | 32,512 rows |
+| --- | ---: | ---: | ---: | ---: |
+| Plain | 229,648 | 29,076 | 230,024 | 230,024 |
+| Dictionary | 79,729 | 38,724 | 80,108 | 80,108 |
+
+A dense or fragmented mask touched every page. The dictionary can be
+read after the first selected data page, so compare extents including
+multiplicity independently of read order. The ordinary reader handled
+an absent or damaged index. A list with two elements per row exposed
+twice as many leaf values as root rows.
+
+Moving only one data page's first row forward by one preserved sorted
+offsets and lengths. The provider paired row 20,483 with the preceding
+row's NULL instead of 465. This test modifies the index in memory and
+checks the unchanged file separately. **Reject direct index trust.**
+A production reader must obtain row boundaries independently, for
+example from flat data page headers, account every physical request
+and remain in the admitted chunk. Earlier complete checks still apply.
+No indexed dispatch was added and no frozen query was timed for this test.
 
 ## Resource ownership
 
@@ -385,6 +413,240 @@ compatible incremental consumers. Keep the credit through the slowest
 reader, apply backpressure and preserve staged isolation, spill, cleanup,
 independent readback and all-required publication. A failed writer must
 leave no partial public result.
+
+## Series 2
+
+[Implementation order](phased-execution-plan.md#series-2--work-between-analytical-operators) ·
+[Admission and acceptance](#series-2-evidence) · [Earlier controls](#execution-controls)
+
+The second review concerns the representation passed between operators.
+Use one native plan and preserve the retained work in G219, G220 and G223.
+The review started from [PR 2018 at 0ebba3b39](https://github.com/depsilon/shardloom/commit/0ebba3b39f1b75a87cfe2d1e9cc8b04a3483f81e).
+G231 subsequently dropped. Always compare with the immediate retained
+parent on entry to a trial. Leave the original eight pre-review items
+and discarded mechanisms closed.
+
+### Where the work is
+
+In the [G223 cases](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/cases.csv),
+filter to `profile=tpch` for all 22. Require `common=True` only for
+the four-engine comparison. Q01 has a DataFusion fractional-result
+mismatch. It still counts in ShardLoom's own 22 and 111. The saved
+numbers come from one local observation per request at four workers.
+
+| Sum over 22 engine clocks, ms | [G216](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/cases.csv) | G223 |
+| --- | ---: | ---: |
+| Parquet | 1,523.943 | 1,506.967 |
+| Direct Vortex | 2,701.756 | 2,712.978 |
+| ORC | 1,997.378 | 1,978.900 |
+| IPC | 1,223.714 | 1,221.334 |
+
+Across the common 21 Parquet calls the SQL-through-Arrow totals were
+1,362.361 ms for ShardLoom, 552.114 for Polars, 697.298 for DuckDB and
+739.641 for DataFusion. Selecting the fastest eligible rival separately
+on each call gives 550.640 ms. The six joins Q03, Q05, Q07, Q08, Q09 and
+Q10 contribute 324.517 ms of the 811.721 ms difference. Q09 has the
+largest absolute difference and Q16 the largest ratio. IPC still takes
+1,082.131 ms on these calls. Format differences include execution effects.
+
+These are whole-query priorities. No comparison measures a recoverable
+operator cost or establishes a ranking. At the G223 total of 1,584.897 ms
+for all 22 workflows, halving elapsed time at fixed overhead would require
+removing 52.59% of engine time. That would reduce the entire 111-call
+workflow by about 18.25% if the other 89 were unchanged. Look for work
+shared with those requests. Do not set the acceptance gate from this
+hypothetical calculation.
+
+### 1. Composite suffix lookup
+
+The [composite restriction](../benchmarks/overall-workload-2026-12-22/shared-join-components/README.md)
+already reduced an independent build from 664,000 rows to 35,540.
+[G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md)
+counted 5,227,860 transferred cells in Q09, including 3,920,895 decimals.
+Those counts include transfers between stages. First locate the actual
+pair index and the earlier match in the same consumer. Check
+[sealed inner positions](../../shardloom-vortex/src/local_primitives/native_relational_join_matches.rs),
+[physical row translation](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
+and [the matched frame](../../shardloom-vortex/src/local_primitives/native_relational_match_frame.rs).
+Distinguish [pair filtering](../../shardloom-vortex/src/local_primitives/native_relational_join_paired.rs)
+from the join that returns exact positions.
+
+Prove complete unique parent identity, inner equality lineage, compatible
+types and the same generation. Reuse a matched parent ordinal to locate
+a bounded suffix bucket. Retain suffixes and physical build positions
+under one grant in encounter order. Replace the composite index for
+admitted plans. Never keep both or assume fixed fanout. Count hashes,
+parent lookups, suffix comparisons, bucket lengths, gathers, decimal
+materializations and simultaneous bytes. Include duplicate suffixes,
+NULL gaps, renamed aliases, changed equality order, nonunique parents,
+skew and a late invalid build. Check misses against complete coverage.
+
+### 2. Determined group fields
+
+[Completed ranking](../benchmarks/overall-workload-2026-12-22/shared-completed-total-ranking/README.md)
+reduced the Q10 prefix to 20 rows from 31,019. Before grouping, prove
+each removed field depends on a complete determinant, including each
+additional dimension edge. Use [credited contributions](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_group_products.rs)
+and preserve the first position and physical representative through
+merges. Require the determinant in the original group or an equivalent
+proof in both directions. Keep order date for ties when needed. Validate
+all fields and finalize losing totals before gathering display fields.
+Test unmatched NULLs, several keys with the same attributes, duplicates,
+late errors, unexpectedly large pinned owners and equal ranks.
+
+### 3. Weighted conditional joins
+
+The [crossed-filter control](../benchmarks/overall-workload-2026-12-22/shared-crossed-source-filters/README.md)
+still indexed 1,220,000 keys. For selective details, group qualifying
+rows by exact key and group with a checked multiplicity. Stream the
+opposite side and contribute its condition once per matching weight
+through [match measures](../../shardloom-vortex/src/local_primitives/native_relational_match_measures.rs).
+Preserve duplicate orders, three-valued predicates, checked counts and
+a real group when both contributions are zero. Reject broad domains,
+order dependence and unaffordable maps. Count avoided index entries
+and pair visits against map updates and the reverse scan.
+
+### 4. Ordered decimal predicates
+
+Extend [Boolean result words](../benchmarks/overall-workload-2026-12-22/shared-boolean-result-words/README.md)
+only for filter conjunctions. Bind compatible bounds on a single
+coefficient, then update a TRUE selection over the required domain.
+Finish each fallible segment in the original error order before advancing.
+An invalid first operand at row 100 can precede a second operand at row 2.
+Cover NULLs, scales, inclusive and exclusive bounds, lazy branches,
+projected Boolean results, and selected versus required errors. Count
+coefficient visits, validation, masks, conversions and live products.
+
+### 5. Private decimal width
+
+Prove the complete coefficient interval at binding using logical
+precision, signs and scale alignment. Compute separate bounds for every
+addition, rescale and product. A scale-two precision-15 coefficient plus
+one unit fits i64. Multiplication requires its own proof. Keep private
+storage narrow only when the [next consumer](../../shardloom-vortex/src/local_primitives/native_decimal_reduce.rs)
+can borrow it. Count allocation and widening copies. Keep logical types,
+checked evaluation, cancellation, rounding, nulls, first errors and
+Decimal128 at the public boundary. Test extrema and off-by-one limits.
+Leave shared SUM and AVG trials closed.
+
+### 6. Restrict before recording
+
+The [group-domain fixture](../benchmarks/overall-workload-2026-12-22/shared-group-domains/README.md)
+sent 4,823 of 4,881,060 details into grouping. Measure the separate
+[replay recorder](../../shardloom-vortex/src/local_primitive_relational_batch_replay.rs)
+before changing it. Every consumer must prove the same necessary domain
+over the same snapshot. An unrestricted third use vetoes deletion.
+Retain only required columns and original positions after mandatory
+validation. Each fact enters the average once before duplicate matches
+are restored. Preserve rounding, order, spill and first errors. Report
+source decode, recorded rows, retained capacity and replay visits apart.
+
+### 7. Paired existence summaries
+
+The [prior consumer](../benchmarks/overall-workload-2026-12-22/shared-chain-reductions/README.md)
+still revisited detail rows. Prove equivalent witness populations and
+predicates. Merge empty, one distinct identity and multiple identities
+for both the complete and qualifying populations, plus the checked
+number of qualifying rows. Contribute that count only for multiple
+overall identities and exactly one qualifying identity. Exclude SQL
+NULLs from inequality witnesses. Apply country or similar restrictions
+after classification. Test all two-way splits, repeated and absent
+identities, unknown predicates and duplicate dimension multiplicity
+against literal EXISTS and NOT EXISTS semantics.
+
+### 8. Dimension chains
+
+Compose only complete, sealed, unique relationships through the
+[existing join owner](../../shardloom-vortex/src/local_primitive_relational_join_aggregate_probe.rs).
+Count saved probes per constructed mapping, discarded rows and the
+overlap of old and new allocations. Compare one-use keys, very selective
+fact filters and duplicate chains. Retain the pairwise equality for Q05,
+the opposing pairs for Q07 and the whole denominator for Q08.
+
+### 9. Conditional decimal sums
+
+Fold selected values directly into an independent numerator and retain
+the denominator's domain. An empty input and only TRUE rows with NULL
+values produce NULL. A single ELSE zero makes an otherwise NULL sum zero.
+Preserve lazy evaluation, scale, exact finalization and division errors.
+Count complement, restoration and CASE allocations. This differs from
+[G228's grouped signed contributions](../benchmarks/overall-workload-2026-12-22/shared-conditional-group-measures/README.md).
+
+### 10. Group identity before DISTINCT
+
+Resolve one global group per eligible sealed row using the complete
+attribute tuple before inserting membership. Merge by set union across
+different parts with the same tuple and overlapping suppliers. Keep
+NULL-sensitive exclusions and equal strings from different dictionaries
+exact. Count group resolutions and membership probes separately.
+
+### 11. Correlated branches
+
+Build on [the retained branch restriction](../benchmarks/overall-workload-2026-12-22/shared-branch-join-domains/README.md).
+Retain conjunctions within each arm, allow overlapping eligibility bits
+and intersect with probe possibilities only for a necessary test. Keep
+the full residual authoritative. Compare overlapping ranges, cross-arm
+false positives, UNKNOWN values and invalid later predicates.
+
+### 12. Stream build counts
+
+Validate build-only conditions once, accumulate exact multiplicities
+and release comment payloads at the last use. Preserve NULL-sensitive
+patterns and the zero-match output of a preserved outer row. Check
+duplicate matches, output order and early release under tight grants.
+
+### 13. Reversed existence
+
+Use a small exact preserved-side identity set and stream witnesses into
+membership bits. Keep every duplicate preserved row. Finish any
+independent average over its original population first. Distinguish
+NULL outer and witness keys, absence and an unfinished witness scan.
+
+### 14. Ordered detail retention
+
+Require certified global key order across all ranges before closing
+a group. Retain necessary detail only to the proved boundary, including
+groups spanning several batches. Test a stalled earliest range,
+oversized groups, ties, late errors and shuffled controls. Leave
+[G225's general replay change](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md)
+dropped.
+
+### 15. Remaining populations
+
+Check min and max summaries with all tied rows for Q02 and Q15. For
+Q11 require identical validated input populations for the independent
+threshold and final groups. For Q20 measure remaining payload visits
+after domain propagation. Decide each mechanism separately and record
+why it is applicable or declined.
+
+### Series 2 evidence
+
+For each mechanism, name the current caller, semantic proof, retained
+parent, discriminating control and rejection conditions before coding.
+Use independent renamed fixtures with dense, sparse, skewed, duplicate,
+NULL-heavy and low-memory inputs. Verify answers, first errors, order,
+cancel, refund, retry, late invalid values and generation changes.
+Use existing [decision rules](#decision-record) and the following record.
+
+| Scope | Record actual work before and after |
+| --- | --- |
+| Admission | Eligible plans, admitted plans, declines by reason and rows reached |
+| Join | Build rows, indexed keys, probes, matches, rejected pairs, bucket widths and physical gathers |
+| Group | Resolutions, reused identities, contributions and partial merges |
+| Decimal | Coefficient visits and widths, allocated bytes, widening, validations and masks |
+| Replay | Recorded rows, retained and copied bytes, visits and spill |
+| Intermediate results | Rows, cells, transfers and bytes produced or removed |
+| Ownership | Simultaneous backing bytes, peak reservations, lifetime, cancellation and release |
+| Timing | Target subset, other TPC-H requests, remaining 89 and all 111, with each clock separate |
+
+An unavailable counter stays unavailable. Identify fixtures separately
+from the scored requests. Count work inside ordinary execution or in
+separate correctness controls. Leave added counters out of timed builds.
+Compare all four inputs serially and keep every individual regression.
+One complete Parquet SQL-through-Arrow decision follows correctness,
+ownership and resource checks. Require all 444 answers and unchanged
+no-fallback evidence. A losing candidate keeps its evidence and loses
+its runtime changes. No Vortex-only investigations or CPU studies.
 
 ## Decision record
 

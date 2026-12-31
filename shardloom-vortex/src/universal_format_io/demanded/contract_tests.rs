@@ -15,6 +15,8 @@ use shardloom_plan::{ProjectionRequest, SourceDemand};
 use std::{fs, path::PathBuf, sync::mpsc};
 use vortex::array::VortexSessionExecute as _;
 
+mod indexed_pages;
+
 struct ParquetFixture {
     dir: PathBuf,
     path: PathBuf,

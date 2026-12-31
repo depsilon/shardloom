@@ -23,6 +23,18 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 page identity and Series 2 intake on December 30
+
+- [x] [Step 7 indexed controls](architectural-performance-review-2026-12-30.md#physical-page-coordinates)
+  checked every requested range and original value in plain and dictionary
+  fixtures. A shifted row boundary with valid offsets returned a wrong
+  value in the isolated provider check. Reject trusting the index alone.
+  Keep the current production decoder. No timing decision.
+- [x] Record the [15 ordered Series 2 items](phased-execution-plan.md#series-2--work-between-analytical-operators)
+  and their [proof and work requirements](architectural-performance-review-2026-12-30.md#series-2-evidence)
+  after Series 1. Reconcile all 22 TPC-H requests and the 21 comparable
+  answers from the G223 case table. No execution item is closed by intake.
+
 #### Item 20 integer dictionary totals on December 30
 
 - [x] [Step 7, G231](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md).
