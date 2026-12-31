@@ -475,3 +475,281 @@ fn direct_vortex_import_never_publishes_a_partial_columnar_file() {
     assert_eq!(prepared.snapshot().completed_executions, 0);
     assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
 }
+
+#[test]
+fn numeric_writers_share_replay_evidence_and_preserve_changed_distributions() {
+    use arrow_array::{ArrayRef, Decimal128Array, Int64Array, RecordBatch};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::basic::Encoding;
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let rows = 16_385_i64;
+    let price =
+        |i: i64| (i % 31 != 0).then_some(i128::from(if i < 8192 { i - 4096 } else { i % 5 }));
+    let decimal = |values| -> ArrayRef {
+        Arc::new(
+            Decimal128Array::from(values)
+                .with_precision_and_scale(15, 2)
+                .unwrap(),
+        )
+    };
+    let data = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(0..rows)) as ArrayRef,
+        ),
+        (
+            "price",
+            decimal((0..rows).map(price).collect::<Vec<Option<i128>>>()),
+        ),
+        (
+            "rate",
+            decimal(
+                (0..rows)
+                    .map(|i| Some(i128::from(i % 11)))
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+    ])
+    .unwrap();
+    input.write("prices.arrow", std::slice::from_ref(&data), None);
+    let prepared = input.prepare(|scan| scan);
+    let baseline = prepared.snapshot().memory.reserved_bytes;
+    let targets = [Format::Vortex, Format::Parquet, Format::Parquet]
+        .map(|format| (output.0.join(format.as_str()), format));
+    let mut targets = targets;
+    targets[2].0 = output.0.join("second.parquet");
+    let before = prepared.snapshot().completed_executions;
+    let written = crate::writer_physical::observation::require_dictionary_omission(|| {
+        prepared
+            .write_many_shared_controlled(&targets, false, &CancellationToken::default())
+            .unwrap()
+    });
+    assert_eq!(prepared.snapshot().completed_executions, before + 1);
+    let replay = written.replay.as_ref().unwrap();
+    assert_eq!(replay.rows_detached, rows.cast_unsigned());
+    assert!(replay.batches_detached >= 64);
+    for ((path, format), report) in targets.iter().zip(&written.outputs) {
+        assert_eq!(report.rows_written, rows.cast_unsigned());
+        assert!(!report.evidence.side_effects.fallback_attempted);
+        if *format == Format::Vortex {
+            assert!(inventory(path).contains("vortex.zoned"));
+            verify_numeric_vortex(path, &data);
+            continue;
+        }
+        let counters = report
+            .evidence
+            .native_array_sink
+            .as_ref()
+            .unwrap()
+            .compatibility
+            .as_ref()
+            .unwrap();
+        assert_eq!(counters.parquet_byte_stream_split_columns, 1);
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(path).unwrap()).unwrap();
+        for group in builder.metadata().row_groups() {
+            assert!(
+                group
+                    .column(1)
+                    .encodings()
+                    .any(|e| e == Encoding::BYTE_STREAM_SPLIT)
+            );
+            assert!(
+                !group
+                    .column(2)
+                    .encodings()
+                    .any(|e| e == Encoding::BYTE_STREAM_SPLIT)
+            );
+        }
+        let mut start = 0;
+        for batch in builder.build().unwrap() {
+            let batch = batch.unwrap();
+            assert_eq!(batch, data.slice(start, batch.num_rows()));
+            start += batch.num_rows();
+        }
+        assert_eq!(start, data.num_rows());
+    }
+    drop(written);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+}
+
+// Exercise the actual file boundary with the upstream reader, independently
+// of both ShardLoom's scan and the writer's internal row accounting.
+fn verify_numeric_vortex(path: &Path, data: &RecordBatch) {
+    use arrow_array::Array as _;
+    use vortex::{
+        array::VortexSessionExecute as _, arrow::ExecuteArrowExt as _,
+        file::OpenOptionsSessionExt as _,
+    };
+    let runtime = CurrentThreadRuntime::new();
+    let session = VortexSession::default().with_handle(runtime.handle());
+    let file = runtime
+        .block_on(session.open_options().open_path(path))
+        .unwrap();
+    let target = Field::new("", DataType::Struct(data.schema().fields.clone()), false);
+    assert_eq!(file.row_count(), data.num_rows() as u64);
+    let mut ctx = session.create_execution_ctx();
+    let mut start = 0;
+    for array in file.scan().unwrap().into_array_iter(&runtime).unwrap() {
+        let decoded = array
+            .unwrap()
+            .execute_arrow(Some(&target), &mut ctx)
+            .unwrap();
+        let fields = decoded
+            .as_any()
+            .downcast_ref::<arrow_array::StructArray>()
+            .unwrap();
+        assert_eq!(
+            RecordBatch::from(fields.clone()),
+            data.slice(start, fields.len())
+        );
+        start += fields.len();
+    }
+    assert_eq!(start, data.num_rows());
+}
+
+#[test]
+fn numeric_writers_share_replay_across_sliced_producer_batches() {
+    use crate::local_primitives::prepared_relational::write_produced_many_controlled;
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+
+    let root = Indexed::new();
+    let request = crate::VortexQueryPrimitiveRequest::project(
+        DatasetUri::new("memory://numeric").unwrap(),
+        ProjectionRequest::All,
+    );
+    let targets = [
+        (root.0.join("produced.vortex"), Format::Vortex),
+        (root.0.join("produced.parquet"), Format::Parquet),
+    ];
+    let mut policy = policy();
+    policy.resource_envelope.memory_budget_bytes = 64 << 20;
+    policy.resource_envelope.max_parallelism = 1;
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let baseline = session.snapshot().memory.reserved_bytes;
+    let rows = 8193_usize;
+    let coefficients =
+        DecimalArray::from_iter(-4109..4104_i64, DecimalDType::new(15, 2)).into_array();
+    let mut calls = 0;
+    let written = write_produced_many_controlled(
+        &session,
+        policy,
+        &request,
+        &[],
+        &targets,
+        false,
+        &token,
+        |consume| {
+            calls += 1;
+            session.with_native_execution_context(&token, |ctx| {
+                for start in (0..rows).step_by(128) {
+                    let len = (rows - start).min(128);
+                    let price = coefficients.slice(13 + start..13 + start + len).unwrap();
+                    let batch = StructArray::try_new(
+                        FieldNames::from(["price"]),
+                        vec![price],
+                        len,
+                        Validity::NonNullable,
+                    )
+                    .unwrap()
+                    .into_array();
+                    consume(batch, ctx)?;
+                }
+                Ok(())
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(written.replay.rows_detached, rows as u64);
+    assert_eq!(
+        written.outputs[1]
+            .evidence
+            .native_array_sink
+            .as_ref()
+            .unwrap()
+            .compatibility
+            .as_ref()
+            .unwrap()
+            .parquet_byte_stream_split_columns,
+        1
+    );
+    let prices = arrow_array::Decimal128Array::from_iter_values(-4096..4097_i128)
+        .with_precision_and_scale(15, 2)
+        .unwrap();
+    let data =
+        RecordBatch::try_from_iter([("price", Arc::new(prices) as arrow_array::ArrayRef)]).unwrap();
+    verify_numeric_vortex(&targets[0].0, &data);
+    let reader = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(&targets[1].0).unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    let mut start = 0;
+    for batch in reader {
+        let batch = batch.unwrap();
+        assert_eq!(batch, data.slice(start, batch.num_rows()));
+        start += batch.num_rows();
+    }
+    assert_eq!(start, rows);
+    drop(written);
+    assert_eq!(session.snapshot().memory.reserved_bytes, baseline);
+}
+
+#[test]
+fn numeric_writers_native_ingestion_preserves_decimals_and_integer_domains() {
+    use crate::vortex_ingest::{
+        VortexPreparedStateColumnarStreamWriteRequest,
+        write_flat_columnar_vortex_prepared_state_streaming,
+    };
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+    let root = Indexed::new();
+    let input = root.0.join("source.parquet");
+    let output = root.0.join("ingested.vortex");
+    let rows = 65_537_i64;
+    let prices = arrow_array::Decimal128Array::from_iter_values(
+        (0..rows).map(|row| i128::from(row - 32768)),
+    )
+    .with_precision_and_scale(15, 2)
+    .unwrap();
+    let data = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(0..rows)) as arrow_array::ArrayRef,
+        ),
+        ("price", Arc::new(prices)),
+        (
+            "low",
+            Arc::new(Int64Array::from_iter_values((0..rows).map(|i| i % 11))),
+        ),
+        (
+            "sparse",
+            Arc::new(Int64Array::from_iter(
+                (0..rows).map(|i| (i % 23 == 1).then_some(i)),
+            )),
+        ),
+    ])
+    .unwrap();
+    let mut writer =
+        ArrowWriter::try_new(fs::File::create(&input).unwrap(), data.schema(), None).unwrap();
+    writer.write(&data).unwrap();
+    writer.close().unwrap();
+    let source = crate::universal_format_io::stream_flat_parquet_columnar_source_with_parallelism(
+        &input,
+        data.num_rows(),
+        1,
+    )
+    .unwrap();
+    let request = VortexPreparedStateColumnarStreamWriteRequest::new(
+        &output,
+        source,
+        ExecutionResources::from_bytes(64 << 20, 1, ExecutionResourceOrigin::ExecutionCall)
+            .unwrap(),
+    )
+    .shared_native_memory_budget_bytes(64 << 20);
+    crate::writer_physical::observation::require_dictionary_omission(|| {
+        write_flat_columnar_vortex_prepared_state_streaming(request).unwrap();
+    });
+    verify_numeric_vortex(&output, &data);
+}

@@ -4,11 +4,14 @@
 //! No compressed input is decoded to make this optional decision.
 
 use std::hash::{BuildHasher as _, Hash};
+#[cfg(not(feature = "vortex-local-primitives"))]
+use vortex::array::arrays::{Decimal, decimal::DecimalArrayExt as _};
+#[cfg(feature = "vortex-write")]
+use vortex::array::validity::Validity;
 use vortex::array::{
     ArrayRef,
-    arrays::{Decimal, Slice, decimal::DecimalArrayExt as _, slice::SliceArraySlotsExt as _},
+    arrays::{Slice, slice::SliceArraySlotsExt as _},
     dtype::DecimalType,
-    validity::Validity,
 };
 use vortex::array::{arrays::Primitive, match_each_integer_ptype};
 use vortex::error::VortexResult;
@@ -79,6 +82,15 @@ impl Occupancy {
 }
 
 #[cfg(feature = "vortex-write")]
+fn dictionary_objective(valid: usize, distinct_lower_bound: usize) -> Objective {
+    if distinct_lower_bound > valid / 2 {
+        Objective::AvoidDictionary
+    } else {
+        Objective::Existing
+    }
+}
+
+#[cfg(feature = "vortex-write")]
 pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
     if !(64..=BITS).contains(&values.len()) {
         return false;
@@ -86,7 +98,7 @@ pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
     let mut occupied = Occupancy::new();
     for value in values {
         occupied.observe(value);
-        if occupied.distinct > values.len() / 2 {
+        if dictionary_objective(values.len(), occupied.distinct) == Objective::AvoidDictionary {
             return true;
         }
     }
@@ -98,82 +110,44 @@ pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
     feature = "vortex-local-primitives",
     unix
 ))]
-/// The first batch can only suggest an encoding. For repetition keep exact
-/// values (at most four bits per code), never an upper bound inferred from
-/// occupied hash buckets. A large domain can still justify byte separation.
-fn first_batch<T: Copy + Hash + Into<i128>>(
-    values: &[T],
-    origin: usize,
-    validity: &Validity,
-    decimal: bool,
-) -> Objective {
-    use crate::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
-    use vortex::array::arrays::{Bool, bool::BoolArrayExt as _};
-    let rows = values.len().min(MAX_PROFILE_SAMPLE_ROWS);
-    if rows < 512 || matches!(validity, Validity::AllInvalid) {
-        return Objective::Existing;
-    }
-    let mask = match validity {
-        Validity::Array(array) => {
-            let Some(bits) = array.as_opt::<Bool>().filter(|_| array.is_host()) else {
-                return Objective::Existing;
-            };
-            Some(bits.to_bit_buffer())
-        }
-        _ => None,
-    };
-    let mut small = [0_i128; 16];
-    let mut distinct = 0;
-    let mut separate = decimal;
-    let mut total = Occupancy::new();
-    let mut valid = 0;
-    let half = rows.div_ceil(2);
-    for (window, slice) in values[..rows].chunks(half).enumerate() {
-        let mut local = Occupancy::new();
-        let mut count = 0;
-        for (i, &value) in slice.iter().enumerate() {
-            let row = origin + window * half + i;
-            if mask.as_ref().is_some_and(|mask| !mask.value(row)) {
-                continue;
-            }
-            let coefficient = value.into();
-            if distinct <= small.len() && !small[..distinct].contains(&coefficient) {
-                if let Some(slot) = small.get_mut(distinct) {
-                    *slot = coefficient;
-                }
-                distinct += 1;
-            }
-            separate &= coefficient.unsigned_abs() < 1_u128 << 48;
-            if separate {
-                total.observe(value);
-                local.observe(value);
-            } else if distinct > small.len() {
-                return Objective::Existing;
-            }
-            count += 1;
-        }
-        if count < 128 {
-            return Objective::Existing;
-        }
-        separate &= local.distinct > count / 2;
-        valid += count;
-    }
-    if distinct <= small.len() {
-        Objective::PreferDictionary
-    } else if separate && total.distinct > valid / 2 {
-        Objective::SeparateBytes
-    } else {
-        Objective::Existing
+mod prefix;
+#[cfg(all(
+    feature = "universal-format-io",
+    feature = "vortex-local-primitives",
+    unix
+))]
+#[cfg(feature = "vortex-write")]
+pub(crate) use prefix::{ReplayProfile, ReplaySamples};
+
+// One dispatch per physical leaf. No owned array or per-value virtual call.
+trait NumericVisitor {
+    fn observe<T: Copy + Hash + Into<i128>>(
+        &mut self,
+        values: &[T],
+        origin: usize,
+        leaf: &ArrayRef,
+    ) -> VortexResult<bool>;
+}
+
+#[cfg(feature = "vortex-write")]
+struct CompleteProbe;
+
+#[cfg(feature = "vortex-write")]
+impl NumericVisitor for CompleteProbe {
+    fn observe<T: Copy + Hash + Into<i128>>(
+        &mut self,
+        values: &[T],
+        _origin: usize,
+        leaf: &ArrayRef,
+    ) -> VortexResult<bool> {
+        Ok(
+            matches!(leaf.validity()?, Validity::AllValid | Validity::NonNullable)
+                && more_than_half_distinct(values),
+        )
     }
 }
 
-fn decide<T: Copy + Hash + Into<i128>>(
-    values: &[T],
-    range: std::ops::Range<usize>,
-    leaf: &ArrayRef,
-    scope: Scope,
-) -> VortexResult<Objective> {
-    let validity = leaf.validity()?;
+pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<Objective> {
     match scope {
         #[cfg(all(
             feature = "universal-format-io",
@@ -181,28 +155,28 @@ fn decide<T: Copy + Hash + Into<i128>>(
             unix
         ))]
         Scope::FirstBatch => {
-            let origin = range.start;
-            let separable = leaf.is::<Decimal>() && std::mem::size_of::<T>() == 8;
-            Ok(first_batch(&values[range], origin, &validity, separable))
+            if chunk.len() >= 512 {
+                let mut sample = prefix::Sample::new(chunk.len());
+                if visit(chunk, &mut sample)? {
+                    return Ok(sample.facts().objective());
+                }
+            }
+            Ok(Objective::Existing)
         }
         #[cfg(feature = "vortex-write")]
-        Scope::CompleteProbe => {
-            if matches!(validity, Validity::AllValid | Validity::NonNullable)
-                && more_than_half_distinct(&values[range])
-            {
-                Ok(Objective::AvoidDictionary)
-            } else {
-                Ok(Objective::Existing)
-            }
-        }
+        Scope::CompleteProbe => Ok(if visit(chunk, &mut CompleteProbe)? {
+            Objective::AvoidDictionary
+        } else {
+            Objective::Existing
+        }),
     }
 }
 
 /// Borrow the exact held range at its physical width. Never expand an
 /// encoded array or narrow a coefficient to select a writer strategy.
-pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<Objective> {
+fn visit(chunk: &ArrayRef, visitor: &mut impl NumericVisitor) -> VortexResult<bool> {
     if !chunk.is_host() {
-        return Ok(Objective::Existing);
+        return Ok(false);
     }
     let (leaf, range) = chunk.as_opt::<Slice>().map_or_else(
         || (chunk, 0..chunk.len()),
@@ -212,18 +186,75 @@ pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<
         && array.data().ptype().is_int()
     {
         return match_each_integer_ptype!(array.data().ptype(), |P| {
-            decide(array.as_slice::<P>(), range, leaf, scope)
+            visitor.observe(&array.as_slice::<P>()[range.clone()], range.start, leaf)
         });
     }
+    #[cfg(feature = "vortex-local-primitives")]
+    let Some(decimal) = crate::native_provider_memory::decimal::Leaf::bind(leaf).filter(|d| {
+        d.buffer_handle().as_host_opt().is_some_and(|bytes| {
+            leaf.len().checked_mul(d.values_type().byte_width()) == Some(bytes.len())
+        })
+    }) else {
+        return Ok(false);
+    };
+    #[cfg(not(feature = "vortex-local-primitives"))]
     let Some(decimal) = leaf.as_opt::<Decimal>() else {
-        return Ok(Objective::Existing);
+        return Ok(false);
     };
     match decimal.values_type() {
-        DecimalType::I8 => decide(&decimal.buffer::<i8>(), range, leaf, scope),
-        DecimalType::I16 => decide(&decimal.buffer::<i16>(), range, leaf, scope),
-        DecimalType::I32 => decide(&decimal.buffer::<i32>(), range, leaf, scope),
-        DecimalType::I64 => decide(&decimal.buffer::<i64>(), range, leaf, scope),
-        DecimalType::I128 => decide(&decimal.buffer::<i128>(), range, leaf, scope),
-        DecimalType::I256 => Ok(Objective::Existing),
+        DecimalType::I8 => {
+            visitor.observe(&decimal.buffer::<i8>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I16 => {
+            visitor.observe(&decimal.buffer::<i16>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I32 => {
+            visitor.observe(&decimal.buffer::<i32>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I64 => {
+            visitor.observe(&decimal.buffer::<i64>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I128 => {
+            visitor.observe(&decimal.buffer::<i128>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I256 => Ok(false),
+    }
+}
+
+/// The writer binds on the caller and can run the compressor on a worker.
+/// Carry that invocation's witness into the closure, never a global counter.
+#[cfg(all(test, feature = "vortex-write"))]
+pub(crate) mod observation {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    thread_local! {
+        static WITNESS: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn capture() -> Option<Arc<AtomicBool>> {
+        WITNESS.with_borrow(Clone::clone)
+    }
+
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(crate) fn require_dictionary_omission<T>(write: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                WITNESS.replace(None);
+            }
+        }
+        let witness = Arc::new(AtomicBool::new(false));
+        WITNESS.replace(Some(witness.clone()));
+        let _reset = Reset;
+        let output = write();
+        assert!(
+            witness.load(std::sync::atomic::Ordering::Relaxed),
+            "no eligible numeric writer avoided its dictionary"
+        );
+        output
     }
 }

@@ -189,7 +189,15 @@ fn excludes_numeric_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
 #[path = "vortex_ingest_layout_probe.rs"]
 mod layout_probe;
 
-pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
+pub(super) fn has_numeric_fields(dtype: &DType) -> bool {
+    dtype.as_struct_fields_opt().is_some_and(|fields| {
+        fields
+            .fields()
+            .any(|field| field.is_int() || field.is_decimal())
+    })
+}
+
+fn known_dictionary_rules(session: &VortexSession) -> bool {
     use vortex_compressor::builtins::{
         BinaryDictScheme, DecimalDictScheme, FloatDictScheme, IntDictScheme, StringDictScheme,
     };
@@ -201,12 +209,72 @@ pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPl
         StringDictScheme.id(),
         BinaryDictScheme.id(),
     ];
-    let known_dictionary_rules = session.compression().schemes().iter().all(|scheme| {
+    session.compression().schemes().iter().all(|scheme| {
         known.contains(&scheme.id()) || !scheme.produced_encodings().contains(&Dict.id())
-    });
+    })
+}
+
+/// A layout probe only needs the root dictionary decision. A real data
+/// writer must still let the other admitted compression schemes compete.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) struct NumericCompression {
+    ordinary: BtrBlocksCompressor,
+    without_dictionary: Option<BtrBlocksCompressor>,
+    #[cfg(test)]
+    omission: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+impl NumericCompression {
+    pub(crate) fn new(session: &VortexSession) -> Self {
+        use vortex_compressor::builtins::{DecimalDictScheme, IntDictScheme};
+        Self {
+            ordinary: BtrBlocksCompressor::from_session(session),
+            #[cfg(test)]
+            omission: crate::writer_physical::observation::capture(),
+            without_dictionary: known_dictionary_rules(session).then(|| {
+                BtrBlocksCompressorBuilder::from_session(session)
+                    .exclude_schemes([IntDictScheme.id(), DecimalDictScheme.id()])
+                    .build()
+            }),
+        }
+    }
+
+    pub(crate) fn compress(
+        &self,
+        chunk: &ArrayRef,
+        ctx: &mut ExecutionCtx,
+        complete: Option<(usize, crate::writer_physical::Objective)>,
+    ) -> VortexResult<ArrayRef> {
+        if let Some(compressor) = &self.without_dictionary
+            && match complete {
+                Some((rows, objective)) if rows == chunk.len() => {
+                    objective == crate::writer_physical::Objective::AvoidDictionary
+                }
+                _ => excludes_numeric_dictionary(chunk)?,
+            }
+        {
+            #[cfg(test)]
+            if let Some(witness) = &self.omission {
+                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return compressor.compress(chunk, ctx);
+        }
+        self.ordinary.compress(chunk, ctx)
+    }
+}
+
+pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
+    let known_dictionary_rules = known_dictionary_rules(session);
     let provider = layout_probe::compressor(session);
+    #[cfg(test)]
+    let omission = crate::writer_physical::observation::capture();
     move |chunk: &ArrayRef, ctx: &mut ExecutionCtx| {
         if known_dictionary_rules && excludes_numeric_dictionary(chunk)? {
+            #[cfg(test)]
+            if let Some(witness) = &omission {
+                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             Ok(chunk.clone())
         } else {
             provider.compress(chunk, ctx)

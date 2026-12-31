@@ -1117,6 +1117,47 @@ The release-feature suite passed 561 tests including `runtime_regions_use_only_t
 One frozen attribution diagnostic stayed ignored. Release-feature Clippy passed.
 The controls carry no performance decision.
 
+#### Numeric writer evidence and one output replay
+
+The writer previously made its file choice from the first delivered fragment.
+A real fanout with 256-row fragments never reached the minimum 512 observations
+even with 16,385 input rows. The first regression also exposed a missing
+binding for stored decimals. The same fixture initially reported zero separated
+columns. Canonical and stored coefficients now use the actual borrowed width
+and the addressed validity range. No encoded column is expanded for profiling.
+
+Both relational and primitive producers use `replay::Output` to capture the
+existing credited stream, seal it, and stage each writer once. A bounded prefix
+of at most 1,024 already admitted rows can be shared by root field within this
+one replay. The optional working and compact vectors use native capacity
+credits. Insufficient headroom or a field without accessible values leaves the
+provider's existing objective. Neither an ordinal nor a saturated sample is
+evidence of uniqueness. A complete probe can omit a dictionary only for the
+exact valid population. An incomplete prefix may suggest byte separation on a
+translated INT64 decimal or a dictionary preference under pressure. It cannot
+authorize omitting a dictionary from an unrelated native block.
+
+The default native ingest layout and eligible zoned query exports consult the
+same dictionary decision. The export compressor still considers the other
+registered schemes. Unknown dictionary rules, opaque arrays, constrained or
+fragmented flat layouts and destinations without this objective keep their
+admitted representation. Parquet binds one translated schema, actual leaf
+count, per-column properties, page targets and interner reservations. Each
+destination owns its own final physical choices and publication checks.
+
+Untimed controls passed for 69 selected Rust tests and two native Python tests.
+A test-only witness captured at writer construction proved the default ingest
+and export decisions. Ingestion initially missed the witness even with correct
+readback. Upstream Vortex and Parquet readers checked complete values, including
+65,537 ingested rows, an 8,193-row sliced producer and the three-output
+16,385-row replay. Python checked ordinary native export and a single fanout
+over 65,537 rows with a changing distribution, sparse NULLs and wide decimals.
+Only the eligible price column used byte-stream splitting. Pressure,
+cancellation, staging failure and final credit release are separate controls.
+Release-surface Clippy and three narrower writer/reader feature combinations
+passed. The existing ignored timing exercise stayed excluded. These are
+architecture and correctness results. No writer latency comparison was run.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On

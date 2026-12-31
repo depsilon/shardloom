@@ -783,6 +783,18 @@ pub(super) fn prepare_stream(
 
 #[cfg(unix)]
 impl PreparedStreamWriter {
+    #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+    pub(super) fn bind_replay(
+        &mut self,
+        profile: &std::sync::Arc<crate::writer_physical::ReplayProfile>,
+    ) {
+        match self {
+            Self::Native(plan) => plan.replay_profile = Some(std::sync::Arc::clone(profile)),
+            Self::Compatibility(plan) => plan.bind_replay(profile),
+            Self::Text(..) => {}
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage(
         self,

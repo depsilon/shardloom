@@ -74,6 +74,8 @@ use stage_timing::{IngestStageTimings, Stage};
 #[cfg(feature = "vortex-write")]
 #[path = "vortex_ingest_numeric_encoding.rs"]
 mod numeric_encoding;
+#[cfg(all(feature = "vortex-write", feature = "vortex-local-primitives", unix))]
+pub(crate) use numeric_encoding::NumericCompression;
 #[cfg(all(
     feature = "vortex-write",
     feature = "universal-format-io",
@@ -15023,6 +15025,7 @@ impl LocalVortexWriteContext {
         }
         if vortex_layout_write_strategy_applies(layout_write_decision)
             || nested_layout::has_fields(dtype)
+            || numeric_encoding::has_numeric_fields(dtype)
         {
             options.with_strategy(Self::strategy_for_decision(
                 layout_write_decision,
@@ -15111,6 +15114,12 @@ impl LocalVortexWriteContext {
                     .with_probe_compressor(numeric_encoding::default_layout_probe(writer_session))
                     .build()
             }
+        } else if numeric_encoding::has_numeric_fields(dtype) {
+            // The default Vortex layout already probes for a dictionary.
+            // Bind the same decision even without an explicit layout advisor.
+            builder
+                .with_probe_compressor(numeric_encoding::default_layout_probe(writer_session))
+                .build()
         } else {
             builder.build()
         }

@@ -336,7 +336,7 @@ inherits each decision. Track the ten requirements below against the
       region or exact row retrieval by cost and validation evidence.
     - [x] **5. Admit actual live owners.** Distinguish direct, ordered, recording and assisted consumers. Apply
       grants and state limits before deciding queue depth.
-    - [ ] **6. Share writer evidence.** Carry bounded numeric observations through native ingestion, query
+    - [x] **6. Share writer evidence.** Carry bounded numeric observations through native ingestion, query
       export and fanout. Bind each destination once and reopen large
       independent fixtures.
     - [ ] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,

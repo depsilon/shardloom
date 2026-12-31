@@ -3543,6 +3543,62 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         {"total": sum(included), "n": len(included)},
                     ])
 
+    def test_numeric_writer_objectives_survive_native_export_and_shared_fanout(self):
+        from decimal import Decimal
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        # One prefix scope per real output. Both distributions change after the
+        # prefix. NULL density and physical coefficient width are independent.
+        pa = self.pa
+        rows = 65_537
+        price = pa.decimal128(15, 2)
+
+        def coefficient(i, diverse):
+            return Decimal((i - 4097) * 103 if diverse else i % 11).scaleb(-2)
+
+        data = pa.table({
+            "id": pa.array(range(rows), pa.int64()),
+            "price": pa.array([coefficient(i, i < 2048) for i in range(rows)], price),
+            "rate": pa.array([coefficient(i, i >= 2048) for i in range(rows)], price),
+            "sparse": pa.array([coefficient(i, True) if i % 17 == 3 else None
+                                for i in range(rows)], price),
+            "wide": pa.array([Decimal(10**21 + i).scaleb(-3)
+                              for i in range(rows)], pa.decimal128(25, 3)),
+        })
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=64 << 20, max_parallelism=2,
+        ) as ctx:
+            root = Path(folder)
+            source = root / "source.arrow"
+            with pa.ipc.new_file(str(source), data.schema) as writer:
+                writer.write_table(data, max_chunksize=2048)
+            frame = ctx.read_arrow_ipc(source)
+            first = root / "ordinary.vortex"
+            reports = [frame.write_vortex(first, check=True)]
+            targets = {"vortex": root / "bulk.vortex", "parquet": root / "bulk.parquet"}
+            shared = frame.fanout(targets, check=True)
+            self.assertEqual(shared.envelope.field_int("native_vortex_result_export_execution_count"), 1)
+            reports.append(shared)
+            self.assertEqual(set(root.iterdir()), {source, first, *targets.values()})
+            for path in (first, targets["vortex"]):
+                actual = ctx.read_vortex(path).collect(check=True)
+                reports.append(actual)
+                self.assertEqual(actual.to_arrow(), data)
+            independent = parquet.ParquetFile(targets["parquet"])
+            self.assertEqual(independent.schema_arrow, data.schema)
+            self.assertEqual(independent.read(), data)
+            for i in range(independent.num_row_groups):
+                group = independent.metadata.row_group(i)
+                self.assertEqual([j for j in range(group.num_columns)
+                                  if "BYTE_STREAM_SPLIT" in group.column(j).encodings], [1])
+                self.assertEqual(group.column(1).physical_type, "INT64")
+                self.assertEqual(group.column(1).compression, "SNAPPY")
+                self.assertEqual(group.column(4).physical_type, "FIXED_LEN_BYTE_ARRAY")
+            for report in reports:
+                self.assertEqual(report.envelope.field_map["fallback_attempted"], "false")
+                self.assertEqual(report.envelope.field_map["external_engine_invoked"], "false")
+
     def test_direct_parquet_metadata_count_all_five_surfaces_and_owned_outputs(self):
         if __package__:
             from .native_metadata_count_cases import check_counts_and_outputs

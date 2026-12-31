@@ -10,6 +10,12 @@ use vortex::array::dtype::DType;
 
 const COPY_ROWS: usize = 1024;
 
+#[cfg(feature = "vortex-write")]
+#[path = "local_primitive_relational_output_replay.rs"]
+mod output;
+#[cfg(feature = "vortex-write")]
+pub(super) use output::{OUTPUT_ROWS, Output};
+
 #[path = "local_primitive_relational_replay_capture.rs"]
 mod capture;
 

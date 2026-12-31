@@ -625,6 +625,13 @@ impl<'a> Writer<'a> {
 }
 
 impl PreparedCompatibilityExport {
+    #[cfg(feature = "vortex-write")]
+    pub(super) fn bind_replay(&mut self, profile: &Arc<crate::writer_physical::ReplayProfile>) {
+        if self.format == VortexLocalPrimitiveRowExportFormat::Parquet {
+            self.plan.replay_profile = Some(Arc::clone(profile));
+        }
+    }
+
     #[cfg(all(test, feature = "vortex-write"))]
     pub(super) fn write(
         &self,

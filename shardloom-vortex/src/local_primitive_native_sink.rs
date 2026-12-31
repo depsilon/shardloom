@@ -48,8 +48,7 @@ const NATIVE_SINK_ZONED_MIN_MEMORY_BYTES: u64 = 32 * 1024 * 1024;
 
 #[cfg(feature = "vortex-write")]
 fn build_native_sink_strategy(
-    dtype: &DType,
-    input: &NativeSinkInput,
+    plan: &NativeSinkPlan,
     max_chunks: usize,
     force_flat: bool,
     memory: &shardloom_exec::live_memory::LiveMemoryPool,
@@ -63,6 +62,7 @@ fn build_native_sink_strategy(
         flat::writer::FlatLayoutStrategy, table::TableStrategy,
     };
 
+    let (input, dtype) = (&plan.source, &plan.dtype);
     let flat_fallback = || {
         let strategy = if input.is_produced() {
             native_flat_layout::SequentialNativeFlatLayout::accounted_strategy(
@@ -107,6 +107,7 @@ fn build_native_sink_strategy(
         crate::vortex_ingest::nested_layout::field_writers(dtype, session, Some(memory));
     let table =
         TableStrategy::new(Arc::clone(&flat), repartition).with_field_writers(nested_fields);
+    let table = numeric_fields(table, plan, fields, &flat, &compressed, session);
     #[cfg(feature = "universal-format-io")]
     let table = if input.is_local_scan() && fields.fields().any(|d| matches!(d, DType::Utf8(_))) {
         use vortex::array::dtype::FieldPath;
@@ -137,6 +138,62 @@ fn build_native_sink_strategy(
         table
     };
     (Arc::new(table), true)
+}
+
+#[cfg(feature = "vortex-write")]
+fn numeric_fields(
+    table: vortex::layout::layouts::table::TableStrategy,
+    plan: &NativeSinkPlan,
+    fields: &vortex::array::dtype::StructFields,
+    flat: &std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+    compressed: &std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+    session: &vortex::session::VortexSession,
+) -> vortex::layout::layouts::table::TableStrategy {
+    use std::sync::Arc;
+    use vortex::array::dtype::FieldPath;
+    use vortex::layout::layouts::{
+        chunked::writer::ChunkedLayoutStrategy, compressed::CompressingStrategy,
+    };
+    // The normal numeric strategy is immutable. Only a completely observed
+    // replay needs a separate binding for a particular column's row interval.
+    let mut leaves = fields
+        .names()
+        .iter()
+        .zip(fields.fields())
+        .enumerate()
+        .filter(|(_, (_, dtype))| dtype.is_int() || dtype.is_decimal())
+        .peekable();
+    if leaves.peek().is_none() {
+        return table;
+    }
+    let numeric = Arc::new(crate::vortex_ingest::NumericCompression::new(session));
+    let strategy = |complete| {
+        let numeric = Arc::clone(&numeric);
+        let writer = CompressingStrategy::new(
+            Arc::clone(flat),
+            move |chunk: &vortex::array::ArrayRef, ctx: &mut vortex::array::ExecutionCtx| {
+                numeric.compress(chunk, ctx, complete)
+            },
+        )
+        .with_concurrency(1)
+        .with_stats(&[]);
+        zoned_field(
+            Arc::new(ChunkedLayoutStrategy::new(writer)),
+            Arc::clone(compressed),
+        )
+    };
+    let common = strategy(None);
+    table.with_field_writers(leaves.map(|(index, (name, _))| {
+        #[cfg(feature = "universal-format-io")]
+        let complete = plan.replay_profile.as_ref().and_then(|p| p.complete(index));
+        #[cfg(not(feature = "universal-format-io"))]
+        let complete = {
+            let _ = (plan, index);
+            None
+        };
+        let writer = complete.map_or_else(|| Arc::clone(&common), |facts| strategy(Some(facts)));
+        (FieldPath::from_name(name.clone()), writer)
+    }))
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -235,6 +292,8 @@ pub(super) struct NativeSinkPlan {
     pub(super) metadata_pruned: bool,
     #[cfg(feature = "vortex-write")]
     pub(super) durable_sync: bool,
+    #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+    pub(super) replay_profile: Option<std::sync::Arc<crate::writer_physical::ReplayProfile>>,
     schema_metadata: shardloom_exec::live_memory::MemoryLease,
 }
 
@@ -511,6 +570,8 @@ pub(super) fn prepare(
         limit: request.source_order_limit.map(usize_to_u64).transpose()?,
         metadata_pruned,
         durable_sync: true,
+        #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+        replay_profile: None,
         schema_metadata: metadata,
     }))
 }
@@ -712,6 +773,8 @@ impl NativeSinkPlan {
             metadata_pruned: false,
             #[cfg(feature = "vortex-write")]
             durable_sync: true,
+            #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+            replay_profile: None,
             schema_metadata: metadata,
         })
     }
@@ -836,6 +899,8 @@ impl NativeSinkPlan {
             limit: None,
             metadata_pruned: false,
             durable_sync: true,
+            #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+            replay_profile: None,
             schema_metadata: metadata,
         })
     }
@@ -1062,8 +1127,7 @@ impl NativeSinkPlan {
                 #[cfg(not(feature = "native-binary-objects"))]
                 let has_binary_objects = false;
                 let (strategy, used_zoned) = build_native_sink_strategy(
-                    &self.dtype,
-                    &self.source,
+                    &self,
                     max_chunks,
                     has_binary_objects,
                     self.session.memory(),

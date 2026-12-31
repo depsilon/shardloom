@@ -14,7 +14,7 @@ use vortex::array::dtype::DType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReaderCost {
     Combined(u64),
-    #[cfg(any(test, feature = "universal-format-io"))]
+    #[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
     Separate {
         cursor: u64,
         batch: u64,
@@ -25,7 +25,7 @@ impl ReaderCost {
     pub(crate) fn live(self, owners: u64) -> u64 {
         match self {
             Self::Combined(bytes) => bytes.saturating_mul(owners),
-            #[cfg(any(test, feature = "universal-format-io"))]
+            #[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
             Self::Separate { cursor, batch } => cursor.saturating_add(batch.saturating_mul(owners)),
         }
     }

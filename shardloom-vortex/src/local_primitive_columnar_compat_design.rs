@@ -91,6 +91,26 @@ fn dictionary_slots(
     Ok(headroom.min(memory.limit_bytes / 8) / INTERNER)
 }
 
+fn objective(
+    export: &PreparedCompatibilityExport,
+    root: usize,
+    first: Option<&ArrayRef>,
+) -> Result<Objective> {
+    #[cfg(feature = "vortex-write")]
+    if let Some(profile) = &export.plan.replay_profile {
+        return Ok(match profile.field(root) {
+            Some(facts) => facts.objective(),
+            None => Objective::Existing,
+        });
+    }
+    #[cfg(not(feature = "vortex-write"))]
+    let _ = (export, root);
+    match first {
+        Some(values) => numeric_objective(values, Scope::FirstBatch).map_err(vortex_error),
+        None => Ok(Objective::Existing),
+    }
+}
+
 /// Translate objectives only for unambiguous flat paths. The prepared
 /// root schema already rejects duplicate names. Nested leaves still count
 /// toward both the provider's default plan and the live grants.
@@ -139,11 +159,11 @@ fn encoders(
             && (can_split
                 || (can_prefer
                     && (dtype.is_integer() || matches!(dtype, DataType::Decimal128(..)))))
-            && let Some(values) = first
-                .as_ref()
-                .and_then(|batch| batch.unmasked_field_opt(root))
         {
-            match numeric_objective(values, Scope::FirstBatch).map_err(vortex_error)? {
+            let values = first
+                .as_ref()
+                .and_then(|batch| batch.unmasked_field_opt(root));
+            match objective(export, root, values)? {
                 Objective::SeparateBytes if can_split => {
                     let path = column.path();
                     properties = properties

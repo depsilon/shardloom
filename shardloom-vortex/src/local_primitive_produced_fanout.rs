@@ -12,7 +12,6 @@ use crate::{
     },
     resident_session::{PreparedVortexSource, ResidentVortexSession},
 };
-use shardloom_core::native_io_decisions::NativeIoCapabilityDecisions;
 use std::{cell::OnceCell, path::PathBuf};
 
 /// The original producer report and each terminal adapter's completed output.
@@ -70,7 +69,6 @@ pub fn write_produced_many_controlled<T>(
         );
     }
     let mut recorder = None;
-    let mut copied = replay::CopyStats::default();
     let execution = produce(&mut |array, context| {
         session.validate_execution_context(context)?;
         cancellation.check()?;
@@ -87,19 +85,20 @@ pub fn write_produced_many_controlled<T>(
                 .map_err(|_| failed("native output dtype was bound twice"))?;
         }
         if recorder.is_none() {
-            recorder = Some(replay::Recorder::with_batch_rows(
+            recorder = Some(replay::Output::new(
                 schema
                     .get()
                     .ok_or_else(|| failed("native output schema is absent"))?,
+                array.dtype(),
                 &metrics,
+                targets,
                 context,
-                256,
             )?);
         }
         recorder
             .as_mut()
             .ok_or_else(|| failed("native output recorder is absent"))?
-            .build(&array, &mut copied, context)
+            .build(&array, context)
     })?;
     let dtype = dtype
         .get()
@@ -109,8 +108,7 @@ pub fn write_produced_many_controlled<T>(
             session.with_admitted_sources_execution(sources, context, |context| {
                 let replay = recorder
                     .take()
-                    .ok_or_else(|| failed("native producer did not complete"))?
-                    .finish(context)?;
+                    .ok_or_else(|| failed("native producer did not complete"))?;
                 let request = VortexQueryPrimitiveRequest::project(
                     request
                         .source_uri
@@ -123,7 +121,7 @@ pub fn write_produced_many_controlled<T>(
                     let plan = NativeSinkPlan::produced_sources(
                         session.clone(),
                         dtype.clone(),
-                        copied.rows,
+                        replay.rows(),
                         None,
                         sources.to_vec(),
                     )?;
@@ -135,51 +133,10 @@ pub fn write_produced_many_controlled<T>(
                         cancellation,
                     )?)?;
                 }
-                let mut report = super::VortexRelationalOutputReplay {
-                    batches_detached: copied.batches,
-                    rows_detached: copied.rows,
-                    buffer_bytes_copied: copied.buffer_bytes,
-                    spilled: replay.is_spilled(),
-                    replays: targets.len(),
-                    spill: None,
-                    shared_spill_peak_disk_bytes: None,
-                    capability_decisions: NativeIoCapabilityDecisions::default(),
-                };
-                report.record_capture()?;
-                let (writers, _metadata) = writers.into_parts();
-                let mut writers = writers.into_iter();
-                let staged =
-                    output_fanout::stage_owned(targets, overwrite, validate, |path, _| {
-                        let writer = writers
-                            .next()
-                            .ok_or_else(|| failed("native output adapter is absent"))?;
-                        let mut invoked = false;
-                        let mut producer = |context: &NativeExecutionContext<'_>, batch_rows: usize,
-                    consume: &mut dyn FnMut(ArrayRef) -> Result<bool>| {
-                    if std::mem::replace(&mut invoked, true) {
-                        return Err(failed("native output replay was invoked twice"));
-                    }
-                    replay.produce(dtype, &metrics, context,
-                        batch_rows.min(copied.max_batch_rows.max(1)), copied.rows, consume)
-                };
-                        let output = writer.stage(
-                            &request,
-                            path,
-                            false,
-                            policy,
-                            Some(&mut producer),
-                            cancellation,
-                            Some(context),
-                        )?;
-                        if !invoked || output.result.rows_written != copied.rows {
-                            return Err(failed(
-                                "native output adapter did not consume its complete result",
-                            ));
-                        }
-                        report.record_delivery()?;
-                        Ok(output)
-                    })?;
-                drop(replay);
+                let (staged, mut report) = replay.stage(
+                    writers, dtype, &metrics, context, &request, policy, targets, overwrite,
+                    validate,
+                )?;
                 if let Some(spill) = &metrics.spill {
                     // Verify this execution's owned store before publication.
                     // Other calls using a cloned declaration may still own live

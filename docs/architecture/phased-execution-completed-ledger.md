@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Share writer evidence across ingestion, export and fanout
+
+Unified credited result capture and staging for both fanout producers. Bound
+numeric objectives to observed physical values for native ingest, query export
+and compatibility outputs. The shared replay is local to a single execution.
+Verified branch activation, full physical readback, resource release and late
+failure handling in 69 Rust checks and two untimed Python controls. Narrowed
+the separate reader-cost variant to the feature sets that construct it.
+Delivery and the independent inheritance and production matrices remain open.
+
 #### December 31, 2026 — Share reader evidence and region selection
 
 Bound projected byte costs, extent and exact row access independently. Rank and
