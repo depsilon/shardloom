@@ -61,6 +61,62 @@ fn shared_short_groups_reuse_only_completed_exact_ordinals_across_spans() {
 }
 
 #[test]
+fn short_groups_gather_dictionary_and_packed_labels_in_their_visible_domain() {
+    use vortex::{
+        array::VortexSessionExecute as _, encodings::fastlanes::bitpack_compress::bitpack_encode,
+    };
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let dtype = DType::Primitive(PType::I64, Nullability::NonNullable);
+    let program = Program::new(binding(&dtype, false));
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut state = program.start(ctx.memory())?;
+            let warm = input(PrimitiveArray::from_iter([5_i64, 4, 5, 4]).into_array());
+            for _ in 0..20 {
+                state.consume_range_batch(&warm, ctx, 32, false, 96)?;
+            }
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let data =
+                PrimitiveArray::from_iter((0..2061).map(|i| if i % 2 == 0 { 4_i64 } else { 5 }));
+            let packed = bitpack_encode(&data, 3, None, &mut execution)
+                .unwrap()
+                .into_array();
+            let labels = packed.slice(1023..1026).unwrap();
+            let plain = PrimitiveArray::from_iter([4_i64, 5, 4]).into_array();
+            #[cfg(debug_assertions)]
+            let snapshot = crate::local_primitives::native_relational_observation::Session::start();
+            for values in [plain, labels] {
+                let codes = PrimitiveArray::from_iter([0_u16, 0, 1, 2, 1]).into_array();
+                let encoded = DictArray::try_new(codes, values).unwrap().into_array();
+                state.consume_range_batch(&input(encoded), ctx, 32, false, 96)?;
+            }
+            state.consume_range_batch(
+                &input(packed.slice(1023..1027).unwrap()),
+                ctx,
+                32,
+                false,
+                96,
+            )?;
+            #[cfg(debug_assertions)]
+            {
+                let seen = snapshot.finish();
+                assert_eq!(seen.short_group_direct_rows, 14);
+                assert_eq!(seen.short_group_dictionary_rows, 10);
+                assert_eq!(seen.short_group_direct_spans, 3);
+                assert_eq!(seen.key_exact_lookups, 0);
+                assert!(seen.membership_key_preparations.is_empty());
+            }
+            let finished = program.seal_range(state, ctx, 32)?;
+            assert_eq!(values(&finished, ctx)?, [(5, 47), (4, 47)]);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn short_groups_reuse_prepared_values_across_rotated_dictionaries_and_misses() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();
@@ -77,7 +133,15 @@ fn short_groups_reuse_prepared_values_across_rotated_dictionaries_and_misses() {
             let snapshot = crate::local_primitives::native_relational_observation::Session::start();
             for labels in [[5_i64, -4], [-4, 5], [5, 7], [7, 5]] {
                 let codes = PrimitiveArray::from_iter([0_u8, 0, 1]).into_array();
-                let values = PrimitiveArray::from_iter(labels).into_array();
+                // Neither child alone covers the two-label domain.
+                let values = ChunkedArray::try_new(
+                    labels
+                        .into_iter()
+                        .map(|n| PrimitiveArray::from_iter([n]).into_array()),
+                    dtype.clone(),
+                )
+                .unwrap()
+                .into_array();
                 let encoded = DictArray::try_new(codes, values).unwrap().into_array();
                 state.consume_range_batch(&input(encoded), ctx, 32, false, 96)?;
             }

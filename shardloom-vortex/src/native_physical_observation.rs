@@ -68,6 +68,7 @@ counters!(Computation {
     general_measure_merges,
     short_group_direct_spans,
     short_group_direct_rows,
+    short_group_dictionary_rows,
     short_group_rebindings,
     short_group_allocations,
     short_group_rows,

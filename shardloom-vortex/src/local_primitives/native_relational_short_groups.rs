@@ -6,15 +6,16 @@ use super::{
 };
 use crate::local_primitives::{
     native_capacity::{ReservedVec, has_headroom},
-    native_payload::resident_leaf,
+    native_payload::{resident_codes, resident_leaf},
+    native_relational_batch::short_integers,
 };
+use crate::resident_session::NativeExecutionContext;
 use shardloom_exec::live_memory::LiveMemoryPool;
 use vortex::array::{
     ArrayRef,
-    arrays::{Primitive, Struct, struct_::StructArrayExt as _},
+    arrays::{Dict, dict::DictArraySlotsExt as _},
     dtype::DType,
     match_each_integer_ptype,
-    validity::Validity,
 };
 
 const SAMPLE: usize = 64;
@@ -71,87 +72,72 @@ impl ShortGroups {
         Ok(true)
     }
 
-    // Read only a resident, unmasked primitive interval. Validate the real
-    // field on each span. A cache miss writes only to the caller's scratch.
-    // No pending source position may advance on a decline.
+    /// Probe only exact, non-nullable positions of one immutable integer
+    /// field. A miss changes only caller-owned scratch. The same logical
+    /// field remains available for ordinary hash preparation and insertion.
     pub(in crate::local_primitives) fn resolve(
         &mut self,
-        array: &ArrayRef,
-        name: &str,
+        key: &ArrayRef,
         dtype: &DType,
         groups: usize,
         slots: &mut [usize],
-    ) -> bool {
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
         let Some(entries) = &self.entries else {
-            return false;
+            return Ok(false);
         };
-        if self.rows + slots.len() > TILE || !dtype.is_int() || array.dtype().is_nullable() {
-            return false;
-        }
-        let Some((parent, visible)) = resident_leaf(array) else {
-            return false;
-        };
-        let Some(fields) = parent.as_opt::<Struct>() else {
-            return false;
-        };
-        let Ok(key) = fields.unmasked_field_by_name(name) else {
-            return false;
-        };
-        if parent.dtype() != array.dtype() || key.dtype() != dtype || key.len() != parent.len() {
-            return false;
-        }
-        let Some((leaf, interval)) = resident_leaf(key) else {
-            return false;
-        };
-        let Some(primitive) = leaf.as_opt::<Primitive>() else {
-            return false;
-        };
-        if leaf.dtype() != dtype
-            || interval.len() != key.len()
-            || visible.end > interval.len()
-            || visible.len() != slots.len()
-            || !matches!(
-                primitive.validity(),
-                Ok(Validity::NonNullable | Validity::AllValid)
-            )
-            || primitive.buffer_handle().as_host_opt().is_none_or(|buf| {
-                leaf.len().checked_mul(primitive.ptype().byte_width()) != Some(buf.len())
-            })
+        if !dtype.is_int()
+            || dtype.is_nullable()
+            || key.dtype() != dtype
+            || key.len() != slots.len()
         {
-            return false;
+            return Ok(false);
         }
-        let range = interval.start + visible.start..interval.start + visible.end;
-        let hit = match_each_integer_ptype!(primitive.ptype(), |T| {
-            let Some(values) = primitive.as_slice::<T>().get(range) else {
-                return false;
+        let Some((leaf, range)) = resident_leaf(key) else {
+            return Ok(false);
+        };
+        if leaf.dtype() != dtype || range.len() != slots.len() {
+            return Ok(false);
+        }
+        let labels;
+        let selected = if let Some(dict) = leaf.as_opt::<Dict>() {
+            if dict.values().dtype() != dtype {
+                return Ok(false);
+            }
+            let Some(codes) = resident_codes(dict.codes(), leaf.len()) else {
+                return Ok(false);
             };
-            Self::map(&entries.values, values, groups, slots)
-        });
+            match_each_integer_ptype!(codes.ptype(), |T| {
+                for (slot, &code) in slots.iter_mut().zip(&codes.as_slice::<T>()[range]) {
+                    // Unproven codes retain the ordinary provider's error.
+                    let Ok(code) = usize::try_from(i128::from(code)) else {
+                        return Ok(false);
+                    };
+                    *slot = code;
+                }
+            });
+            labels = dict.values().clone();
+            &labels
+        } else {
+            for (slot, index) in slots.iter_mut().zip(range) {
+                *slot = index;
+            }
+            &leaf
+        };
+        let hit = short_integers(selected, slots, context, |value| {
+            Cache::locate_in(&entries.values, [value.cast_unsigned(), 0])
+                .1
+                .filter(|&id| id < groups)
+        })?;
         if hit {
             self.rows += slots.len();
             observe_computation!(also_debug; short_group_hits += slots.len() as u64, short_group_rows += slots.len() as u64);
             observe_computation!(also_debug; short_group_direct_spans += 1, short_group_direct_rows += slots.len() as u64);
-        }
-        hit
-    }
-
-    fn map<T: Copy + Into<i128>>(
-        entries: &[Entry],
-        values: &[T],
-        groups: usize,
-        slots: &mut [usize],
-    ) -> bool {
-        for (&value, slot) in values.iter().zip(slots) {
-            let exact = [value.into().cast_unsigned(), 0];
-            let Some(group) = Cache::locate_in(entries, exact).1 else {
-                return false;
-            };
-            if group >= groups {
-                return false;
+            if leaf.is::<Dict>() {
+                observe_computation!(also_debug; short_group_dictionary_rows += slots.len() as u64);
             }
-            *slot = group;
         }
-        true
+        Ok(hit)
     }
 
     pub(in crate::local_primitives) fn bind<'a>(

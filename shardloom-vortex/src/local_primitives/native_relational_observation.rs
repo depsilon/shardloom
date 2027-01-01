@@ -134,6 +134,7 @@ pub(crate) struct Counts {
     pub(crate) grouped_count_traversals_saved: u64,
     pub(crate) short_group_direct_spans: u64,
     pub(crate) short_group_direct_rows: u64,
+    pub(crate) short_group_dictionary_rows: u64,
     pub(crate) short_group_rebindings: u64,
     pub(crate) short_group_allocations: u64,
     pub(crate) short_group_rows: u64,

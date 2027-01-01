@@ -415,10 +415,13 @@ impl<'a> RowSet<'a> {
             return Err(failed("short group field domain changed"));
         };
         let slots = &mut slots[..rows];
-        let mapped = if tile.resolve(array, name, dtype, groups, slots) {
+        let key = super::logical_field_from_native_array(array, name)?;
+        #[cfg(feature = "native-plan-observation")]
+        crate::native_physical_observation::short_input(&key, context.memory());
+        let mapped = if tile.resolve(&key, dtype, groups, slots, context)? {
             None
         } else {
-            let batch = Batch::for_short_group(array.clone(), name, context)?;
+            let batch = Batch::for_short_group(array.clone(), key, context)?;
             observe_computation!(group_key_preparations += self.names.len() as u64);
             #[cfg(all(test, debug_assertions))]
             batch.observe_membership_input(&self.names);
