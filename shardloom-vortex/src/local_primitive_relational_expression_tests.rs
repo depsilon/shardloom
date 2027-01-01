@@ -21,20 +21,20 @@ mod dictionary_exposure_tests;
 fn expression(kind: ExpressionKind) -> Expression {
     Expression::new(ExprId::new("test").unwrap(), kind)
 }
-fn col(name: &str) -> Expression {
+pub(super) fn col(name: &str) -> Expression {
     expression(ExpressionKind::Column(ColumnRef::new(name).unwrap()))
 }
-fn lit(value: ScalarValue) -> Expression {
+pub(super) fn lit(value: ScalarValue) -> Expression {
     expression(ExpressionKind::Literal(value))
 }
-fn binary(left: Expression, op: BinaryOp, right: Expression) -> Expression {
+pub(super) fn binary(left: Expression, op: BinaryOp, right: Expression) -> Expression {
     expression(ExpressionKind::Binary {
         left: Box::new(left),
         op,
         right: Box::new(right),
     })
 }
-fn compare(left: Expression, op: ComparisonOp, right: Expression) -> Expression {
+pub(super) fn compare(left: Expression, op: ComparisonOp, right: Expression) -> Expression {
     expression(ExpressionKind::Compare {
         left: Box::new(left),
         op,
@@ -47,13 +47,13 @@ fn unary(op: UnaryOp, expr: Expression) -> Expression {
         expr: Box::new(expr),
     })
 }
-fn function(name: &str, args: Vec<Expression>) -> Expression {
+pub(super) fn function(name: &str, args: Vec<Expression>) -> Expression {
     expression(ExpressionKind::FunctionCall {
         name: name.to_owned(),
         args,
     })
 }
-fn project(
+pub(super) fn project(
     input: VortexRelationalPlan,
     expressions: Vec<(&str, Expression)>,
 ) -> VortexRelationalPlan {

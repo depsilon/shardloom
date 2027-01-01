@@ -16,8 +16,18 @@ use vortex::array::arrays::{
     ChunkedArray, DictArray, Primitive, Struct, struct_::StructArrayExt as _,
 };
 
+#[path = "local_primitive_relational_computation_shape_tests.rs"]
+mod shapes;
+
 const ROWS: i64 = 32_789;
 const TILE: usize = 1024;
+const CONTROLS: [(&str, Option<usize>, bool, bool); 5] = [
+    ("B", None, false, false),
+    ("C", None, true, false),
+    ("D", Some(TILE), true, false),
+    ("E", Some(TILE), true, true),
+    ("F", Some(TILE), false, true),
+];
 
 fn value(row: i64) -> Option<i64> {
     (row % 7 != 0).then_some(row % 97 - 48)
@@ -83,7 +93,7 @@ fn prepare(source: &Fixture) -> PreparedVortexRelational {
 
 fn program(prepared: &PreparedVortexRelational) -> &Program {
     assert!(prepared.batch_sources.is_empty());
-    assert_eq!(prepared.sources.len(), 1);
+    assert!(!prepared.sources.is_empty());
     let PreparedRoot::Bound(root) = &prepared.root else {
         panic!("expected static plan")
     };
@@ -132,13 +142,24 @@ fn check_answer(output: &ArrayRef, ctx: &NativeExecutionContext<'_>) {
     }
 }
 
+type Verify = fn(&ArrayRef, &NativeExecutionContext<'_>);
+
 struct Original {
+    verify: Verify,
     batches: ReservedVec<ArrayRef>,
     output: Budgeted<String>,
     work: serde_json::Value,
 }
 
 fn original(prepared: &PreparedVortexRelational, token: &CancellationToken) -> Result<Original> {
+    collect_original(prepared, token, check_answer)
+}
+
+fn collect_original(
+    prepared: &PreparedVortexRelational,
+    token: &CancellationToken,
+    verify: Verify,
+) -> Result<Original> {
     let spec = program(prepared);
     prepared
         .session
@@ -156,7 +177,7 @@ fn original(prepared: &PreparedVortexRelational, token: &CancellationToken) -> R
                         None,
                         |_, _| Ok(()),
                         &mut |batch| {
-                            check_answer(&batch, ctx);
+                            verify(&batch, ctx);
                             output.append_native(&batch, ctx)
                         },
                     )?
@@ -177,15 +198,28 @@ fn original(prepared: &PreparedVortexRelational, token: &CancellationToken) -> R
                 work["computation"]["aggregate_batches"],
                 batches.values.len()
             );
-            assert_eq!(work["computation"]["publication_rows"], 5);
+            assert_eq!(
+                work["computation"]["publication_rows"],
+                work["computation"]["aggregate_output_rows"]
+            );
+            if spec.groups.is_empty() {
+                assert_eq!(work["computation"]["aggregate_output_rows"], 1);
+                assert_eq!(work["counts"]["finalized_groups"], 0);
+            } else {
+                assert_eq!(
+                    work["computation"]["aggregate_output_rows"],
+                    work["counts"]["finalized_groups"]
+                );
+            }
             assert_eq!(work["computation"]["publication_batches"], 1);
             assert_eq!(
                 work["counts"]["aggregate_value_rows"],
-                (0..ROWS).filter(|r| r % 11 > 2).count()
+                batches.values.iter().map(ArrayRef::len).sum::<usize>()
             );
             assert!(batches.values.len() > 1);
             let output = output.finish()?;
             Ok(Original {
+                verify,
                 batches,
                 output,
                 work,
@@ -207,25 +241,27 @@ impl Tiles {
         flatten: bool,
         ctx: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        let mut batches = ReservedVec::new(ctx.memory())?;
-        let dtype = source[0].dtype();
         let total = source.iter().map(ArrayRef::len).sum::<usize>();
         let count = width.map_or(source.len(), |size| total.div_ceil(size));
         let structure = if width.is_some() {
-            Some(ctx.memory().reserve(
-                2 * crate::native_payload_schema::schema_bytes(dtype, ctx)?
-                    + 128 * (1 + count + source.len()) as u64,
-            )?)
+            Some(Self::structure_credit(source, count, ctx)?)
         } else {
             None
         };
+        let mut batches = ReservedVec::new(ctx.memory())?;
+        let dtype = source[0].dtype();
         let mut push = |array: ArrayRef| {
             ctx.check_cancelled()?;
             let batch = if flatten {
                 let flat = detach_batch(&array, ctx)?;
                 let record = flat.as_opt::<Struct>().expect("flat typed record");
-                for column in 0..2 {
-                    assert!(record.unmasked_field(column).is::<Primitive>());
+                for column in 0..dtype.as_struct_fields_opt().unwrap().nfields() {
+                    let value = record.unmasked_field(column);
+                    assert!(
+                        value.is::<Primitive>()
+                            || crate::native_provider_memory::decimal::Leaf::bind(value)
+                                .is_some_and(|leaf| leaf.buffer_handle().as_host_opt().is_some())
+                    );
                 }
                 flat
             } else {
@@ -255,6 +291,27 @@ impl Tiles {
             _structure: structure,
         })
     }
+
+    fn structure_credit(
+        source: &[ArrayRef],
+        count: usize,
+        ctx: &NativeExecutionContext<'_>,
+    ) -> Result<MemoryLease> {
+        // Follow the native output buffer's schema and offset allowance.
+        // Original chunks, the composite and all its cuts may coexist.
+        let schema = crate::native_payload_schema::schema_bytes(source[0].dtype(), ctx)?;
+        let slots = source
+            .len()
+            .checked_add(count)
+            .and_then(|n| n.checked_add(1))
+            .expect("bounded fixture");
+        let bytes = u64::try_from(slots)
+            .unwrap()
+            .checked_mul(2 * 128)
+            .and_then(|n| n.checked_add(schema.checked_mul(2 * (count as u64 + 1))?))
+            .expect("bounded fixture");
+        ctx.memory().reserve(bytes)
+    }
 }
 
 fn run_held(
@@ -272,7 +329,7 @@ fn run_held(
                 .session
                 .with_admitted_sources_execution(&prepared.sources, ctx, |ctx| {
                     let scope = Scope::enter();
-                    let mut state = program.start(ctx.memory())?;
+                    let mut merged = None;
                     let deliveries = &tiles.batches.values;
                     let rows = deliveries.iter().map(|a| a.len() as u64).sum::<u64>();
                     let mut lanes = 1;
@@ -300,51 +357,87 @@ fn run_held(
                                 Ok(partial)
                             },
                             None,
-                            |partial| state.merge_from(partial, ctx, BATCH_ROWS).map(|_| ()),
+                            |partial| {
+                                if let Some(ref mut state) = merged {
+                                    native_relational_aggregate::Aggregate::merge_from(
+                                        state, partial, ctx, BATCH_ROWS,
+                                    )?;
+                                } else {
+                                    // As in scan_parallel, adopt the first contribution.
+                                    merged = Some(partial);
+                                }
+                                Ok(())
+                            },
                         )?;
                     } else {
                         let _single = ctx.lease_background(ctx.compute_lanes() - 1)?;
+                        let mut state = program.start(ctx.memory())?;
                         for batch in deliveries {
                             state.consume_batch(batch, ctx, BATCH_ROWS, false)?;
                         }
+                        merged = Some(state);
                     }
+                    let state = merged.expect("completed reduction");
                     let mut output = JsonRows::new(ctx.memory(), 1 << 20, true)?;
                     state.finish(ctx, BATCH_ROWS, &mut |batch| {
-                        check_answer(&batch, ctx);
+                        (source.verify)(&batch, ctx);
                         output.append_native(&batch, ctx)
                     })?;
                     assert_eq!(output.finish()?.value(), source.output.value());
                     let mut work = Work::default();
                     ctx.observe_physical(|w| work = *w)?;
                     scope.complete(&mut work);
-                    assert_eq!(work.file_scan.executions, 0);
-                    assert_eq!(
-                        work.counts.workers_completed,
-                        if multi { lanes as u64 } else { 0 }
+                    check_work(
+                        &work,
+                        source,
+                        program,
+                        deliveries.len(),
+                        rows,
+                        if multi { lanes as u64 } else { 0 },
                     );
-                    assert_eq!(work.counts.partial_merges, work.counts.workers_completed);
-                    assert_eq!(work.counts.aggregate_value_rows, rows);
-                    assert_eq!(work.counts.finalized_groups, 5);
-                    let counts = &work.computation;
-                    assert_eq!(counts.aggregate_batches, deliveries.len() as u64);
-                    assert_eq!(
-                        counts.aggregate_states_created,
-                        work.counts.partial_merges + 1
-                    );
-                    assert_eq!(counts.group_ordinal_rows, rows);
-                    assert_eq!(counts.group_key_preparations, counts.aggregate_batches);
-                    assert_eq!(counts.aggregate_output_rows, 5);
-                    assert!(counts.aggregate_numeric_bound_rows >= rows);
-                    assert!(counts.aggregate_numeric_reused_rows >= rows);
-                    if multi {
-                        assert!(work.counts.partial_groups > 5);
-                        assert!(counts.partial_measure_capacity_bytes > 0);
-                        assert!(counts.existing_group_matches > 0);
-                        assert!(counts.merge_mapping_entries > 0);
-                    }
                     Ok(work)
                 })
         })
+}
+
+fn check_work(
+    work: &Work,
+    source: &Original,
+    program: &Program,
+    delivery_count: usize,
+    rows: u64,
+    workers: u64,
+) {
+    assert_eq!(work.file_scan.executions, 0);
+    assert_eq!(work.counts.workers_completed, workers);
+    assert_eq!(
+        work.counts.partial_merges,
+        work.counts.workers_completed.saturating_sub(1)
+    );
+    assert_eq!(work.counts.aggregate_value_rows, rows);
+    assert_eq!(
+        source.work["counts"]["finalized_groups"],
+        work.counts.finalized_groups
+    );
+    let counts = &work.computation;
+    assert_eq!(counts.aggregate_batches, delivery_count as u64);
+    assert_eq!(
+        counts.aggregate_states_created,
+        work.counts.partial_merges + 1
+    );
+    if !program.groups.is_empty() {
+        assert_eq!(counts.group_ordinal_rows, rows);
+        assert_eq!(
+            counts.group_key_preparations,
+            counts.aggregate_batches * program.groups.len() as u64
+        );
+    }
+    assert_eq!(
+        counts.aggregate_output_rows,
+        source.work["computation"]["aggregate_output_rows"]
+            .as_u64()
+            .unwrap()
+    );
 }
 
 #[test]
@@ -359,20 +452,21 @@ fn computation_isolation_same_bound_program_survives_changed_representation_and_
         let saved = &original.batches.values;
         let baseline = prepared.snapshot().reserved_without_source_segment_cache();
         assert!(baseline > before);
+        eprintln!(
+            "computation {encoded} A held={} {}",
+            baseline - before,
+            original.work["computation"]
+        );
         let dictionary = |batch: &ArrayRef| {
             batch
                 .depth_first_traversal()
                 .any(|node| node.is::<vortex::array::arrays::Dict>())
         };
         assert_eq!(saved.iter().any(dictionary), encoded);
+        let rows = (0..ROWS).filter(|r| r % 11 > 2).count() as u64;
+        assert_eq!(original.work["counts"]["aggregate_value_rows"], rows);
         let mut standard = None;
-        for (id, width, flat, multi) in [
-            ("B", None, false, false),
-            ("C", None, true, false),
-            ("D", Some(TILE), true, false),
-            ("E", Some(TILE), true, true),
-            ("F", Some(TILE), false, true),
-        ] {
+        for (id, width, flat, multi) in CONTROLS {
             let tiles = prepared
                 .session
                 .with_native_execution_context(&token, |ctx| {
@@ -396,6 +490,15 @@ fn computation_isolation_same_bound_program_survives_changed_representation_and_
                 prepared.snapshot().reserved_without_source_segment_cache(),
                 baseline
             );
+            let counts = &work.computation;
+            assert!(counts.aggregate_numeric_bound_rows >= rows);
+            assert!(counts.aggregate_numeric_reused_rows >= rows);
+            if multi {
+                assert!(work.counts.partial_groups >= 5);
+                assert!(counts.partial_measure_capacity_bytes > 0);
+                assert!(counts.existing_group_matches > 0);
+                assert!(counts.merge_mapping_entries > 0);
+            }
             if width.is_none() {
                 assert_eq!(
                     original.work["computation"]["group_ordinal_rows"],
@@ -472,6 +575,108 @@ fn computation_isolation_releases_credit_on_denial_cancellation_and_replacement(
         held
     );
     drop(original);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn computation_isolation_uneven_deliveries_keep_one_open_state() {
+    let source = fixture(true);
+    let prepared = prepare(&source);
+    let pool = prepared.session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let original = original(&prepared, &token).unwrap();
+    let held = prepared.snapshot().reserved_without_source_segment_cache();
+    let saved = &original.batches.values;
+    // Empty endpoints, isolated keys, uneven boundaries, many short
+    // deliveries, a single delivery larger than the kernel tile, short tail.
+    let tiles = prepared
+        .session
+        .with_native_execution_context(&token, |ctx| {
+            let mut batches = ReservedVec::new(ctx.memory())?;
+            let credit = Tiles::structure_credit(saved, 36, ctx)?;
+            let all = ChunkedArray::try_new(saved.iter().cloned(), saved[0].dtype().clone())
+                .map_err(vortex_error)?
+                .into_array();
+            let mut start = 0;
+            for end in (0..32).chain([517, all.len() - 1, all.len(), all.len()]) {
+                batches.push(all.slice(start..end).map_err(vortex_error)?)?;
+                start = end;
+            }
+            Ok(Arc::new(Tiles {
+                batches,
+                _structure: Some(credit),
+            }))
+        })
+        .unwrap();
+    for multi in [false, true] {
+        let work = run_held(&prepared, &original, &tiles, multi, &token).unwrap();
+        assert_eq!(work.computation.aggregate_batches, 36);
+        assert_eq!(work.counts.finalized_groups, 5);
+        assert_eq!(work.computation.aggregate_states_created > 1, multi);
+    }
+    drop(tiles);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        held
+    );
+    drop((original, prepared));
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn computation_isolation_late_failure_never_publishes_or_keeps_the_capture() {
+    let source = fixture(false);
+    let prepared = prepare(&source);
+    let pool = prepared.session.shared_memory_pool();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    for cancel in [true, false] {
+        let token = CancellationToken::default();
+        let mut deliveries = 0;
+        let result = prepared
+            .session
+            .with_sources_execution(&prepared.sources, &token, |ctx| {
+                let _single = ctx.lease_background(ctx.compute_lanes() - 1)?;
+                capture::during(program(&prepared), ctx, || {
+                    prepared
+                        .consume_in_context(
+                            ctx,
+                            BATCH_ROWS,
+                            FileScanBatching::Output,
+                            None,
+                            |_, _| Ok(()),
+                            &mut |batch| {
+                                check_answer(&batch, ctx);
+                                deliveries += 1;
+                                if cancel {
+                                    token.cancel();
+                                    Ok(())
+                                } else {
+                                    Err(failed("aggregate control consumer stopped"))
+                                }
+                            },
+                        )?
+                        .finish_file_evidence(ctx)
+                })
+            });
+        let error = result.err().expect("failed completion").to_string();
+        assert_eq!(
+            error.contains("aggregate control consumer stopped"),
+            !cancel
+        );
+        assert_eq!(deliveries, 1);
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+    drop(original(&prepared, &CancellationToken::default()).unwrap());
+    assert_eq!(prepared.snapshot().completed_executions, 1);
     assert_eq!(
         prepared.snapshot().reserved_without_source_segment_cache(),
         before

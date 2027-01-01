@@ -1,6 +1,6 @@
 # Series 5 — Universal execution efficiency
 
-**Queued under item 20, January 1, 2027.** The [phase plan](phased-execution-plan.md#series-5--universal-execution-efficiency)
+**Active under item 20, January 1, 2027.** The [phase plan](phased-execution-plan.md#series-5--universal-execution-efficiency)
 owns the checklist. This plan supersedes the prior Series 5 proposal in full.
 [Series 4](universal-physical-execution-parity-2027-01-01.md) reached shared
 operators and direct aggregation across the declared controls. Series 5 asks
@@ -191,9 +191,9 @@ successful completion.
 **5A decision.** For Q01, Q03, Q12 and Q17 publish the earliest differing
 shared operation, the compared domains, invocation and work counts, resource
 costs and remaining confounders. Reconcile each answer with an independent
-oracle. Select the first subsequent package only when that evidence identifies
-a specific mechanism. Keep unresolved causes open. A difference in elapsed
-time alone cannot select a change.
+oracle. Use the [completed observations](../benchmarks/evidence/shared-computation-2027-01-01/README.md)
+to order the remaining work. Keep unresolved causes open. Preserve each
+shared capability across eligible providers regardless of past timings.
 
 ## 5.3 Representation consumption · P0
 
@@ -426,9 +426,13 @@ Supplemental comparisons cannot change the official decision.
 
 ## 7 Development sequence
 
-Use focused PRs with independent evidence. The letters identify the proposed
-packages. **5A selects what proceeds next.** Later entries describe candidate
-investigations. Defer changes without an attributable opportunity.
+Cover every package in focused PRs. **5A determines the order of work.**
+The goal is one shared computation wherever semantics, coordinates, ownership
+and resources allow it. Establish those requirements at the common owner and
+exercise both qualifying and missing proofs. Avoid parallel implementations
+for individual sources. A past timing, a relative slowdown or the absence of
+a measured gain cannot remove an architectural requirement or decide which
+providers inherit it. Apply the separate performance gate only when authorized.
 
 | PR | Primary controls | Required decision or deliverable |
 | --- | --- | --- |

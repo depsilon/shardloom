@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import csv
 import json
 from pathlib import Path
 import sys
@@ -52,6 +53,59 @@ class QueryEvidenceTests(unittest.TestCase):
         del values["match_frame_rows"]
         with self.assertRaises(ValueError):
             validate_computation(values, 4, 1)
+
+    def test_shared_computation_preserves_certified_execution_and_held_domains(self):
+        evidence = ROOT / "docs" / "benchmarks" / "evidence"
+
+        def read(path, keys):
+            with (evidence / path).open(newline="") as source:
+                rows = list(csv.DictReader(source))
+            indexed = {tuple(row[k] for k in keys): row for row in rows}
+            self.assertEqual(len(indexed), len(rows))
+            return indexed
+
+        keys = ("control", "provider")
+        reference = read("physical-parity-2027-01-01/integrated.csv", keys)
+        completed = read("shared-computation-2027-01-01/completed.csv", keys)
+        held = read("shared-computation-2027-01-01/held.csv", ("input", "control"))
+        self.assertEqual(len(completed), 112)
+        self.assertEqual(completed.keys(), reference.keys())
+        shapes = ("primitive", "dictionary", "grouped", "joined", "scalar")
+        self.assertEqual(set(held), {(s, i) for s in shapes for i in "ABCDEF"})
+        fields = set(held["primitive", "A"]) - {"input", "control", "incremental_reserved_bytes"}
+        self.assertEqual(len(fields), 54)
+
+        def counts(row):
+            return {k: int(row[k]) for k in fields}
+
+        for key, row in completed.items():
+            validate_computation(counts(row), int(row["output_rows"]), int(row["relational_output_batches"]))
+            prior = reference[key]
+            for name in ("delivered_scan_rows", "join_direct_aggregate_aggregate_rows",
+                         "join_direct_aggregate_validated_cells", "native_input_replay_rows",
+                         "relational_output_batches", "output_rows"):
+                self.assertEqual(row[name], prior[name], (key, name))
+            for name in ("aggregate_value_rows", "finalized_groups", "partial_merges",
+                         "ordinary_join_rows", "retained_build_rows", "workers_completed"):
+                self.assertEqual(row[name], prior["counts." + name], (key, name))
+        for shape in shapes:
+            a, b, c, d, e, f = [counts(held[shape, i]) for i in "ABCDEF"]
+            self.assertEqual(b, c)
+            self.assertEqual(e, f)
+            self.assertEqual(a["aggregate_batches"], b["aggregate_batches"])
+            self.assertEqual(d["aggregate_batches"], e["aggregate_batches"])
+            self.assertEqual(a["publication_rows"], a["aggregate_output_rows"])
+            for row in (a, b, c, d, e, f):
+                self.assertEqual(row["group_ordinal_rows"], a["group_ordinal_rows"])
+                self.assertEqual(row["aggregate_output_rows"], a["aggregate_output_rows"])
+                self.assertEqual(row["decimal_block_values"] + row["decimal_sequential_adds"],
+                                 a["decimal_block_values"] + a["decimal_sequential_adds"])
+            for row in (b, c, d, e, f):
+                self.assertEqual(row["expression_results"], 0)
+                self.assertEqual(row["publication_batches"], 0)
+            self.assertEqual((d["aggregate_states_created"], e["aggregate_states_created"]), (1, 4))
+        for control in "ABCDEF":
+            self.assertEqual(counts(held["primitive", control]), counts(held["dictionary", control]))
 
     def test_unsafe_or_ambiguous_preparation_cannot_be_certified(self):
         good = {"status": "success", "fallback": {"attempted": False, "allowed": False, "engine": None},

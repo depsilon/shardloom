@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Start with the [Series 5 computation controls](#series-5--universal-execution-efficiency) under the existing measurement pause. | Attribute differences to a shared operation before choosing a change. G223 remains the performance reference. The 90% goal stays open. |
+| 1. Shared analytical work | Continue [Series 5](#series-5--universal-execution-efficiency) with 5B after the computation controls. | Give equivalent admitted inputs the same computation. G223 remains the performance reference. The 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -299,7 +299,7 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
 
 - [ ] **Item 20 · Series 5. Establish efficient shared computation across equivalent inputs.**
   - Execution checklist:
-    - [ ] **5A · First decision.** Classify the six computation boundaries and compare controls A–F on Q01, Q03, Q12 and Q17. Record actual worker-merged work, first differences, refusals and the next justified package.
+    - [x] **5A · First decision.** [Six boundaries, four installed comparisons and 30 held controls](../benchmarks/evidence/shared-computation-2027-01-01/README.md). Replaying Q03 as joined arrays would replace the checked position consumer. Keep the direct proof and the refusal.
     - [ ] **5B.** Check cross-delivery tiling and representation choices on Q01 and `volume_by_day`.
     - [ ] **5C.** Isolate expression preparation, arithmetic passes and legal fusion on Q01, Q06 and Q14.
     - [ ] **5D.** Reconcile aggregate partitions, partial groups, merging and state locality on Q03, Q13 and `high_group`.
@@ -307,8 +307,11 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
     - [ ] **5F.** Distinguish computational parallelism from acquisition under live grants on Q03, Q09 and `fanout5`.
     - [ ] **5G.** Trace Q17 and Q18 through physical visits, compatible reuse and final owner release.
     - [ ] **5H.** Record integrated correctness, architectural eligibility, computational equivalence, efficiency evidence, cross-workload controls and remaining limitations. Keep performance acceptance separate and paused.
-  - **Sequence.** 5A is queued. Use its evidence to order or defer 5B–5G.
-    Do not implement speculative mechanisms. Record each disposition in the
+  - **Sequence.** Start 5B with decimal inputs and grouping across deliveries.
+    Cover all packages through 5H. Use the
+    [shared computation observations](../benchmarks/evidence/shared-computation-2027-01-01/README.md)
+    to order 5B–5G. Timing does not determine scope or eligibility.
+    Record shared behavior, ownership constraints and actual execution in the
     [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
   - **ShardLoom technique review:** Keep metadata-first completion and the
     Vortex-native plan shared by SQL, DataFrame, typed, workflow and CLI
