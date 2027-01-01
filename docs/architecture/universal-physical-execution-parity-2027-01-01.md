@@ -909,6 +909,60 @@ also substitutes MAX for SUM. All four readers report the measure refusal,
 then account for the 48 ordinary grouping rows. Both results are computed
 independently from the input lines.
 
+#### Scope, publication and recovery
+
+The [scan record](../benchmarks/evidence/physical-parity-2027-01-01/README.md#direct-vortex-scan-lifecycle)
+covers 22 analytical and six operator controls. All 66 analytical scan
+preparations reused their projection. The existing scheduler keeps decoder
+tasks, delivered batches, retained owners and acknowledgments separate.
+The observations give no reason to rebind per page or change lane grants.
+
+* [Complete preparation](../../shardloom-vortex/src/universal_format_io/demanded/complete.rs)
+  binds an ordered region producer, continuation policy and profile scope
+  from the held reader. A profile can come from held metadata, discovery
+  or the first live frame. Only a private, independently credited buffer
+  can cross the corresponding ownership boundary. Public or foreign
+  allocations still require the validated copy. ORC stripes and IPC
+  messages do not confer the Parquet region producer's contract.
+* [Receipt tests](../../shardloom-vortex/src/universal_format_io/demanded/admission_tests.rs)
+  replace the input with identical bytes or cancel after EOF and before
+  publication. Parquet, ORC, IPC file and stream, Avro, CSV and TSV reject
+  both cases. Fresh preparation succeeds, reads zero artifact bytes for
+  the existing digest, drops the held identity and returns pool credit.
+  [Coverage controls](../../shardloom-vortex/src/universal_format_io/demanded/coverage_tests.rs)
+  require compatible complete intervals before adding missing fields.
+  Repeated consumers of a declared external producer keep one start.
+* [Writer observations](../../shardloom-vortex/src/writer_physical/prefix.rs)
+  keep up to 1,024 logical positions including NULLs. The final length
+  determines both halves. Destination requests share one compatible
+  observation. A prefix cannot authorize the native complete-domain
+  decision for a longer chunk. Native and compatibility writers retain
+  their own schema, encoding and publication requirements.
+* [Streaming checks](../../python/tests/test_native_output_window_binding.py)
+  cover requested delivery, refusal, terminal validation and retained
+  aliases. The CLI, native runtime and Python adapter use the typed
+  consumer. No in-tree Rust caller needs a second Boolean entry point.
+  The two FIFO credits still cap each batch at 2 MiB and the window at
+  4 MiB. Only the last alias releases the backing lease.
+
+### 4E integrated refusal review
+
+The installed controls expose a common refusal on Q10 and different
+build obligations on Q18. Before changing admission, identify the domain
+that fails. A parent with multiple encodings or a truncated traversal
+cannot establish which child failed. Keep this inspection in the
+observation build and use the worker completion merge.
+
+Vortex 0.97.0 [take](../../vendor/vortex-array/src/array/erased.rs)
+can retain an entire input behind dictionary codes. Its physical label
+domain may exceed the selected population. Test referenced coordinates
+against the full domain, including repetitions, NULLs and a final invalid
+code. Preserve `KeyColumn`, the original owner, logical validation and the
+ordinary execution contract where the proof or credit is missing.
+The [shared dictionary checks](../../shardloom-vortex/src/local_primitives/native_payload_dictionary_codes.rs)
+own code bounds. A text reference bitmap cannot bound all integer gathers.
+Account for any temporary decoding at the underlying extent.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

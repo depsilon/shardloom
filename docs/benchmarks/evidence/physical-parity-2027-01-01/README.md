@@ -145,3 +145,46 @@ The [independent message reader](../../../../shardloom-vortex/src/universal_form
 is confined to tests. It binds a physical operation through normal preparation
 and reaches the shared selection, final source verification and certificate.
 A cancelled key phase and a late payload error cannot restart the reader.
+
+## Direct Vortex scan lifecycle
+
+[Scan observations](scans.csv) pair completed relational page tasks with
+the file reader's segment, storage and encoded comparison counters. The
+installed observation library from `90627bee1` had SHA-256
+`62aadd24f6e85a2e116d23c88f9f89d1ec131563e5c608cd085b327eae8b4025`.
+It passed the 112 analytical and operator comparisons and the 280 ranked
+reads after the signed ORC guards and writer changes. The 22 direct Vortex
+requests give the following totals.
+
+| Observation | Count |
+| --- | ---: |
+| Relational scan preparations | 66 |
+| Existing projection bindings reused | 66 |
+| Projection bindings constructed in the scan | 0 |
+| Existing predicate bindings reused | 21 |
+| Predicate bindings constructed in the scan | 14 |
+| Completed page tasks | 14,461 |
+| Tasks with a predicate | 7,051 |
+| Tasks returning no array | 2 |
+| Requested rows | 118,054,750 |
+| Delivered rows | 79,135,967 |
+
+The two empty tasks occurred in Q11. Q03 reused three projections and
+three predicates across 761 tasks. Its largest delivered batch had 4,772
+rows. The largest underlying extent visible through those arrays was
+8,192 rows. The `output_` columns describe maxima per returned domain
+and unions of representation, type, width and validity bits. Physical
+buffers hidden by an upstream decoder remain unknown. Q03's 6,193 segment
+requests and 3,768 completed storage requests have different units from
+the 761 page tasks.
+
+Comparison dispatch includes 242 bit-packed calls over 1,930,428 operands
+and 13,800 frame-of-reference calls over 69,552,720 operands. Several
+predicates can touch the same row. Neither counter establishes a unique
+population. These results show no repeated projection construction per
+page that would justify changing the bounded reader lifecycle.
+
+The last six rows cover the operator controls. Three prepared scans
+completed 15 page tasks. The wide sum used metadata. Lookup and wide
+Top-K used other physical access paths. Their storage reads remain visible
+even though those operations issued no relational page tasks.

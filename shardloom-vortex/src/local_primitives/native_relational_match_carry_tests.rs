@@ -147,7 +147,20 @@ fn carried_domains_prove_decimal_precision_only_for_complete_immutable_keys() {
                 ctx,
                 |i| Ok(Some(i)),
             )?;
-            partial.column(0)?.validate_hidden(&selected, false, ctx)?;
+            let hidden = partial.column(0)?;
+            hidden.validate_hidden(&selected, true, ctx)?;
+            // The same owner and initial coordinates do not prove the added row.
+            let wider = crate::local_primitives::native_local_selection::Take::indexed(
+                4,
+                3,
+                false,
+                ctx,
+                |i| Ok(Some([0, 1, 3][i])),
+            )?;
+            let error = hidden.validate_hidden(&wider, true, ctx).unwrap_err();
+            assert!(error.to_string().contains("precision"), "{error}");
+            assert!(partial.validated(0, 4).is_none());
+            hidden.validate_hidden(&selected, false, ctx)?;
 
             let mut exact = source(&[valid, column(17)], ctx)?;
             assert!(!exact.carry_key(0, 3, ctx)?);
@@ -167,6 +180,7 @@ fn carried_domains_prove_decimal_precision_only_for_complete_immutable_keys() {
             Ok(())
         })
         .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]

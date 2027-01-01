@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, execution lifecycle 4D
+
+The [lifecycle checks](universal-physical-execution-parity-2027-01-01.md#4d-scan-and-lifecycle-review)
+cover 28 completed direct scans and operator controls. The writer now
+returns excess conversion credit without releasing buffered rows or
+footer state. All 135 output files reopened under the three grants.
+Seven complete-reader forms rejected cancellation and generation changes
+before publication and released their owners. Typed delivery retains the
+two-credit contract. No performance decision was made.
+
 ### January 1, 2027 — item 20, physical reader parity 4C
 
 The [ranked controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
