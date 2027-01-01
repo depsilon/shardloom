@@ -245,6 +245,53 @@ fn check_batch(
     }
 }
 
+fn verify_execution(
+    prepared: &PreparedVortexRelational,
+    single: bool,
+    mut verify: impl FnMut(&ArrayRef, &NativeExecutionContext<'_>),
+) -> serde_json::Value {
+    let token = CancellationToken::default();
+    let mut publications = 0;
+    let execution = prepared
+        .session
+        .with_sources_execution(&prepared.sources, &token, |ctx| {
+            let _single = single
+                .then(|| ctx.lease_background(ctx.compute_lanes() - 1))
+                .transpose()?;
+            prepared
+                .consume_in_context(
+                    ctx,
+                    BATCH_ROWS,
+                    FileScanBatching::Output,
+                    None,
+                    |_, _| Ok(()),
+                    &mut |batch| {
+                        verify(&batch, ctx);
+                        publications += 1;
+                        Ok(())
+                    },
+                )?
+                .finish_file_evidence(ctx)
+        })
+        .unwrap();
+    assert_eq!(publications, 1);
+    let certificate = &execution.native_io_certificate;
+    assert!(certificate.is_certified());
+    assert!(!certificate.fallback_attempted);
+    assert!(!certificate.side_effects.fallback_execution_allowed);
+    let work: serde_json::Value = serde_json::from_str(
+        certificate
+            .source_pushdown_report
+            .proof_basis
+            .split_ascii_whitespace()
+            .find_map(|token| token.strip_prefix("native_completed_v1="))
+            .unwrap(),
+    )
+    .unwrap();
+
+    work
+}
+
 #[test]
 fn computation_expression_stages_keep_source_order_and_match_independent_values() {
     let fixture = order_lines();
@@ -259,42 +306,9 @@ fn computation_expression_stages_keep_source_order_and_match_independent_values(
         let prepared = prepare_relational(&stage_plan(&fixture, stage), policy()).unwrap();
         let pool = prepared.session.shared_memory_pool();
         let before = prepared.snapshot().reserved_without_source_segment_cache();
-        let token = CancellationToken::default();
-        let mut publications = 0;
-        let execution = prepared
-            .session
-            .with_sources_execution(&prepared.sources, &token, |ctx| {
-                let _single = ctx.lease_background(ctx.compute_lanes() - 1)?;
-                prepared
-                    .consume_in_context(
-                        ctx,
-                        BATCH_ROWS,
-                        FileScanBatching::Output,
-                        None,
-                        |_, _| Ok(()),
-                        &mut |batch| {
-                            check_batch(&batch, stage, &groups, ctx);
-                            publications += 1;
-                            Ok(())
-                        },
-                    )?
-                    .finish_file_evidence(ctx)
-            })
-            .unwrap();
-        assert_eq!(publications, 1);
-        let certificate = &execution.native_io_certificate;
-        assert!(certificate.is_certified());
-        assert!(!certificate.fallback_attempted);
-        assert!(!certificate.side_effects.fallback_execution_allowed);
-        let work: serde_json::Value = serde_json::from_str(
-            certificate
-                .source_pushdown_report
-                .proof_basis
-                .split_ascii_whitespace()
-                .find_map(|token| token.strip_prefix("native_completed_v1="))
-                .unwrap(),
-        )
-        .unwrap();
+        let work = verify_execution(&prepared, true, |batch, ctx| {
+            check_batch(batch, stage, &groups, ctx);
+        });
         assert_eq!(
             work["computation"]["aggregate_output_rows"].as_u64(),
             Some(u64::try_from(groups.len()).unwrap())
@@ -334,7 +348,6 @@ fn computation_expression_stages_keep_source_order_and_match_independent_values(
         if stage >= 2 {
             assert_eq!(work["counts"]["aggregate_value_rows"], filtered_rows);
         }
-        drop(execution);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
             before
@@ -403,28 +416,40 @@ fn computation_scalar_and_conditional_totals_keep_separate_selection_domains() {
     ] {
         let input = project(selected(&fixture), columns);
         let plan = aggregate(input, &[], measures);
-        let prepared = prepare_relational(&plan, policy()).unwrap();
-        let pool = prepared.session.shared_memory_pool();
-        let initial = prepared.snapshot().reserved_without_source_segment_cache();
-        let original = collect_original(&prepared, &CancellationToken::default(), verify).unwrap();
-        let c = &original.work["computation"];
-        let rows = original.work["counts"]["aggregate_value_rows"]
-            .as_u64()
-            .unwrap();
-        if name == "product" {
-            assert_eq!(c["expression_decimal_rows"], rows);
-            assert_eq!(c["expression_decimal_tile_rows"], 0);
-        } else {
-            let small = (0..ROWS).filter(|r| (3..6).contains(&(r % 11))).count() as u64;
-            assert_eq!(c["expression_decimal_tile_rows"], rows + small);
-            assert_eq!(c["expression_decimal_rows"], 2 * (rows + small));
+        for workers in [1, 4] {
+            let mut policy =
+                VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(workers, 1).unwrap();
+            policy.resource_envelope.memory_budget_bytes = 64 << 20;
+            let prepared = prepare_relational(&plan, policy).unwrap();
+            let pool = prepared.session.shared_memory_pool();
+            let initial = prepared.snapshot().reserved_without_source_segment_cache();
+            let work = verify_execution(&prepared, false, verify);
+            let c = &work["computation"];
+            let rows = (0..ROWS).filter(|r| r % 11 > 2).count() as u64;
+            assert_eq!(work["counts"]["aggregate_value_rows"], rows);
+            if name == "product" {
+                assert_eq!(c["expression_decimal_rows"], rows);
+                assert_eq!(c["expression_decimal_direct_rows"], rows);
+                assert_eq!(c["expression_decimal_tile_rows"], 0);
+                assert_eq!(c["aggregate_value_preparations"], 0);
+                assert_eq!(c["numeric_arrays_built"], 0);
+                assert_eq!(c["numeric_value_bytes_built"], 0);
+                assert_eq!(c["decimal_block_rows"], rows);
+                if workers == 1 {
+                    assert_eq!(c["aggregate_range_rows"], 0);
+                }
+            } else {
+                let small = (0..ROWS).filter(|r| (3..6).contains(&(r % 11))).count() as u64;
+                assert_eq!(c["expression_decimal_direct_rows"], 0);
+                assert_eq!(c["expression_decimal_tile_rows"], rows + small);
+                assert_eq!(c["expression_decimal_rows"], 2 * (rows + small));
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+            drop(prepared);
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
         }
-        drop(original);
-        assert_eq!(
-            prepared.snapshot().reserved_without_source_segment_cache(),
-            initial
-        );
-        drop(prepared);
-        assert_eq!(pool.snapshot().reserved_bytes, 0);
     }
 }

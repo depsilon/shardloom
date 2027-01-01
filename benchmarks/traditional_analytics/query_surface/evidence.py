@@ -42,7 +42,9 @@ COMPUTATION_V2_FIELDS = COMPUTATION_V1_FIELDS | frozenset("""
     short_group_dictionary_rows short_group_rebindings short_group_allocations
     short_group_rows short_group_hits short_group_tiles
 """.split())
-COMPUTATION_FIELDS = COMPUTATION_V2_FIELDS | {"expression_decimal_tile_rows"}
+COMPUTATION_FIELDS = COMPUTATION_V2_FIELDS | {
+    "expression_decimal_tile_rows", "expression_decimal_direct_rows",
+}
 
 
 def validate_computation(values, output_rows, output_batches, *, schema=COMPUTATION_SCHEMA):
@@ -65,8 +67,10 @@ def validate_computation(values, output_rows, output_batches, *, schema=COMPUTAT
         raise ValueError("publication differs from completed output")
     if schema == COMPUTATION_SCHEMA:
         tiled = values["expression_decimal_tile_rows"]
-        if tiled > values["expression_decimal_literal_rows"] or 2 * tiled > values["expression_decimal_rows"]:
-            raise ValueError("inconsistent decimal tile population")
+        direct = values["expression_decimal_direct_rows"]
+        if (tiled > values["expression_decimal_literal_rows"]
+                or 2 * tiled + direct > values["expression_decimal_rows"]):
+            raise ValueError("inconsistent decimal tile or direct reduction population")
     if schema != "computation-v1":
         if not (values["short_group_dictionary_rows"] <= values["short_group_direct_rows"]
                 and values["short_group_direct_rows"] + values["short_group_prepared_rows"]

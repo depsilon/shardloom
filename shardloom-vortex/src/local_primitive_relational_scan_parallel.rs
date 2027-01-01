@@ -1038,10 +1038,15 @@ pub(super) fn run_parallel_aggregate(
     if matches!(chain.source, ScanSource::Batch { .. }) && !spec.mergeable {
         return Ok(None);
     }
-    let Some(admitted) = chain.admit_reduction(prepared, context, metrics, spec)? else {
+    let Some(mut admitted) = chain.admit_reduction(prepared, context, metrics, spec)? else {
         return Ok(None);
     };
     if spec.mergeable {
+        let projection = if domain.is_none() && !count_partial {
+            admitted.transforms.take_decimal_projection(spec)
+        } else {
+            None
+        };
         // Only a plain scan has a population estimate in the domain being
         // grouped. Never lend an upstream population to a selective operator.
         let unfiltered = domain.is_none()
@@ -1075,6 +1080,13 @@ pub(super) fn run_parallel_aggregate(
                     else {
                         return Ok(());
                     };
+                    if let Some(expressions) = &projection {
+                        observe_computation!(
+                            aggregate_range_deliveries += 1,
+                            aggregate_range_rows += array.len() as u64
+                        );
+                        return state.consume_decimal_projection(&expressions[0], &array, context);
+                    }
                     state.consume_range_batch(
                         &array,
                         context,

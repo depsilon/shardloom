@@ -278,6 +278,80 @@ pub(super) fn with_literal(
     .map(Some)
 }
 
+/// Typed input access is shared by the result builder and the exact
+/// reduction. Both readers run before NULL propagation for every row.
+pub(in crate::local_primitives) struct Pair<'a> {
+    left: Operand<'a>,
+    right: Operand<'a>,
+    domains: (&'a DType, &'a DType),
+    arithmetic: &'a Arithmetic,
+}
+
+impl Pair<'_> {
+    #[inline]
+    pub(in crate::local_primitives) fn coefficient(&self, row: usize) -> Result<Option<i128>> {
+        let (Some(x), Some(y)) = (self.left.read(row)?, self.right.read(row)?) else {
+            return Ok(None);
+        };
+        self.arithmetic.checked(self.domains, x, y).map(Some)
+    }
+
+    fn record(&self, _rows: usize) {
+        if self.arithmetic.bounded_product {
+            observe_computation!(also_debug; expression_bounded_product_rows += _rows as u64);
+        }
+    }
+}
+
+impl super::Expression {
+    /// Only the final, single-use expression is elided. Every child retains
+    /// its original array and evaluation domain. Never cross a lazy branch,
+    /// a reused projection slot or a coercion.
+    pub(in crate::local_primitives) fn admits_decimal_pair(&self) -> bool {
+        let super::Kind::Binary(left, _, right) = &self.kind else {
+            return false;
+        };
+        let column = |child: &Self| {
+            matches!(child.kind, super::Kind::Column(_))
+                && matches!(child.dtype, DType::Decimal(d, _) if crate::native_payload_schema::admitted_decimal(d))
+                && (!child.dtype.is_nullable() || self.dtype.is_nullable())
+        };
+        self.decimal_program().is_some()
+            && !self.has_descendant_reuse()
+            && column(left)
+            && column(right)
+    }
+
+    pub(in crate::local_primitives) fn with_decimal_pair<T>(
+        &self,
+        input: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        consume: impl FnOnce(Pair<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let (super::Kind::Binary(left, _, right), Some(program)) =
+            (&self.kind, self.decimal_program())
+        else {
+            return Err(super::failed(
+                "direct decimal expression lost its bound program",
+            ));
+        };
+        let lhs = super::keys(&left.evaluate(input, context)?, context)?;
+        let rhs = super::keys(&right.evaluate(input, context)?, context)?;
+        let pair = Pair {
+            left: Operand::for_expression(&lhs, &left.dtype),
+            right: Operand::for_expression(&rhs, &right.dtype),
+            domains: (&left.dtype, &right.dtype),
+            arithmetic: &program.arithmetic,
+        };
+        pair.record(input.len());
+        let result = consume(pair)?;
+        context.check_cancelled()?;
+        observe_computation!(expression_decimal_passes += 1);
+        observe_computation!(also_debug; expression_decimal_rows += input.len() as u64, expression_decimal_direct_rows += input.len() as u64);
+        Ok(result)
+    }
+}
+
 pub(super) fn binary(
     (left, lhs): (&KeyColumn, &DType),
     program: &Program,
@@ -292,19 +366,14 @@ pub(super) fn binary(
     let (Some(a), Some(b)) = (Operand::bind(left, lhs), Operand::bind(right, rhs)) else {
         return Ok(None);
     };
-    let arithmetic = &program.arithmetic;
-    if arithmetic.bounded_product {
-        observe_computation!(also_debug; expression_bounded_product_rows += rows as u64);
-    }
-    emit(dtype, rows, context, |row| {
-        // Both readers validate the declared coefficients in encounter
-        // order, even beside a NULL. A bounded product fits i128 exactly.
-        let (Some(x), Some(y)) = (a.read(row)?, b.read(row)?) else {
-            return Ok(None);
-        };
-        arithmetic.checked((lhs, rhs), x, y).map(Some)
-    })
-    .map(Some)
+    let pair = Pair {
+        left: a,
+        right: b,
+        domains: (lhs, rhs),
+        arithmetic: &program.arithmetic,
+    };
+    pair.record(rows);
+    emit(dtype, rows, context, |row| pair.coefficient(row)).map(Some)
 }
 
 impl Arithmetic {

@@ -2509,6 +2509,37 @@ impl PreparedVortexRelational {
         metrics.record_unary(usage.items, usage.all_input_retained)
     }
 
+    /// Producers with an existing direct state transfer take precedence
+    /// over scan transforms and the ordinary projected input path.
+    fn reduce_producer(
+        &self,
+        input: &Node,
+        spec: &native_relational_aggregate::Program,
+        count_partial: bool,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+    ) -> Result<Option<native_relational_aggregate::Aggregate<'static>>> {
+        if !count_partial
+            && let NodeKind::Unary {
+                input: source,
+                operation,
+            } = &input.kind
+            && let Some((aggregate, rows)) =
+                operation.consume_list_groups(spec, context, batch_rows, |accept| {
+                    self.run(source, context, metrics, batch_rows, None, accept)
+                })?
+        {
+            let usage = super::prepared_unary::StateUsage::default();
+            metrics.last_unary.set(Some((usage, rows)));
+            metrics.record_unary(usage.items, usage.all_input_retained)?;
+            return Ok(Some(aggregate));
+        }
+        join_aggregate::Plan::admit(input, spec, context)?
+            .map(|plan| plan.run(self, spec, context, metrics, batch_rows, count_partial))
+            .transpose()
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn run_aggregate_node(
@@ -2573,25 +2604,10 @@ impl PreparedVortexRelational {
             )
         };
         if direct {
-            if !count_partial
-                && let NodeKind::Unary {
-                    input: source,
-                    operation,
-                } = &input.kind
-                && let Some((aggregate, rows)) =
-                    operation.consume_list_groups(spec, context, batch_rows, |accept| {
-                        self.run(source, context, metrics, batch_rows, None, accept)
-                    })?
+            if let Some(state) =
+                self.reduce_producer(input, spec, count_partial, context, metrics, batch_rows)?
             {
-                let usage = super::prepared_unary::StateUsage::default();
-                metrics.last_unary.set(Some((usage, rows)));
-                metrics.record_unary(usage.items, usage.all_input_retained)?;
-                return finish(aggregate);
-            }
-            if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
-                let aggregate =
-                    plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
-                return finish(aggregate);
+                return finish(state);
             }
             if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
                 self,
@@ -2614,6 +2630,20 @@ impl PreparedVortexRelational {
             }
         }
         let mut aggregate = spec.start(context.memory())?;
+        if direct
+            && !count_partial
+            && domain.is_none()
+            && self.reduce_decimal_input(
+                input,
+                spec,
+                context,
+                metrics,
+                input_rows,
+                &mut aggregate,
+            )?
+        {
+            return finish(aggregate);
+        }
         metrics.with_ordered_input(input, direct && domain.is_none() && !spec.mergeable, || {
             produce(&mut |array| {
                 let Some(array) = group_domain::select(domain, array, context)? else {

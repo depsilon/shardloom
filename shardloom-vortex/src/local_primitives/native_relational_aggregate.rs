@@ -1117,13 +1117,17 @@ impl<'a> Aggregate<'a> {
         self.consume_inner(array, context, batch_rows, true)?;
         #[cfg(all(test, feature = "native-plan-observation", feature = "vortex-write"))]
         capture::completed(&self.spec, array, context)?;
+        Self::record_delivery(array.len(), context)
+    }
+
+    fn record_delivery(rows: usize, context: &NativeExecutionContext<'_>) -> Result<()> {
+        #[cfg(not(feature = "native-plan-observation"))]
+        let _ = (rows, context);
         observe_computation!(aggregate_batches += 1);
         #[cfg(feature = "native-plan-observation")]
         context.observe_physical(|work| {
-            work.counts.aggregate_value_rows = work
-                .counts
-                .aggregate_value_rows
-                .saturating_add(array.len() as u64);
+            work.counts.aggregate_value_rows =
+                work.counts.aggregate_value_rows.saturating_add(rows as u64);
         })?;
         Ok(())
     }

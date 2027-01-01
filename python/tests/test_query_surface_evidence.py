@@ -90,6 +90,11 @@ class QueryEvidenceTests(unittest.TestCase):
                            ("expression_decimal_tile_rows", 258)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate_computation(values | {key: value}, 0, 1)
+        direct = values | dict(expression_decimal_rows=515, expression_decimal_direct_rows=1)
+        validate_computation(direct, 0, 1)
+        with self.assertRaises(ValueError):
+            validate_computation(values | {"expression_decimal_direct_rows": 1}, 0, 1)
+        del values["expression_decimal_direct_rows"]
         del values["expression_decimal_tile_rows"]
         with self.assertRaises(ValueError):
             validate_computation(values, 0, 1)

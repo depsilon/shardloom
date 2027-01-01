@@ -301,6 +301,7 @@ pub(crate) struct Counts {
     pub(crate) expression_decimal_rows: u64,
     pub(crate) expression_decimal_literal_rows: u64,
     pub(crate) expression_decimal_tile_rows: u64,
+    pub(crate) expression_decimal_direct_rows: u64,
     pub(crate) expression_bounded_product_rows: u64,
     pub(crate) expression_literal_key_rows: u64,
     pub(crate) expression_numeric_binary_batches: u64,

@@ -85,6 +85,31 @@ impl PipelineStage {
 }
 
 impl Node {
+    /// Only detach the last project. A prefix, including any filter,
+    /// observation or ordered stage, still executes exactly once.
+    fn terminal_decimal_projection(
+        &self,
+        spec: &super::native_relational_aggregate::Program,
+    ) -> Option<(
+        &Self,
+        &[PipelineStage],
+        &native_relational_expression::Expression,
+    )> {
+        let (source, prefix, fields, expressions) = match &self.kind {
+            NodeKind::Project { input, expressions } => (input, &[][..], &self.fields, expressions),
+            NodeKind::Pipeline { input, stages } => {
+                let (last, prefix) = stages.split_last()?;
+                let PipelineKind::Project(expressions) = &last.kind else {
+                    return None;
+                };
+                (input, prefix, &last.fields, expressions)
+            }
+            _ => return None,
+        };
+        spec.admits_decimal_projection(fields, expressions)
+            .then(|| (source.as_ref(), prefix, &expressions[0]))
+    }
+
     /// Direct field selections preserve the producer's value-validation scope.
     pub(super) fn before_column_projections(&self) -> &Self {
         let mut node = self;
@@ -101,6 +126,37 @@ impl Node {
 }
 
 impl PreparedVortexRelational {
+    pub(super) fn reduce_decimal_input(
+        &self,
+        input: &Node,
+        spec: &super::native_relational_aggregate::Program,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        aggregate: &mut super::native_relational_aggregate::Aggregate<'_>,
+    ) -> Result<bool> {
+        let Some((source, prefix, expression)) = input.terminal_decimal_projection(spec) else {
+            return Ok(false);
+        };
+        let mut reduce =
+            |array: ArrayRef| aggregate.consume_decimal_projection(expression, &array, context);
+        if prefix.is_empty() {
+            self.run(source, context, metrics, batch_rows, None, &mut reduce)?;
+        } else {
+            self.run_pipeline(
+                source,
+                prefix,
+                context,
+                metrics,
+                batch_rows,
+                None,
+                &[],
+                &mut reduce,
+            )?;
+        }
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_transform(
         &self,
