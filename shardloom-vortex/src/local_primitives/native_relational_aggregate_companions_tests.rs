@@ -66,6 +66,70 @@ fn integer_companions_keep_star_nullable_and_independent_counts_in_both_orders()
 }
 
 #[test]
+fn grouped_star_and_additive_share_the_prepared_logical_domain_across_wrappers() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let labels = PrimitiveArray::from_option_iter([None, Some(-7i32), Some(90), Some(3)])
+                .into_array();
+            let ids = PrimitiveArray::from_iter((0..2055).map(|i| u8::try_from(i % 4).unwrap()))
+                .into_array();
+            let dict = DictArray::try_new(ids, labels).unwrap().into_array();
+            let encoded = batch(&dict, 17);
+            let wrapped = ChunkedArray::try_new(
+                vec![
+                    encoded.slice(0..307).unwrap(),
+                    encoded.slice(307..2055).unwrap(),
+                ],
+                encoded.dtype().clone(),
+            )
+            .unwrap()
+            .into_array();
+            for source in [&encoded, &wrapped, &wrapped.slice(3..2053).unwrap()] {
+                for (order, star) in [
+                    ([Function::Avg, Function::Count], true),
+                    ([Function::Count, Function::Sum], true),
+                    ([Function::Sum, Function::Count], false),
+                ] {
+                    let mut spec = binding(&dict, &order);
+                    if star {
+                        let count = spec
+                            .measures
+                            .iter_mut()
+                            .find(|m| m.function == Function::Count)
+                            .unwrap();
+                        count.column = None;
+                        count.input_ptype = None;
+                    }
+                    let mut expected = Aggregate::new(&spec, ctx.memory())?;
+                    expected.specialize = false;
+                    expected.consume(source, ctx, 128)?;
+                    let mut actual = Aggregate::new(&spec, ctx.memory())?;
+                    #[cfg(debug_assertions)]
+                    let observation = Session::start();
+                    actual.consume(source, ctx, 128)?;
+                    #[cfg(debug_assertions)]
+                    {
+                        let work = observation.finish();
+                        assert_eq!(
+                            work.grouped_additive_rows,
+                            if star { source.len() as u64 } else { 0 }
+                        );
+                        assert_eq!(work.aggregate_value_preparations, 1);
+                    }
+                    assert_aggregate(&actual, &expected);
+                    assert_eq!(results(&actual, ctx)?, results(&expected, ctx)?);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn incompatible_count_domains_filters_and_float_obligations_keep_measure_order() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();

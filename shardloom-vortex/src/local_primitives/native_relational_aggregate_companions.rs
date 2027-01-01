@@ -1,8 +1,10 @@
 //! A single exact signed or unsigned total with one or more equal count
 //! domains. The existing typed pages remain independently mergeable. Use
-//! the original ordered measure loop if even one operation can fail.
+//! the original ordered measure loop when either update can fail.
 use super::{
-    super::super::{extrema_pair, ordinals::CountRun},
+    super::super::{
+        extrema_pair, failed, keys, logical_field_from_native_array, ordinals::CountRun,
+    },
     ArrayRef, CompactI128, Function, GroupOrdinals, Integer, KeyColumn, Kind,
     NativeExecutionContext, Result, Spec, Table,
 };
@@ -21,15 +23,11 @@ pub(super) fn consume(
         || table.widths[Kind::Integer as usize] != 1
         || ordinals.len() != array.len()
         || array.is_empty()
-        || array.dtype().is_nullable()
         || table.policy != context.float_policy()
         || table.groups > array.len()
     {
         return Ok(false);
     }
-    let Some(fields) = array.as_opt::<Struct>() else {
-        return Ok(false);
-    };
     let Some(additive) = spec
         .measures
         .iter()
@@ -52,28 +50,39 @@ pub(super) fn consume(
             return Ok(false);
         }
     }
-    let Ok(source) = fields.unmasked_field_by_name(name) else {
-        return Ok(false);
-    };
-    if !extrema_pair::count_ready(source) || source.len() != array.len() {
-        return Ok(false);
-    }
     if !headroom(table, count_width, array.len(), context)? {
         return Ok(false);
     }
-    let Some(KeyColumn::Numeric(owner)) = KeyColumn::try_borrow(source, context)? else {
+    let count_nulls = named == Some(false);
+    // A named COUNT would independently evaluate validity. Reuse that
+    // obligation only for a ready mask on the same unmasked physical field.
+    // COUNT(*) never touches the column. Once every count has headroom the
+    // only fallible preparation is the original additive input, even if a
+    // star precedes it. Preserve its logical field and full parent validity.
+    if !count_nulls
+        && (array.has_retained_owner()
+            || array.dtype().is_nullable()
+            || !array.as_opt::<Struct>().is_some_and(|fields| {
+                fields.unmasked_field_by_name(name).is_ok_and(|source| {
+                    source.len() == array.len() && extrema_pair::count_ready(source)
+                })
+            }))
+    {
         return Ok(false);
+    }
+    let source = logical_field_from_native_array(array, name)?;
+    let KeyColumn::Numeric(owner) = keys(&source, context)? else {
+        return Err(failed("bound compact aggregate input is not numeric"));
     };
     if !owner.is_integer()
         || Some(owner.ptype()) != additive.input_ptype
-        || owner.len() != ordinals.len()
+        || owner.float_policy() != table.policy
     {
-        return Ok(false);
+        return Err(failed("bound compact aggregate input domain changed"));
     }
     observe_computation!(also_debug; aggregate_value_preparations += 1);
     observe_computation!(aggregate_column_resolutions += 1);
     ordinals.bind_numeric(&owner, None)?;
-    let count_nulls = named == Some(false);
     bind_states!(table.integers, totals, {
         bind_states!(table.counts, counts, {
             // Keep the weighted COUNT behavior on consecutive equal
