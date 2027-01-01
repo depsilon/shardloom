@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20, Series 3B, is in progress.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 continues through Series 3B and the approved Series 4 overhaul.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Harden [Series 3](#series-3--physical-representation-and-throughput) after [#2019](https://github.com/depsilon/shardloom/pull/2019) and [#2020](https://github.com/depsilon/shardloom/pull/2020). | Verify the [Series 3B contracts](architectural-performance-review-2026-12-30.md#series-3b) without timing. Preserve G245. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Finish [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) without timing, then execute [Series 4A–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -287,6 +287,89 @@ That ledger preserves earlier results, decisions and exceptions.
 ### Remaining work within item 20
 
 #### CPU, shared execution and Vortex work queue
+
+##### Series 4 — universal physical execution and representation parity
+
+**Approved overhaul, P0.** The [January 1 implementation plan](universal-physical-execution-parity-2027-01-01.md)
+extends item 20 and RFC 0044. Start from the merged Series 3 tree and reuse
+[3B](architectural-performance-review-2026-12-30.md#series-3b) work where verified.
+Keep G223 as retained performance parent and G245 as the integrated architectural
+reference. New architecture, correctness and performance have separate gates.
+Every stage needs production reach, a refusal or failure control and ownership
+evidence. Keep test-only capabilities distinct. Record verified revisions in
+the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+
+###### 4A — first demonstrated disparity (§§3–5, 12)
+
+- [ ] Extend completed physical observations with worker contributions and decline reasons.
+- [ ] Verify asymmetric mixed inputs and detect source substitution through all applicable entry points.
+- [ ] Establish independent, untimed analytical controls for all 22 shapes and operator families.
+- [ ] Reproduce the carried temporal key difference in installed Python and native Rust.
+- [ ] Resolve bounded multi-segment coordinates with whole-domain preflight and cancellation.
+- [ ] Integrate with existing key ownership, validation and retained workspace.
+- [ ] Verify grouped join contributions, multiplicity, values and emitted groups across providers.
+- [ ] Verify whole-group staged-read admission with retained and discarded keys, one and four workers.
+- [ ] Verify refusal, late failure, release and recovery without restarting committed reads.
+
+Exit after resolving a measured representation gap on the production path.
+
+###### 4B — downstream kernel inheritance (§§6–9)
+
+- [ ] Bind consumer-specific access requirements and deterministic cost dominance.
+- [ ] Reuse compatible prepared representations within the operation.
+- [ ] Unify equivalent validation obligations and preserve diagnostic order.
+- [ ] Verify signed and segmented probe eligibility independently of index and hit-rate decisions.
+- [ ] Verify direct aggregate execution over matched positions and repeated coordinates.
+- [ ] Extend applicable encoded contribution sources with disjoint population proofs.
+- [ ] Verify grouping, decimal, dictionary, selection and NULL semantics.
+- [ ] Compare decisions on equivalent evidence and document all material declines.
+
+Exit when each material join, grouping and aggregation difference has a tested explanation.
+
+###### 4C — portable reader operations (§§10–11)
+
+- [ ] Bind physical access separately from semantic demand and shared decisions.
+- [ ] Remove indirect format assumptions from common capability selection.
+- [ ] Prove independent-provider inheritance from physical preparation through certification.
+- [ ] Implement eligible region retrieval with conservative full physical cost comparison.
+- [ ] Extend ORC ranking where stripe projection, cost and validation are proved.
+- [ ] Verify IPC directories, messages, dictionaries and stream refusal.
+- [ ] Preserve exact-position requirements, key reuse, ordering and tie restoration.
+- [ ] Verify generation changes, ownership, cancellation and recovery across phases.
+
+Exit when a new physical implementation inherits a complete shared operation without relational changes.
+
+###### 4D — complete execution lifecycle (§§13–16)
+
+- [ ] Reconcile physical work descriptions with live consumer and scheduler grants.
+- [ ] Verify native and compatibility reader lifetimes and quantify repeated preparation.
+- [ ] Verify capability-bound explicit preparation and generation through publication.
+- [ ] Verify replay, widening projections, coverage and one-shot effects.
+- [ ] Bind shared observations to prepared destination requests and compatible scopes.
+- [ ] Establish deterministic logical prefix sampling for all specified populations and distributions.
+- [ ] Verify native ingestion, export, compatibility layouts, fanout and failed publication.
+- [ ] Verify streaming acknowledgment, retained aliases and subsequent execution.
+- [ ] Reconcile supported public contracts and actual typed Rust callers.
+
+Exit when equivalent evidence reaches applicable read, prepare, execute, collect, stream and write operations.
+
+###### 4E — integrated acceptance (§§17–19)
+
+- [ ] Run the complete production entry-point and write/reopen matrix.
+- [ ] Execute independent analytical parity controls.
+- [ ] Verify physical representation eligibility and completed work.
+- [ ] Verify each missing-proof and refusal control.
+- [ ] Verify cancellation, late failure and recovery.
+- [ ] Verify memory and physical owner lifetime.
+- [ ] Complete workspace, feature, CLI, observation, Python and installed release gates.
+- [ ] Classify remaining provider and entry-point limits.
+- [ ] Record integrated correctness and architecture evidence separately.
+- [ ] Run the authorized isolated four-input comparison once on the finished ordinary build.
+- [ ] Preserve all 444 answer checks, raw observations and regressions. Record the official decision and supplemental scorecard.
+- [ ] Stop for architectural review.
+
+Keep additional timings and CPU profiling paused. Neither the four-input
+geometric mean nor an architectural gain changes the Parquet decision rule.
 
 **Series 3, universal physical execution.** The December 31
 implementation brief replaces the earlier order under item 20 and

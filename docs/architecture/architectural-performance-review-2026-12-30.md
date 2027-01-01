@@ -1327,20 +1327,29 @@ No elapsed storage cost or change to existing input files follows.
 
 ### Series 3B
 
-The December 31 architectural review reopens the following implementation
-and verification questions. G245 remains the last comparison. Use independent,
-untimed controls. The existing Series 3 results below describe the reviewed
-revision.
+The December 31 review identified seven gaps in the implementation measured
+by G245. Keep the measured revision and its disposition unchanged. The
+[Series 4 plan](universal-physical-execution-parity-2027-01-01.md) inherits these
+changes and extends their tests. The following controls are untimed.
 
-| Boundary | Existing owner and narrow change | Acceptance control |
+| Boundary | Implemented owner and decision | Counterexample and limit |
 | --- | --- | --- |
-| Staged selection | `ColumnarReader` and the reader budget must fund all retained windows, positions, decoder and output owners before the first key read. | Two compressed million-row groups, tight and ample grants, cancellation and reuse. |
-| Observation interval | `writer_physical` must split the actual prefix at its midpoint, including a short final fragment. | Compare direct and replay evidence across 511–1,025 rows and interner limits. |
-| Fanout | Have prepared destinations request observations from the existing replay owner. | Matching native and compatibility requests, no request and denied credit. |
-| Explicit preparation | Bind physical ingestion operations and handoff proofs at the reader. Keep completion and publication in the existing ingest stream. | Addressable regions, sequential inputs, transfer and copy, stable source through publication. |
-| Projected reads | Bind physical readers and costs behind `projected_read` before the shared filter and completion path. | A second adapter must start at preflight. Its test capabilities cannot change production IPC. |
-| Mixed providers | Distinguish both populations in the existing entry-point fixtures. | Missing, duplicated and exchanged sources must be observable. |
-| Interfaces | Trace the typed consumer through the workspace and classify remaining format checks. | Verify existing supported behavior and document source changes and unsupported operations. |
+| Staged selection | `early_filter_inventory` and the range budget account for projected keys across a whole group, positions, descriptors, decoder and live output. The existing pool funds the interval before the key cursor. | Two compressed 1,048,576-row groups reproduced a 5 MiB reservation failure. The same query completes by declining staging before the read. Ample credit exercises staging. Further overlap and failure controls belong to §12. |
+| Observation interval | `writer_physical/prefix` keeps bounded numeric evidence and computes halves from the actual logical interval. | Previously 512 rows split into 512/0 on replay. Whole and replayed intervals now agree under full, partial and denied interner grants. Direct short producer fragments need a distinct control. |
+| Fanout | Prepared sinks declare no request, a complete probe or a prefix. `local_primitive_relational_output_replay` combines compatible requests and seals evidence for the one captured result. | Native and Parquet writers lower independently. A truncated observation cannot justify a full-domain native decision. Missing credit leaves the ordinary writer available. |
+| Explicit preparation | `demanded/complete` binds ordered region work, continuation and first-frame profiling. `generic` distinguishes query, preparation and public export. Allocation-level proof survives only matching projections and pool identity. | Same-pool ORC preparation originally copied 126,843 bytes. Prove held payload transfer independently of query eligibility. Sequential IPC, text, mixed or unproved buffers keep validated intake. A reader capability never grants an arbitrary buffer. |
+| Projected reads | `projected_selection` binds physical operations to the real shared preflight, cost, selection and completion path. `parquet_decoder` supplies the physical implementation. | The independent message adapter opens held IPC regions through that boundary. Production IPC has no equivalent key-first claim. Missing evidence declines before commitment. |
+| Mixed providers | `native_adaptive_resource_cases.py` identifies the two operands with asymmetric keys, payloads, NULLs, framing and deterministic order. | Missing, duplicated and exchanged inputs change the oracle. The five entry points cover 300 reads including joins, 80 write/reopens and ten fanouts. These cases establish the exercised combinations only. |
+| Interfaces | Rust `OutputConsumer` carries the actual proof from Python stream and CLI producers through relational Arrow and batch forwarding to the existing ledger. | The unpublished Rust callback changed from Boolean to typed. No supported workspace caller needs a Boolean overload. Keep a single contract, explicit activation and the public transports. |
+
+Physical branches remain at provider boundaries. `admission` and dataset
+manifests resolve declarations and identity. `generic_decoder` constructs
+physical cursors. `projected_read` binds costs and retrieval. Integer pages
+interpret physical schema, codes and levels. Each sink translates schema and
+encoders. Source and destination labels report those implementations.
+Selection, staged memory, ingestion eligibility, observation scope and FIFO
+admission must use supplied evidence. Completed telemetry cannot grant them.
+The decisions below apply to the original Series 3 revision.
 
 ### Architectural acceptance
 
