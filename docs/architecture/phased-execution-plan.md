@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 has reached the Series 4 architectural review.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 retains Series 4 and queues Series 5.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Review [Series 4](#series-4--universal-physical-execution-and-representation-parity) and the [provider limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established). | The one authorized comparison is complete. G223 remains the performance reference. Keep further timing and CPU studies paused. The 90% goal stays open. |
+| 1. Shared analytical work | Start with the [Series 5 computation controls](#series-5--universal-execution-efficiency) under the existing measurement pause. | Attribute differences to a shared operation before choosing a change. G223 remains the performance reference. The 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -287,6 +287,39 @@ That ledger preserves earlier results, decisions and exceptions.
 ### Remaining work within item 20
 
 #### CPU, shared execution and Vortex work queue
+
+##### Series 5 — universal execution efficiency
+
+The [replacement plan](universal-execution-efficiency-2027-01-01.md)
+supersedes the entire earlier Series 5 proposal. The scope is shared
+computation after input admission. Use existing adapters unchanged. Reader,
+decoder, dependency, storage encoding and writer changes stay outside this
+series. Keep the [Series 4 implementation](#series-4--universal-physical-execution-and-representation-parity)
+and the [documented physical advantages and limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established).
+
+- [ ] **Item 20 · Series 5. Establish efficient shared computation across equivalent inputs.**
+  - Execution checklist:
+    - [ ] **5A · First decision.** Classify the six computation boundaries and compare controls A–F on Q01, Q03, Q12 and Q17. Record actual worker-merged work, first differences, refusals and the next justified package.
+    - [ ] **5B.** Check cross-delivery tiling and representation choices on Q01 and `volume_by_day`.
+    - [ ] **5C.** Isolate expression preparation, arithmetic passes and legal fusion on Q01, Q06 and Q14.
+    - [ ] **5D.** Reconcile aggregate partitions, partial groups, merging and state locality on Q03, Q13 and `high_group`.
+    - [ ] **5E.** Verify restrictions actually evaluated, lookup counts and the join handoff on Q05, Q12, Q19 and Q21.
+    - [ ] **5F.** Distinguish computational parallelism from acquisition under live grants on Q03, Q09 and `fanout5`.
+    - [ ] **5G.** Trace Q17 and Q18 through physical visits, compatible reuse and final owner release.
+    - [ ] **5H.** Record integrated correctness, architectural eligibility, computational equivalence, efficiency evidence, cross-workload controls and remaining limitations. Keep performance acceptance separate and paused.
+  - **Sequence.** 5A is queued. Use its evidence to order or defer 5B–5G.
+    Do not implement speculative mechanisms. Record each disposition in the
+    [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+  - **ShardLoom technique review:** Keep metadata-first completion and the
+    Vortex-native plan shared by SQL, DataFrame, typed, workflow and CLI
+    callers. Use PulseWeave, capillary work units, current adaptive admission
+    and live leases. Verify `fallback_attempted=false` and
+    `external_engine_invoked=false`. Keep diagnostics out of measured builds
+    and `claim_gate_status=not_claim_grade`.
+  - **Decision.** Use [gates A–E](universal-execution-efficiency-2027-01-01.md#6-acceptance-and-verification).
+    Preserve G223 as the performance reference, G246 as the architectural
+    comparison, the Parquet workflow rule and all 444 answer checks.
+    Additional timing, CPU profiling and worker profiling remain paused.
 
 ##### Series 4 — universal physical execution and representation parity
 
@@ -377,12 +410,12 @@ The [4E decision](universal-physical-execution-parity-2027-01-01.md#4e-integrate
 records the integrated controls and their limits. All four installed readers
 now contribute directly on Q03, Q10 and Q18. The [G246 comparison](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
 verified 444 answers. Its performance decision is `drop`. The architectural
-work remains intact for review.
+work is retained after review in [#2023](https://github.com/depsilon/shardloom/pull/2023).
 
 Keep additional timings and CPU profiling paused. Neither the four-input
 geometric mean nor an architectural gain changes the Parquet decision rule.
 
-**After the Series 4 review.** Revisit Vortex-specific opportunities from
+**Deferred outside Series 5.** Revisit Vortex-specific opportunities from
 the [prior trials](architectural-performance-review-2026-12-30.md) and the
 [retired execution routes](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions).
 Check the old file operator and output producer against the surviving binder,
