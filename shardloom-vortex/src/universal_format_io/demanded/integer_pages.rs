@@ -114,7 +114,8 @@ impl PreparedColumnarSource {
         plan: &Binding,
         totals: &mut [Destination],
         context: &NativeExecutionContext<'_>,
-        #[cfg(test)] work: &mut super::integer_input::Work,
+        #[cfg(any(test, feature = "native-plan-observation"))]
+        work: &mut super::integer_input::Work,
         #[cfg(test)] cancel_after_rows: Option<u64>,
     ) -> Result<ColumnarReadReport> {
         let mut reader = self.open_row_group_range(groups, None, false, false, context)?;
@@ -186,7 +187,7 @@ impl PreparedColumnarSource {
                 }
                 let values = decoder.into_value_decoder();
                 values.finish().map_err(failed)?;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "native-plan-observation"))]
                 work.merge(values.work());
             }
             context.check_cancelled()?;

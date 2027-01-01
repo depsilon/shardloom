@@ -171,6 +171,137 @@ fn native_owned_credited_payload_denial_and_cancel_leave_the_same_session_reusab
     }
 }
 
+fn lane_threshold(
+    reader: &mut ColumnarReader,
+    group: SourceGroup,
+    ctx: &NativeExecutionContext<'_>,
+    owners: u64,
+) -> Result<u64> {
+    use parquet_decoder::ProjectedChunks;
+    let memory = ctx.memory();
+    let baseline = memory.snapshot().reserved_bytes;
+
+    let mut low = 0;
+    let mut high = memory.snapshot().limit_bytes;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        reader.limit_selection((middle, owners));
+        if reader
+            .admit_selection(ProjectedChunks, group, ctx)?
+            .is_some()
+        {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    reader.limit_selection((low - 1, owners));
+    assert!(
+        reader
+            .admit_selection(ProjectedChunks, group, ctx)?
+            .is_none()
+    );
+    reader.limit_selection((low, owners));
+    assert!(
+        reader
+            .admit_selection(ProjectedChunks, group, ctx)?
+            .is_some()
+    );
+    assert_eq!(reader.key_filter_rows_decoded, 0);
+    assert_eq!(reader.cursor.row_groups_read, 0);
+    assert_eq!(memory.snapshot().reserved_bytes, baseline);
+    Ok(low)
+}
+
+/// Hold two actual lane owners concurrently, independently of task scheduling.
+/// Find the exact one-byte decision boundary by varying only the lane grant.
+/// No calls to the key decoder are allowed during this search.
+#[test]
+fn staged_group_credit_is_per_lane_and_charged_before_any_key_read() -> Result<()> {
+    use parquet_decoder::ProjectedChunks;
+    use shardloom_core::{ComparisonOp, StatValue};
+
+    const GROUP: usize = 32_771;
+    let fixture = ParquetFixture::with_keys("selection-budget", GROUP * 2, GROUP, |i| {
+        i64::try_from(i % 4).unwrap()
+    });
+    let session = ResidentVortexSession::new(64 << 20, 2)?;
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    session.with_native_execution_context(&token, |ctx| {
+        let source = LocalColumnarSource::admit(&fixture.path, "parquet", &memory, &token)?;
+        let prepared = source.prepare(
+            &SourceDemand {
+                projection: ProjectionRequest::Columns(vec![
+                    ColumnRef::new("k")?,
+                    ColumnRef::new("v")?,
+                ]),
+                ..SourceDemand::default()
+            },
+            &session,
+            &token,
+        )?;
+        let matches = PredicateExpr::Compare {
+            column: ColumnRef::new("k")?,
+            op: ComparisonOp::Lt,
+            value: StatValue::Int64(3),
+        };
+        let open = |i: usize| {
+            let group = prepared.row_groups[i];
+            let mut reader =
+                prepared.open_row_group_range(i..i + 1, Some(matches.clone()), false, true, ctx)?;
+            let file = prepared.source.parquet_file(group.file);
+            reader.input = Some((
+                group.file,
+                ctx.local_source_reader(Arc::clone(file.identity), Arc::clone(&reader.metrics))?,
+            ));
+            Ok::<_, shardloom_core::ShardLoomError>(reader)
+        };
+        let mut first = open(0)?;
+        let mut second = open(1)?;
+        let group = prepared.row_groups[0];
+        let baseline = memory.snapshot().reserved_bytes;
+        let ordered = lane_threshold(&mut first, group, ctx, 4)?;
+        let direct = lane_threshold(&mut first, group, ctx, 1)?;
+        assert!(ordered > direct);
+        let available = memory.snapshot().limit_bytes - baseline;
+        let pressure = memory.reserve(available - direct + 1)?;
+        assert!(
+            first
+                .admit_selection(ProjectedChunks, group, ctx)?
+                .is_none()
+        );
+        drop(pressure);
+        let pressure = memory.reserve(available - direct)?;
+        let one = first.admit_selection(ProjectedChunks, group, ctx)?.unwrap();
+        let held = memory.snapshot().reserved_bytes - baseline - pressure.bytes();
+        assert!(held > 0);
+        drop(pressure);
+        assert_eq!(memory.snapshot().reserved_bytes, baseline + held);
+
+        let other = prepared.row_groups[1];
+        let two = second
+            .admit_selection(ProjectedChunks, other, ctx)?
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, baseline + 2 * held);
+        let (_, _, left) = one.read_keys(&mut first, &session, ctx)?;
+        let (_, _, right) = two.read_keys(&mut second, &session, ctx)?;
+        assert_eq!(
+            left.positions.count() + right.positions.count(),
+            (GROUP * 2 - GROUP * 2 / 4) as u64
+        );
+        assert_eq!(first.key_filter_rows_decoded, GROUP as u64);
+        assert_eq!(second.key_filter_rows_decoded, GROUP as u64);
+        assert!(memory.snapshot().reserved_bytes > baseline);
+        drop((left, right));
+        assert_eq!(memory.snapshot().reserved_bytes, baseline);
+        Ok(())
+    })?;
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    Ok(())
+}
+
 #[test]
 fn native_owned_credited_payload_preserves_validity_decimal_and_text_with_independent_owners() {
     use arrow_array::{ArrayRef, BooleanArray, Decimal128Array};

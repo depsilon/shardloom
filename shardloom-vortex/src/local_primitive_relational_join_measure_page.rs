@@ -52,6 +52,16 @@ fn supports_measures(spec: &AggregateSpec) -> bool {
         })
 }
 
+macro_rules! decision {
+    ($context:expr, $event:ident) => {
+        #[cfg(feature = "native-plan-observation")]
+        $context.observe_physical(|work| {
+            let count = &mut work.projected.$event;
+            *count = count.saturating_add(1);
+        })?;
+    };
+}
+
 impl Execution {
     pub(in super::super::super) fn bind_projected(
         &mut self,
@@ -64,45 +74,52 @@ impl Execution {
         if self.count_partial || self.stages.values.len() < 2 {
             return Ok(());
         }
+        decision!(context, considered);
         let Some(spec) = program.plain_measures() else {
+            decision!(context, measure);
             return Ok(());
         };
         if !supports_measures(spec) {
+            decision!(context, measure);
             return Ok(());
         }
         let (source, expressions) = projection(node);
         if !matches!(source.kind, NodeKind::Join { .. }) {
+            decision!(context, source);
             return Ok(());
         }
         let mut stages = ReservedVec::new(context.memory())?;
         let Some((fact, origins)) = bind(source, &mut stages, true, context)? else {
+            decision!(context, origins);
             return Ok(());
         };
         // Combined witnesses and post-join predicates keep their original
         // owner. A frame must correspond to exactly one scheduled join.
-        if !std::ptr::eq(fact, expected)
-            || stages.values.len() != self.stages.values.len()
-            || stages
-                .values
-                .iter()
-                .zip(&self.stages.values)
-                .any(|(stage, active)| {
-                    stage.spec.kind != Kind::Inner
-                        || stage.spec.condition.is_some()
-                        || !active.join.lends_unrestricted_positions()
-                })
-        {
+        if !std::ptr::eq(fact, expected) || stages.values.len() != self.stages.values.len() {
+            decision!(context, frames);
             return Ok(());
+        }
+        for (stage, active) in stages.values.iter().zip(&self.stages.values) {
+            if stage.spec.kind != Kind::Inner || stage.spec.condition.is_some() {
+                decision!(context, shape);
+                return Ok(());
+            }
+            if !active.join.lends_unrestricted_positions() {
+                decision!(context, restricted);
+                return Ok(());
+            }
         }
 
         let Some((page, Inputs { groups, measures })) =
             Page::bind(node, source, expressions, &origins.values, spec, context)?
         else {
+            decision!(context, projection);
             return Ok(());
         };
         let Some(mut dimensions) =
             ReservedVec::try_with_capacity(context.memory(), stages.values.len())?
         else {
+            decision!(context, credit);
             return Ok(());
         };
         for (index, (stage, active)) in stages.values.iter().zip(&self.stages.values).enumerate() {
@@ -112,23 +129,20 @@ impl Execution {
                 &[]
             };
             let source = index + 1;
-            let Some(mut owner) = Source::try_build(fields, &active.join, context, |column| {
-                measures
-                    .required
-                    .values
-                    .contains(&Origin { source, column })
-            })?
+            let required = &measures.required.values;
+            let selected = |column| required.contains(&Origin { source, column });
+            let Some(mut owner) = Source::try_build(fields, &active.join, context, selected)?
             else {
+                decision!(context, build);
                 return Ok(());
             };
             // Only carried keys need another observation after this join.
             // A deferred final key can still be taken once in match order.
             if source < stages.values.len() {
                 let rows = active.join.right_table().rows();
-                for group in groups.values.iter().filter(|group| group.source == source) {
-                    if !owner.carry_key(group.column, rows, context)? {
-                        return Ok(());
-                    }
+                if !carry_groups(&groups.values, required, source, &mut owner, rows, context)? {
+                    decision!(context, carry);
+                    return Ok(());
                 }
             }
             dimensions.values.push(owner);
@@ -137,6 +151,7 @@ impl Execution {
             active.keys = stage.probe;
             active.validation = stage.validation;
         }
+        decision!(context, admitted);
         self.position_plan = true;
         self.reduction = Some(Reduction {
             products: None,
@@ -157,18 +172,22 @@ impl Execution {
     }
 }
 
-/// Borrowed keys can be reindexed through a chain with only an extent check.
-/// A selected owner is useful for its final frame, never for its parent.
-pub(super) fn lendable_groups(
+/// A key observed through more than one match frame needs an immutable
+/// domain. A measure must keep its selected coordinates for page evaluation.
+pub(super) fn carry_groups(
     groups: &[Origin],
+    measures: &[Origin],
     source: usize,
-    owner: &Source,
+    owner: &mut Source,
     rows: usize,
-) -> bool {
-    groups
-        .iter()
-        .filter(|group| group.source == source)
-        .all(|group| owner.validated(group.column, rows).is_some())
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    for group in groups.iter().filter(|group| group.source == source) {
+        if measures.contains(group) || !owner.carry_key(group.column, rows, context)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Page {
@@ -350,7 +369,7 @@ mod tests {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 let batches = [&batch, &batch].into_iter();
-                let source = Source::try_new(&fields, &batches, context, |_| false)?.unwrap();
+                let mut source = Source::try_new(&fields, &batches, context, |_| false)?.unwrap();
                 let day = Origin {
                     source: 1,
                     column: 0,
@@ -363,10 +382,33 @@ mod tests {
                     source: 0,
                     column: 1,
                 };
-                assert!(lendable_groups(&[day, other], 1, &source, 6));
-                assert!(!lendable_groups(&[day], 1, &source, 5));
-                assert!(!lendable_groups(&[day, amount], 1, &source, 6));
-                assert!(!lendable_groups(&[other], 0, &source, 6));
+                assert!(carry_groups(
+                    &[day, other],
+                    &[],
+                    1,
+                    &mut source,
+                    6,
+                    context
+                )?);
+                assert!(!carry_groups(&[day], &[], 1, &mut source, 5, context)?);
+                assert!(!carry_groups(
+                    &[day, amount],
+                    &[amount],
+                    1,
+                    &mut source,
+                    6,
+                    context
+                )?);
+                assert!(source.validated(amount.column, 6).is_none());
+                assert!(carry_groups(
+                    &[day, amount],
+                    &[],
+                    1,
+                    &mut source,
+                    6,
+                    context
+                )?);
+                assert!(carry_groups(&[other], &[], 0, &mut source, 6, context)?);
                 Ok(())
             })
             .unwrap();

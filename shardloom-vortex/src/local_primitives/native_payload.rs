@@ -48,6 +48,10 @@ use copying::copy_rows;
 mod leaf;
 pub(super) use leaf::{copy_selected, selected_numeric};
 
+#[path = "native_payload_segments.rs"]
+mod segments;
+pub(super) use segments::resident_segments;
+
 #[path = "native_payload_rows.rs"]
 mod rows;
 pub(super) use rows::{
@@ -84,8 +88,8 @@ pub(super) use sizing::gather_scratch_per_row;
 #[path = "native_payload_validation.rs"]
 mod validation;
 pub(super) use validation::{
-    carried_key_extent, covers_integer_dictionary, covers_packed_integers, covers_values,
-    expose_dictionary_codes, prove_resident_record, validate_record, validate_typed_column,
+    carried_key_workspace, covers_packed_integers, covers_values, expose_dictionary_codes,
+    integer_dictionary_scratch, prove_resident_record, validate_record, validate_typed_column,
 };
 
 #[cfg(all(test, feature = "vortex-write"))]

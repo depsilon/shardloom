@@ -268,6 +268,20 @@ pub(in crate::local_primitives) struct Source {
     columns: ReservedVec<Column>,
 }
 
+// A speculative proof must leave the original observer in charge of
+// errors. An invalid value may never be reached by any match.
+fn complete_values(key: &KeyColumn, context: &NativeExecutionContext<'_>) -> Result<bool> {
+    for row in 0..key.len() {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        if key.validate_at(row).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Source {
     pub(in crate::local_primitives) fn try_new<'a>(
         fields: &[(String, DType)],
@@ -431,13 +445,8 @@ impl Source {
             if !matches!(values, KeyColumn::Variable(values) if values.is_utf8()) {
                 return Ok(false);
             }
-            for row in 0..values.len() {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                if values.validate_at(row).is_err() {
-                    return Ok(false);
-                }
+            if !complete_values(values, context)? {
+                return Ok(false);
             }
             // Source binding already checked the sum for this immutable set.
             rows += values.len();
@@ -524,6 +533,25 @@ impl Source {
 
     /// Return only owners whose entire immutable row domain can be read
     /// without a selected-value check, including discarded join columns.
+    /// Inspect only the existing, refused owner. Looking up a field again
+    /// can build a different physical view and obscure the first refusal.
+    #[cfg(feature = "native-plan-observation")]
+    pub(in crate::local_primitives) fn observe_group_decline(
+        &self,
+        index: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let selected = self.columns.values.get(index).and_then(Column::selected);
+        let layout = selected
+            .map(|array| crate::native_physical_observation::describe(array, context.memory()));
+        context.observe_physical(|work| {
+            work.counts.fact_group_declined = work.counts.fact_group_declined.saturating_add(1);
+            if let Some(layout) = layout {
+                work.fact_group.merge(layout);
+            }
+        })
+    }
+
     pub(in crate::local_primitives) fn validated_domain(
         &self,
         column: usize,
@@ -569,6 +597,12 @@ fn known_storage(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Resu
             || node.is::<Filter>()
             || node.is::<Patched>()
             || node.is::<DecimalByteParts>()
+            // The decimal provider reads the signed storage of a widened
+            // coefficient at selected coordinates. This only permits binding.
+            // Child residency, precision and validity remain separate checks.
+            || (matches!(array.dtype(), DType::Decimal(..))
+                && node.is::<vortex::array::arrays::Widen>()
+                && matches!(node.dtype(), DType::Primitive(ptype, _) if ptype.is_signed_int()))
             // Private decimal storage is readable only by the selected
             // decimal path. It is not a new wire or transfer encoding.
             || node.is::<StoredDecimal>()
@@ -580,6 +614,11 @@ fn known_storage(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Resu
                 .iter()
                 .any(|handle| !handle.is_on_host())
         {
+            #[cfg(feature = "native-plan-observation")]
+            {
+                let layout = crate::native_physical_observation::describe(array, context.memory());
+                context.observe_physical(|work| work.unbound(layout))?;
+            }
             return Ok(false);
         }
     }

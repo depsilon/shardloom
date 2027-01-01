@@ -212,6 +212,121 @@ fn neighboring_probe_wraps_at_the_last_slot_and_checks_a_third_collision() {
 }
 
 #[test]
+fn signed_i64_matched_and_source_operands_keep_original_coordinates() {
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
+    use crate::local_primitives::native_relational_matches::{IntegerKey, Operand};
+
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, 2)
+        .unwrap()
+        .unwrap();
+    let direct = keys(
+        &[PrimitiveArray::from_option_iter([Some(3_i64), None, Some(-7)]).into_array()],
+        &memory,
+    )
+    .pop()
+    .unwrap();
+    segments.push(0, direct).unwrap();
+    let constant = keys(&[PrimitiveArray::from_iter([9_i64]).into_array()], &memory)
+        .pop()
+        .unwrap();
+    segments.push_constant(3, 3, constant).unwrap();
+
+    let selected = [5, 1, 3, 2, 0, 3];
+    let matched = KeyView::Matched {
+        segments: &segments,
+        positions: &selected,
+    };
+    assert!(
+        IntegerKey::from_view(matched, selected.len())
+            .unwrap()
+            .is_none()
+    );
+    let selected_operand = Operand::new(matched, selected.len()).unwrap();
+    let selected_values = (0..selected.len())
+        .map(|row| selected_operand.value(row))
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        selected_values,
+        [Some(9), None, Some(9), Some(-7), Some(3), Some(9)]
+    );
+
+    let source_operand = Operand::source(&segments, 6).unwrap().unwrap();
+    let source_values = (0..6)
+        .map(|row| source_operand.value(row))
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        source_values,
+        [Some(3), None, Some(-7), Some(9), Some(9), Some(9)]
+    );
+    drop((selected_operand, source_operand));
+    drop(segments);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+
+    let mut control = SegmentedKeys::try_with_capacity(&memory, 1)
+        .unwrap()
+        .unwrap();
+    let i32_owner = keys(&[PrimitiveArray::from_iter([9_i32]).into_array()], &memory)
+        .pop()
+        .unwrap();
+    control.push(0, i32_owner).unwrap();
+    assert!(!control.signed_i64());
+    assert!(Operand::source(&control, 1).unwrap().is_none());
+    drop(control);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn signed_nullable_view_preserves_null_extension_repetition_and_bounds() {
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
+    use crate::local_primitives::{
+        native_relational_batch::SourceRow, native_relational_matches::Operand,
+    };
+
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, 2)
+        .unwrap()
+        .unwrap();
+    let nullable = keys(
+        &[PrimitiveArray::from_option_iter([Some(-5_i64), None]).into_array()],
+        &memory,
+    )
+    .pop()
+    .unwrap();
+    segments.push(0, nullable).unwrap();
+    let constant = keys(&[PrimitiveArray::from_iter([9_i64]).into_array()], &memory)
+        .pop()
+        .unwrap();
+    segments.push_constant(2, 4, constant).unwrap();
+
+    let positions = [
+        SourceRow::new(None).unwrap(),
+        SourceRow::new(Some(1)).unwrap(),
+        SourceRow::new(Some(2)).unwrap(),
+        SourceRow::new(Some(5)).unwrap(),
+        SourceRow::new(Some(0)).unwrap(),
+        SourceRow::new(Some(3)).unwrap(),
+        SourceRow::new(Some(6)).unwrap(),
+    ];
+    let view = KeyView::Nullable {
+        segments: &segments,
+        positions: &positions,
+    };
+    let operand = Operand::new(view, positions.len()).unwrap();
+    let actual = (0..6)
+        .map(|row| operand.value(row))
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(actual, [None, None, Some(9), Some(9), Some(-5), Some(9)]);
+    assert!(operand.value(6).is_err());
+    drop(operand);
+    drop(segments);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn neighboring_probe_retains_both_sides_of_repeating_matched_pairs() {
     use crate::local_primitives::native_relational_keys::SegmentedKeys;
     let memory = LiveMemoryPool::new(4 << 20).unwrap();

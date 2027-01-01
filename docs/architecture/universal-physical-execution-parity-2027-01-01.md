@@ -704,6 +704,83 @@ query, literal, benchmark distribution or schema name can select runtime
 behavior. Preserve `fallback_attempted = false`, `external_engine_invoked = false`
 and `claim_gate_status = not_claim_grade`.
 
+### 4A implementation record
+
+The independent development fixture returned the same ordered ten rows
+through the installed G245 library. Three readers reported 25,298 direct
+aggregate rows and 144,965 intermediate match rows. Direct Vortex reported
+zero in both counters. This is a gap in observed work. The existing
+`bind_projected` only counts a chain after publishing its position plan,
+so its zero does not establish which proof failed.
+
+Vortex 0.97.0 exposes borrowed `children_iter`, slice ranges, chunk offsets,
+filter masks, extension storage, primitive buffer handles and physical decimal
+width. It cannot identify the ShardLoom consumer, release grant or completed
+worker scope. Keep a bounded summary on that scope, merge through
+`WorkerExecutionDelta` and publish it alongside the existing join certificate
+only with `native-plan-observation`. Retain the existing direct, observed and
+declined counts in ordinary builds. Compute the owner count and retained bytes
+only for fully identified native value allocations. A lease identity is local
+to inspection of an immutable root. It never enters a report or an admission
+test. Totals count work and maxima describe individual domains.
+
+The pinned Vortex slice, chunk, filter and extension arrays already provide
+the value, validity and coordinate owners. `Mask::rank` and `Mask::slice`
+restrict one selected interval without a gather vector. Vortex cannot prove
+that a complete ShardLoom join domain is admissible before the first
+contribution, or price the grant for all its carried keys. Keep
+`resident_leaf` and the single-level path. Where an outer view crosses
+children, walk checked offsets once into credited, bounded references.
+Keep the original physical leaf extent for admission. On a complete proof,
+use existing borrowed keys and prepare only the remaining intervals through
+`KeyColumn`. Unlike the earlier two-pass carried-slice trial, this retains
+a single binding for the exact subset of every child and never resolves a
+second set of coordinates while publishing.
+
+The shorter joined fixture also crosses a dictionary boundary. The pinned
+Vortex `SequenceData::validate` already proves its base, step and final
+integer fit the declared storage. `native_payload_validation_dictionary`
+checks each valid code in the actual owner with bounded stack state. Reuse
+both checks before carrying a small integer dictionary, including when
+the physical labels form a sequence. A bad code keeps its original
+selection and diagnostic order. No code or label crosses dictionary owners.
+
+The same source exposes a signed `Widen` child in Vortex decimal byte
+parts. Vortex 0.97.0 checks signedness and relative width on construction.
+The existing selected decimal reader resolves its stored coefficient with
+`WidenArray::to_stored_integer`. Allow that child during selected decimal
+binding while inspecting all children and retaining the selection's own
+precision and validity checks. This does not establish a complete-domain
+validation proof or a transferable owner.
+
+### 4B provider and consumer checks
+
+Vortex 0.97.0 already offers FastLanes unpacked chunks, frame references,
+physical primitive slices and validity. In ShardLoom, `native_bitpacked`
+checks the resident buffer and presents bounded initial, complete and final
+tiles. `SignedReduction` already provides checked population admission, exact
+totals and referenced extrema. Bind these in the existing integer block owner
+only for a complete visible interval of an unpatched signed domain. Preserve
+the source's integer width when restoring its frame. A primitive already has
+a typed consumer and needs no change. A missing domain proof must decline
+before any state is published.
+
+The native join already stores prepared keys, matched positions, repeated
+segments, source masks and a sealed index. Keep `Operand::probe` for matched
+and null-extended integer views. A direct signed 32-bit owner can supply
+the same tagged integer hash as a signed 64-bit owner by lossless widening.
+Keep this grant local to a proved key view. It cannot license a raw integer
+directory, a new arithmetic type or a fallible lookahead. Vortex supplies
+the typed storage. The ShardLoom join owns the probe shape, ordinary prefix,
+match order, collision resolution and exact equality checks.
+
+File statistics supply evidence only through `provider::validated_payload`
+on the held field and its complete declared type. The scan and join use
+that same proof for finite floating values or legal decimal coefficients.
+Predicate pushdown, validation of derived values and permission to skip
+unmatched values are independent obligations.
+
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

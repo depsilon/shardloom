@@ -153,6 +153,8 @@ mod native_embedding;
 mod native_extensions;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 mod native_mask;
+#[cfg(all(feature = "native-plan-observation", unix))]
+mod native_physical_observation;
 #[cfg(feature = "vortex-write")]
 mod native_session_memory;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]

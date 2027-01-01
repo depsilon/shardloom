@@ -117,6 +117,17 @@ fn children<const PHYSICAL: bool>(
     Ok(())
 }
 
+fn pipeline_stage(stage: &PipelineKind, out: &mut String, budget: &mut u8) -> fmt::Result {
+    *budget = budget.checked_sub(1).ok_or(fmt::Error)?;
+    match stage {
+        PipelineKind::Project(exprs) => project(out, exprs)?,
+        PipelineKind::Filter(_) => out.push_str("filter/"),
+        PipelineKind::Limit { offset, count } => write!(out, "limit{offset}+{count}/")?,
+        _ => return Err(fmt::Error),
+    }
+    Ok(())
+}
+
 // Prefix order. A join or set has two children. A scan is a leaf. Unpack fused
 // stages and include even direct projections so extra invocations are visible.
 fn describe<const PHYSICAL: bool>(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
@@ -137,25 +148,15 @@ fn describe<const PHYSICAL: bool>(node: &Node, out: &mut String, budget: &mut u8
             residual,
             ..
         } => {
-            return scan(
-                out,
-                source,
-                columns.len(),
-                predicate.is_some() || residual.is_some(),
-            );
+            let filtered = predicate.is_some() || residual.is_some();
+            return scan(out, source, columns.len(), filtered);
         }
         NodeKind::Pipeline { input, stages } => {
             if PHYSICAL {
                 write!(out, "pipeline{}.", stages.len())?;
             }
             for stage in stages.iter().rev() {
-                *budget = budget.checked_sub(1).ok_or(fmt::Error)?;
-                match &stage.kind {
-                    PipelineKind::Project(exprs) => project(out, exprs)?,
-                    PipelineKind::Filter(_) => out.push_str("filter/"),
-                    PipelineKind::Limit { offset, count } => write!(out, "limit{offset}+{count}/")?,
-                    _ => return Err(fmt::Error),
-                }
+                pipeline_stage(&stage.kind, out, budget)?;
             }
             input
         }

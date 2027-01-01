@@ -683,3 +683,179 @@ fn aggregate_reuse_nested_count_keeps_parent_only_validation_and_measure_error_o
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }
+
+#[test]
+fn encoded_integer_packed_validity_and_frame_slices_reach_existing_states() {
+    use vortex::array::arrays::SliceArray;
+    use vortex::encodings::fastlanes::{BitPackedData, FoR};
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let plan = Program::new(spec(
+        [
+            Function::Sum,
+            Function::Count,
+            Function::Avg,
+            Function::Min,
+            Function::Max,
+        ]
+        .into_iter()
+        .map(encoded_measure)
+        .collect(),
+    ));
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut execution = ctx.native_session().create_execution_ctx();
+            for (len, base, period) in [
+                (1, 0, 1),
+                (1024, 0, 7),
+                (1030, -40, 11),
+                (3077, i64::MAX - 15, 7),
+                (4096, i64::MIN, 1),
+                (3173, 0, 0),
+            ] {
+                let offsets = (0..len + 21)
+                    .map(|i| (period == 0 || i % period != 0).then_some(i64::from((i * 7) % 61)))
+                    .collect::<Vec<_>>();
+                let valid = offsets[5..usize::try_from(len).unwrap() + 5]
+                    .iter()
+                    .flatten()
+                    .map(|v| v.wrapping_add(base))
+                    .collect::<Vec<_>>();
+                let raw = PrimitiveArray::from_option_iter(offsets.iter().copied()).into_array();
+                let packed = BitPackedData::encode(&raw, 6, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let data = if base == 0 {
+                    packed
+                } else {
+                    FoR::try_new(packed, base.into()).unwrap().into_array()
+                };
+                let len = usize::try_from(len).unwrap();
+                let column = SliceArray::try_new(data, 5..len + 5).unwrap().into_array();
+                let batch = StructArray::new(
+                    FieldNames::from(["n"]),
+                    vec![column],
+                    len,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                let mut state = plan.start(&memory)?;
+                let before = memory.snapshot().reserved_bytes;
+                #[cfg(debug_assertions)]
+                let observer = super::super::native_relational_observation::Session::start();
+                state.consume(&batch, ctx, 32)?;
+                #[cfg(debug_assertions)]
+                {
+                    let w = observer.finish();
+                    assert_eq!(
+                        (w.encoded_integer_rows, w.encoded_integer_values),
+                        (len as u64, valid.len() as u64)
+                    );
+                    assert_eq!(w.aggregate_value_preparations, 0);
+                }
+                assert_eq!(state.canonical_slot(2), 0);
+                for i in [0, 1, 3, 4] {
+                    assert_eq!(state.states.values[i].count, valid.len() as u64);
+                }
+                if !valid.is_empty() {
+                    let NumericAggregateSum::ExactInteger(sum) = state.states.values[0].sum else {
+                        panic!("packed values lost their exact sum")
+                    };
+                    assert_eq!(
+                        sum.into_i128(),
+                        valid.iter().copied().map(i128::from).sum::<i128>()
+                    );
+                }
+                let cell = |v: &i64| {
+                    if *v < 0 {
+                        Cell::NegativeInteger(*v)
+                    } else {
+                        Cell::NonnegativeInteger(v.unsigned_abs())
+                    }
+                };
+                assert_eq!(state.states.values[3].extreme, valid.iter().min().map(cell));
+                assert_eq!(state.states.values[4].extreme, valid.iter().max().map(cell));
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn encoded_integer_patches_require_the_checked_value_owner() {
+    use vortex::encodings::fastlanes::BitPackedData;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let input = PrimitiveArray::from_iter(
+                (0..2049).map(|row| if row == 2048 { i64::MAX } else { 3 }),
+            )
+            .into_array();
+            let data =
+                BitPackedData::encode(&input, 3, &mut ctx.native_session().create_execution_ctx())
+                    .unwrap()
+                    .into_array();
+            let batch = StructArray::from_fields(&[("n", data)])
+                .unwrap()
+                .into_array();
+            let program = Program::new(spec(vec![encoded_measure(Function::Sum)]));
+            let mut state = program.start(ctx.memory())?;
+            #[cfg(debug_assertions)]
+            let observer = super::super::native_relational_observation::Session::start();
+            state.consume(&batch, ctx, 32)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(observer.finish().encoded_integer_rows, 0);
+            assert_eq!(state.states.values[0].count, 2049);
+            let NumericAggregateSum::ExactInteger(sum) = state.states.values[0].sum else {
+                panic!("ordinary sum lost its precision")
+            };
+            assert_eq!(sum.into_i128(), i128::from(i64::MAX) + 2048 * 3);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn encoded_integer_signed_frame_reconstructs_before_widening() {
+    use vortex::encodings::fastlanes::{BitPackedData, FoR};
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let base = i32::MAX - 3;
+            let deltas = (0..2050).map(|row| row % 8).collect::<Vec<i32>>();
+            let expected = deltas
+                .iter()
+                .map(|&delta| i128::from(delta.wrapping_add(base)))
+                .sum::<i128>();
+            let input = PrimitiveArray::from_iter(deltas).into_array();
+            let packed =
+                BitPackedData::encode(&input, 3, &mut ctx.native_session().create_execution_ctx())
+                    .unwrap()
+                    .into_array();
+            let data = FoR::try_new(packed, base.into()).unwrap().into_array();
+            let batch = StructArray::from_fields(&[("n", data)])
+                .unwrap()
+                .into_array();
+            let mut sum = encoded_measure(Function::Sum);
+            sum.input_ptype = Some(PType::I32);
+            let program = Program::new(spec(vec![sum]));
+            let mut state = program.start(ctx.memory())?;
+            #[cfg(debug_assertions)]
+            let observer = super::super::native_relational_observation::Session::start();
+            state.consume(&batch, ctx, 32)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(observer.finish().encoded_integer_values, 2050);
+            assert_eq!(state.states.values[0].count, 2050);
+            let NumericAggregateSum::ExactInteger(sum) = state.states.values[0].sum else {
+                panic!("narrow frame lost its exact total")
+            };
+            assert_eq!(sum.into_i128(), expected);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}

@@ -175,6 +175,8 @@ impl Execution {
             })?;
         }
         self.consume_values(array, context, batch_rows, &mut |array| {
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| work.ordinary(array.len()))?;
             aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
         })
     }
@@ -230,6 +232,8 @@ impl Execution {
     ) -> Result<()> {
         aggregate.complete_products(context)?;
         self.finish_values(context, batch_rows, &mut |array| {
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| work.ordinary(array.len()))?;
             aggregate.consume_batch(&array, context, batch_rows, self.count_partial)
         })
     }
@@ -341,19 +345,39 @@ impl Reduction {
             )?;
             return Ok(None);
         }
-        let Some(fact) = Source::try_new(fields, &std::iter::once(&array), context, |column| {
-            self.page.is_some()
-                && self
-                    .measures
-                    .required
-                    .values
-                    .contains(&Origin { source: 0, column })
-        })?
+        let Some(mut fact) =
+            Source::try_new(fields, &std::iter::once(&array), context, |column| {
+                self.page.is_some()
+                    && self
+                        .measures
+                        .required
+                        .values
+                        .contains(&Origin { source: 0, column })
+            })?
         else {
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| {
+                work.counts.fact_binding_declined =
+                    work.counts.fact_binding_declined.saturating_add(1);
+            })?;
             return Ok(Some(array));
         };
-        if self.page.is_some() && !page::lendable_groups(&self.groups.values, 0, &fact, array.len())
+        if self.page.is_some()
+            && !page::carry_groups(
+                &self.groups.values,
+                &self.measures.required.values,
+                0,
+                &mut fact,
+                array.len(),
+                context,
+            )?
         {
+            #[cfg(feature = "native-plan-observation")]
+            if let Some(group) = self.groups.values.iter().find(|group| {
+                group.source == 0 && fact.validated(group.column, array.len()).is_none()
+            }) {
+                fact.observe_group_decline(group.column, context)?;
+            }
             return Ok(Some(array));
         }
         work.merge(NativeJoinAggregateWork {

@@ -114,8 +114,8 @@ pub(super) trait ProbeRows: Rows {
 
 /// Validated signed values share the same logical coordinates through the
 /// reader, direct joins and joins over matches from an earlier stage.
-pub(super) struct IntegerKey<'a> {
-    values: &'a [i64],
+pub(super) struct IntegerKey<'a, T = i64> {
+    values: &'a [T],
     valid: &'a vortex::mask::Mask,
     selection: Option<&'a [usize]>,
 }
@@ -126,12 +126,26 @@ impl<'a> IntegerKey<'a> {
     }
 
     pub(super) fn from_view(view: KeyView<'a>, rows: usize) -> Result<Option<Self>> {
+        Self::typed(view, rows)
+    }
+
+    /// The integer directory and signed arithmetic still require a full i64
+    /// owner. A narrower hash operand cannot supply that physical slice.
+    pub(super) fn dense_values(&self) -> Option<&[i64]> {
+        (self.selection.is_none() && self.valid.all_true()).then_some(self.values)
+    }
+}
+
+impl<'a, T: vortex::array::dtype::NativePType + Into<i64>> IntegerKey<'a, T> {
+    pub(super) fn typed(view: KeyView<'a>, rows: usize) -> Result<Option<Self>> {
         let Some((KeyColumn::Numeric(owner), selection)) = view.flat() else {
             return Ok(None);
         };
-        let Some((values, valid)) = owner.i64_values_with_validity() else {
+        if owner.ptype() != T::PTYPE {
             return Ok(None);
-        };
+        }
+        let values = owner.primitive().as_slice::<T>();
+        let valid = owner.validity();
         if selection.map_or(values.len(), <[usize]>::len) != rows || valid.len() != values.len() {
             return Err(failed("integer join key owner changed row count"));
         }
@@ -142,15 +156,9 @@ impl<'a> IntegerKey<'a> {
         }))
     }
 
-    /// Physical row numbers address this slice only when no prior match or
-    /// selection has changed coordinates and no row needs a validity check.
-    pub(super) fn dense_values(&self) -> Option<&[i64]> {
-        (self.selection.is_none() && self.valid.all_true()).then_some(self.values)
-    }
-
     pub(super) fn value(&self, row: usize) -> Option<i64> {
         let row = self.selection.map_or(row, |rows| rows[row]);
-        self.valid.value(row).then(|| self.values[row])
+        self.valid.value(row).then(|| self.values[row].into())
     }
 }
 

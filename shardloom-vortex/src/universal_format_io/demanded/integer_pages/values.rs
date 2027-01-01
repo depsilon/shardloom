@@ -2,7 +2,7 @@
 //! Parquet consumes the levels and bounds the codes to the non-null population.
 //! No validity expansion, row coordinates or intermediate values buffer.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "native-plan-observation"))]
 use super::super::integer_input::Work;
 use crate::local_primitives::native_integer::Destination;
 use bytes::Bytes;
@@ -19,7 +19,7 @@ pub(super) struct Values {
     page: Page,
     remaining: Option<usize>,
     seen_data: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-plan-observation"))]
     work: Work,
 }
 
@@ -43,7 +43,7 @@ impl ColumnValueDecoder for Values {
             page: Page::Empty,
             remaining: None,
             seen_data: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "native-plan-observation"))]
             work: Work::default(),
         }
     }
@@ -66,9 +66,12 @@ impl ColumnValueDecoder for Values {
         if (entries as usize).checked_mul(width) != Some(data.len()) {
             return Err(invalid("invalid integer dictionary length"));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "native-plan-observation"))]
         {
-            self.work.dictionary_entries += entries as usize;
+            self.work.dictionary_entries = self
+                .work
+                .dictionary_entries
+                .saturating_add(entries as usize);
         }
         self.dictionary = Some(data);
         Ok(())
@@ -85,9 +88,9 @@ impl ColumnValueDecoder for Values {
         if values.is_some_and(|valid| valid > levels) {
             return Err(invalid("integer value population exceeds its levels"));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "native-plan-observation"))]
         if matches!(self.page, Page::Codes(_)) && encoding == Encoding::PLAIN {
-            self.work.to_plain += 1;
+            self.work.to_plain = self.work.to_plain.saturating_add(1);
         }
         self.page = match encoding {
             Encoding::PLAIN => Page::Plain(data),
@@ -137,7 +140,7 @@ impl Values {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-plan-observation"))]
     pub(super) fn work(&self) -> &Work {
         &self.work
     }
@@ -165,9 +168,9 @@ impl Values {
                             out.reduction
                                 .repeat::<EXTREMA>(decode(*value).into(), count)
                                 .map_err(invalid)?;
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "native-plan-observation"))]
                             {
-                                self.work.repeated += count;
+                                self.work.repeated = self.work.repeated.saturating_add(count);
                             }
                             count
                         }
@@ -187,9 +190,9 @@ impl Values {
                     };
                     left -= taken;
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "native-plan-observation"))]
                 {
-                    self.work.codes += n;
+                    self.work.codes = self.work.codes.saturating_add(n);
                 }
             }
             Page::Plain(bytes) => {
@@ -201,9 +204,9 @@ impl Values {
                     .plain::<EXTREMA, _>(values, |v| decode(v).into())
                     .map_err(invalid)?;
                 *bytes = bytes.slice(n * N..);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "native-plan-observation"))]
                 {
-                    self.work.plain += n;
+                    self.work.plain = self.work.plain.saturating_add(n);
                 }
             }
             Page::Empty => return Err(invalid("missing integer page")),

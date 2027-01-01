@@ -428,6 +428,14 @@ impl<'a> Join<'a> {
             self.sequence = None;
         }
         self.build_finished = true;
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            work.counts.sealed_builds = work.counts.sealed_builds.saturating_add(1);
+            work.counts.retained_build_rows = work
+                .counts
+                .retained_build_rows
+                .saturating_add(self.right.rows() as u64);
+        })?;
         Ok(())
     }
 

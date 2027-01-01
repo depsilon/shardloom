@@ -89,15 +89,33 @@ pub(in crate::local_primitives) fn expose_dictionary_codes(
         .map_err(vortex_error)
 }
 
+/// A checked sequence describes every label without decoding the label
+/// array or inferring anything about which labels are referenced.
+fn integer_labels(values: &ArrayRef, rows: usize) -> Result<bool> {
+    use vortex::encodings::sequence::{Sequence, SequenceData};
+
+    if let Some(sequence) = values.as_opt::<Sequence>() {
+        return Ok(sequence.data().ptype() == values.dtype().as_ptype()
+            && SequenceData::validate(
+                sequence.data().base(),
+                sequence.data().multiplier(),
+                values.dtype(),
+                values.len(),
+            )
+            .is_ok());
+    }
+    Ok(values.is::<Primitive>() && super::complete_leaf(values, rows)?)
+}
+
 /// A repeated match can use one numeric owner when a small dictionary
 /// has no latent operand or code errors. A bad unused code only declines
 /// the proof. The ordinary selected path owns the first observable error.
-pub(in crate::local_primitives) fn covers_integer_dictionary(
+pub(in crate::local_primitives) fn integer_dictionary_scratch(
     array: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-) -> Result<bool> {
+) -> Result<Option<usize>> {
     let Some(dict) = array.as_opt::<Dict>() else {
-        return Ok(false);
+        return Ok(None);
     };
     let values = dict.values();
     let codes = dict.codes();
@@ -111,11 +129,10 @@ pub(in crate::local_primitives) fn covers_integer_dictionary(
             .dtype()
             .union_nullability(codes.dtype().nullability())
             != *array.dtype()
-        || !values.is::<Primitive>()
-        || !super::complete_leaf(values, array.len())?
+        || !integer_labels(values, array.len())?
         || !(codes.is::<Primitive>() || codes.is::<BitPacked>())
     {
-        return Ok(false);
+        return Ok(None);
     }
     let validity = codes.validity().map_err(vortex_error)?;
     match codes::collect(
@@ -125,10 +142,22 @@ pub(in crate::local_primitives) fn covers_integer_dictionary(
         values.len(),
         context,
     ) {
-        Ok(references) => Ok(references.is_some()),
-        Err(shardloom_core::ShardLoomError::InvalidOperation(_)) => Ok(false),
-        Err(error) => Err(error),
+        Ok(Some(_)) => {}
+        Ok(None) | Err(shardloom_core::ShardLoomError::InvalidOperation(_)) => return Ok(None),
+        Err(error) => return Err(error),
     }
+    // Host primitives are already retained. Other approved operands can
+    // coexist at their own widths while the dictionary take is assembled.
+    let scratch = |array: &ArrayRef| {
+        if array.is::<Primitive>() {
+            Some(0)
+        } else {
+            array
+                .len()
+                .checked_mul(array.dtype().as_ptype().byte_width() + 1)
+        }
+    };
+    Ok(scratch(codes).and_then(|bytes| bytes.checked_add(scratch(values)?)))
 }
 
 enum Selection {

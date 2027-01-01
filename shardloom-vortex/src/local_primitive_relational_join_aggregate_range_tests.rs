@@ -888,14 +888,16 @@ fn decimal_inner_chain_lends_positions_to_grouped_columns_and_expressions() {
     }
 }
 
-#[test]
-fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
+fn collect_day_chain(
+    day: ArrayRef,
+) -> Vec<(
+    Vec<serde_json::Value>,
+    shardloom_core::native_join_work::NativeJoinAggregateWork,
+)> {
     use vortex::array::{
-        arrays::{ConstantArray, DecimalArray, ExtensionArray},
-        dtype::{DecimalDType, Nullability},
+        arrays::{ConstantArray, DecimalArray},
+        dtype::DecimalDType,
     };
-    use vortex::encodings::fastlanes::{BitPackedData, FoR};
-    use vortex::extension::datetime::{Date, TimeUnit};
 
     let [fact, _] = sources(
         DecimalArray::from_option_iter(
@@ -904,33 +906,28 @@ fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
         )
         .into_array(),
     );
-    let mut execution = VortexSession::default().create_execution_ctx();
-    let raw = PrimitiveArray::from_option_iter([None, Some(3_i32), Some(6), Some(7)]).into_array();
-    let packed = BitPackedData::encode(&raw, 3, &mut execution)
-        .unwrap()
-        .into_array();
-    let day = ExtensionArray::new(
-        Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
-        FoR::try_new(packed, (-5_i32).into()).unwrap().into_array(),
-    )
-    .into_array();
+    let decimal_key = matches!(day.dtype(), vortex::array::dtype::DType::Decimal(..));
+    let filtered = day.len() == 6;
+    let rows = day.len();
+    let keys = [Some(90_i64), Some(1), Some(3), Some(8), None, Some(91)];
+    let names = [0_i64, 101, 303, 808, 999, 0];
+    let range = if filtered { 0..6 } else { 1..5 };
     let stores = Fixture::new(
         StructArray::from_fields(&[
             (
                 "k",
-                PrimitiveArray::from_option_iter([Some(1_i64), Some(3), Some(8), None])
-                    .into_array(),
+                PrimitiveArray::from_option_iter(keys[range.clone()].iter().copied()).into_array(),
             ),
             (
                 "name",
-                PrimitiveArray::from_iter([101_i64, 303, 808, 999]).into_array(),
+                PrimitiveArray::from_iter(names[range].iter().copied()).into_array(),
             ),
             ("opened", day),
-            ("region", ConstantArray::new(9_i32, 4).into_array()),
+            ("region", ConstantArray::new(9_i32, rows).into_array()),
         ])
         .unwrap()
         .into_array(),
-        4,
+        if filtered { 3 } else { 4 },
     );
     let fixtures = [fact, stores];
     // Keep both file owners live for the complete joined plan.
@@ -941,6 +938,16 @@ fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
     let VortexRelationalPlan::Join(first) = &mut last.left else {
         unreachable!()
     };
+    if filtered {
+        let VortexRelationalPlan::Scan(scan) = &mut first.right else {
+            unreachable!()
+        };
+        scan.predicate = Some(shardloom_core::PredicateExpr::Compare {
+            column: ColumnRef::new("name").unwrap(),
+            op: shardloom_core::ComparisonOp::Gt,
+            value: shardloom_core::StatValue::Int64(0),
+        });
+    }
     for field in ["opened", "region"] {
         first.columns.push(column(Side::Right, field, field));
         last.columns.push(column(Side::Left, field, field));
@@ -953,6 +960,7 @@ fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
             measure("sum", Some("amount"), "total"),
         ],
     );
+    let mut outcomes = Vec::new();
     for lanes in [1, 4] {
         let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
         let before = prepared.snapshot().reserved_without_source_segment_cache();
@@ -963,7 +971,7 @@ fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
         assert_eq!(
             rows,
             vec![
-                json!({"group":50,"opened":-2,"region":9,"rows":2*(ROWS-3),"total":"decimal128(38,2):2"}),
+                json!({"group":50,"opened":if decimal_key {json!("decimal128(20,2):-2")} else {json!(-2)},"region":9,"rows":2*(ROWS-3),"total":"decimal128(38,2):2"}),
                 json!({"group":60,"opened":null,"region":9,"rows":1,"total":"decimal128(38,2):7"}),
             ]
         );
@@ -981,12 +989,60 @@ fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
                 (2 * (ROWS - 3) + 1) as u64
             );
         }
+        outcomes.push((rows, receipt.join_work.direct_aggregate));
         drop(result);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
             before
         );
     }
+    outcomes
+}
+
+#[test]
+fn decimal_chain_carries_checked_decimal_keys_across_matches() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let opened = DecimalArray::from_option_iter(
+        [None, Some(-2_i128), Some(1), Some(2)],
+        DecimalDType::new(20, 2),
+    )
+    .into_array();
+    let _ = collect_day_chain(opened);
+}
+
+#[test]
+fn decimal_chain_carries_nullable_days_and_constant_buckets_across_matches() {
+    use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
+    use vortex::encodings::fastlanes::{BitPackedData, FoR};
+    use vortex::extension::datetime::{Date, TimeUnit};
+
+    let mut execution = VortexSession::default().create_execution_ctx();
+    let raw = PrimitiveArray::from_option_iter([None, Some(3_i32), Some(6), Some(7)]).into_array();
+    let packed = BitPackedData::encode(&raw, 3, &mut execution)
+        .unwrap()
+        .into_array();
+    let day = ExtensionArray::new(
+        Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+        FoR::try_new(packed, (-5_i32).into()).unwrap().into_array(),
+    )
+    .into_array();
+
+    // A physical file stores the dates. The scan constructs the filtered
+    // coordinates across two temporal children, retaining the four middle rows.
+    let days = PrimitiveArray::from_option_iter([
+        Some(95_i32),
+        None,
+        Some(-2),
+        Some(1),
+        Some(2),
+        Some(99),
+    ]);
+    let partitioned = ExtensionArray::new(
+        Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+        days.into_array(),
+    )
+    .into_array();
+    assert_eq!(collect_day_chain(day), collect_day_chain(partitioned));
 }
 
 #[test]

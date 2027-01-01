@@ -126,10 +126,17 @@ fn integers(
     else {
         return Ok(None);
     };
-    if !has_headroom(context.memory(), size as u64)
-        || (array.is::<vortex::array::arrays::Dict>()
-            && !crate::local_primitives::native_payload::covers_integer_dictionary(array, context)?)
-    {
+    let extra = if array.is::<vortex::array::arrays::Dict>() {
+        let Some(scratch) =
+            crate::local_primitives::native_payload::integer_dictionary_scratch(array, context)?
+        else {
+            return Ok(None);
+        };
+        scratch
+    } else {
+        0
+    };
+    if !has_headroom(context.memory(), size.saturating_add(extra) as u64) {
         return Ok(None);
     }
     let rows = array.len();
