@@ -547,18 +547,14 @@ impl Table {
     }
 
     pub(super) fn locate(&self, row: usize) -> Result<(usize, usize)> {
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| counts.row_location_searches += 1);
+        observe_computation!(also_debug; row_location_searches += 1);
         if row >= self.rows {
             return Err(failed("row ordinal exceeds retained native input"));
         }
         if let Some(location) = self.positions.locate(row) {
             return Ok(location);
         }
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| {
-            counts.row_location_binary_searches += 1;
-        });
+        observe_computation!(also_debug; row_location_binary_searches += 1);
         let segment = self
             .positions
             .partition(&self.segments.values, row, |segment| segment.start)

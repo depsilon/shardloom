@@ -180,6 +180,18 @@ fn input_matches(measure: &Measure, dtype: &DType) -> bool {
 }
 
 impl Table {
+    #[cfg(feature = "native-plan-observation")]
+    pub(super) fn reserved_bytes(&self) -> u64 {
+        (self.slots.capacity() * size_of::<Slot>()) as u64
+            + self.counts.reserved_bytes()
+            + self.integers.reserved_bytes()
+            + self.strict.reserved_bytes()
+            + self.extended.reserved_bytes()
+            + self.signed_extrema.reserved_bytes()
+            + self.unsigned_extrema.reserved_bytes()
+            + self.float_extrema.reserved_bytes()
+    }
+
     pub(super) fn count_column(&self, index: usize) -> Result<super::CountColumn<'_>> {
         let slot = self.slots[index];
         if !matches!(slot.kind, Kind::Count) {

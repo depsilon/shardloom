@@ -120,19 +120,14 @@ impl SegmentedKeys {
     pub(in crate::local_primitives) fn locate(&self, row: usize) -> Result<(&KeyColumn, usize)> {
         let segments = self.segments.values.as_slice();
         let outside = || failed("match source ordinal exceeds its native column");
-        #[cfg(all(test, debug_assertions))]
+        #[cfg(any(all(test, debug_assertions), feature = "native-plan-observation"))]
         if segments.len() > 1 {
-            crate::local_primitives::native_relational_observation::record(|counts| {
-                counts.matched_key_segment_lookups += 1;
-            });
+            observe_computation!(also_debug; matched_key_segment_lookups += 1);
         }
         let (segment, offset) = if let Some((index, local)) = self.positions.locate(row) {
             (segments.get(index).ok_or_else(outside)?, local)
         } else {
-            #[cfg(all(test, debug_assertions))]
-            crate::local_primitives::native_relational_observation::record(|counts| {
-                counts.matched_key_binary_searches += 1;
-            });
+            observe_computation!(also_debug; matched_key_binary_searches += 1);
             let end = self
                 .positions
                 .partition(segments, row, |segment| segment.start);

@@ -172,6 +172,11 @@ impl<T> ReservedVec<T> {
         Ok(())
     }
 
+    #[cfg(all(feature = "native-plan-observation", unix))]
+    pub(crate) fn reserved_bytes(&self) -> u64 {
+        self.lease.bytes()
+    }
+
     pub(crate) fn into_parts(self) -> (Vec<T>, MemoryLease) {
         (self.values, self.lease)
     }

@@ -308,11 +308,7 @@ impl<'a> RowSet<'a> {
         }
         let mut mapping = ReservedVec::new(context.memory())?;
         mapping.reserve(array.len())?;
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| {
-            counts.group_ordinal_rows += array.len() as u64;
-            counts.group_input_batches += 1;
-        });
+        observe_computation!(also_debug; group_ordinal_rows += array.len() as u64, group_input_batches += 1);
         self.ingest(
             array,
             Target::Groups(&mut mapping),
@@ -320,6 +316,7 @@ impl<'a> RowSet<'a> {
             batch_rows,
             None,
         )?;
+        observe_computation!(group_mapping_capacity_bytes += mapping.reserved_bytes());
         Ok(mapping)
     }
 
@@ -341,6 +338,7 @@ impl<'a> RowSet<'a> {
             batch_rows,
             None,
         )?;
+        observe_computation!(group_mapping_capacity_bytes += mapping.reserved_bytes());
         Ok(mapping)
     }
 
@@ -613,6 +611,10 @@ impl<'a> RowSet<'a> {
         });
         let batch = if self.nulls_equal {
             let batch = Batch::for_membership(array, &self.names, context)?;
+            #[cfg(feature = "native-plan-observation")]
+            if matches!(target, Target::Groups(_)) {
+                observe_computation!(group_key_preparations += self.names.len() as u64);
+            }
             #[cfg(all(test, debug_assertions))]
             batch.observe_membership_input(&self.names);
             batch

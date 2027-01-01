@@ -10,6 +10,28 @@ from .report import STATUSES
 from .semantics import schema_record
 
 
+def validate_computation(values, output_rows, output_batches):
+    """Reconcile completed computation at known boundaries, without deducing a route."""
+    if not isinstance(values, dict) or any(
+        type(n) is not int or not 0 <= n < 2**64 for n in values.values()
+    ):
+        raise ValueError("invalid completed computation counts")
+    if (values.get("publication_rows") != output_rows
+            or values.get("publication_batches") != output_batches or not output_batches):
+        raise ValueError("publication differs from completed output")
+    for portion, total in (
+        ("decimal_block_values", "decimal_block_rows"),
+        ("expression_bounded_product_rows", "expression_decimal_rows"),
+        ("aggregate_column_reuses", "aggregate_column_resolutions"),
+        ("matched_group_ordinal_rows", "match_frame_rows"),
+        ("existing_group_matches", "merge_mapping_entries"),
+        ("row_location_binary_searches", "row_location_searches"),
+        ("matched_key_binary_searches", "matched_key_segment_lookups"),
+    ):
+        if portion not in values or total not in values or values[portion] > values[total]:
+            raise ValueError(f"inconsistent completed computation {portion} / {total}")
+
+
 def worker_outcome(receipt, stdout):
     """Classify supervision before interpreting possibly incomplete worker output."""
     failures = receipt["guard_failures"]

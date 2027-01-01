@@ -79,6 +79,14 @@ impl CountColumn<'_> {
 }
 
 impl Table {
+    #[cfg(feature = "native-plan-observation")]
+    pub(super) fn reserved_bytes(&self) -> u64 {
+        self.slots.reserved_bytes()
+            + self.counts.reserved_bytes()
+            + self.numbers.reserved_bytes()
+            + self.typed.as_ref().map_or(0, typed::Table::reserved_bytes)
+    }
+
     /// Bind one completed count slot once for the entire output batch.
     pub(super) fn count_column(&self, index: usize) -> Result<CountColumn<'_>> {
         if let Some(table) = &self.typed {

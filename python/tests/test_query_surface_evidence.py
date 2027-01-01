@@ -17,6 +17,7 @@ from query_surface.corpus import corpus
 from query_surface.datasets import DatasetSpec, SCHEMAS, GENERATOR_VERSION, file_hash
 from query_surface.diagnostics import extract
 from query_surface.evidence import identity, no_fallback, preparation_fields, validate_dataset, validate_prepared
+from query_surface.evidence import validate_computation
 from query_surface.reference import scalar
 from query_surface.report import summarize
 from query_surface.semantics import ResultType, schema_record
@@ -29,6 +30,29 @@ def write(path, value):
 
 
 class QueryEvidenceTests(unittest.TestCase):
+    def test_completed_computation_counts_use_their_own_domains(self):
+        values = dict(
+            publication_rows=4, publication_batches=1, decimal_block_values=6, decimal_block_rows=9,
+            expression_bounded_product_rows=12, expression_decimal_rows=24,
+            aggregate_column_reuses=1, aggregate_column_resolutions=2,
+            matched_group_ordinal_rows=0, match_frame_rows=0,
+            existing_group_matches=12, merge_mapping_entries=12,
+            row_location_binary_searches=0, row_location_searches=1,
+            matched_key_binary_searches=1, matched_key_segment_lookups=1,
+        )
+        validate_computation(values, 4, 1)
+        for key, bad in (("publication_rows", 3), ("publication_batches", 2),
+                         ("decimal_block_values", 10), ("expression_decimal_rows", 11),
+                         ("aggregate_column_reuses", 3), ("matched_group_ordinal_rows", 1),
+                         ("existing_group_matches", 13), ("row_location_binary_searches", 2),
+                         ("matched_key_segment_lookups", 0), ("aggregate_batches", True),
+                         ("aggregate_batches", -1), ("aggregate_batches", 2**64)):
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                validate_computation(values | {key: bad}, 4, 1)
+        del values["match_frame_rows"]
+        with self.assertRaises(ValueError):
+            validate_computation(values, 4, 1)
+
     def test_unsafe_or_ambiguous_preparation_cannot_be_certified(self):
         good = {"status": "success", "fallback": {"attempted": False, "allowed": False, "engine": None},
             "fields": [{"key": k, "value": v} for k, v in {

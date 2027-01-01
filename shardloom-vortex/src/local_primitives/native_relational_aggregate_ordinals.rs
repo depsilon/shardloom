@@ -201,12 +201,9 @@ impl GroupOrdinals<'_> {
         if rows.map_or(owner.len(), <[usize]>::len) != self.len() {
             return Err(failed("numeric group ordinals changed row count"));
         }
-        #[cfg(all(test, debug_assertions))]
+        #[cfg(any(all(test, debug_assertions), feature = "native-plan-observation"))]
         if self.len() != 0 {
-            super::super::native_relational_observation::record(|counts| {
-                counts.aggregate_numeric_bound_batches += 1;
-                counts.aggregate_numeric_bound_rows += self.len() as u64;
-            });
+            observe_computation!(also_debug; aggregate_numeric_bound_batches += 1, aggregate_numeric_bound_rows += self.len() as u64);
         }
         Ok(())
     }

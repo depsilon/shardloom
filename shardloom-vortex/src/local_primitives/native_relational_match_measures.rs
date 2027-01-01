@@ -92,10 +92,7 @@ impl Measures {
                         total.push(v);
                     })?;
                     totals.values.push(total);
-                    #[cfg(all(test, debug_assertions))]
-                    crate::local_primitives::native_relational_observation::record(|counts| {
-                        counts.aggregate_calculated_total_rows += rows as u64;
-                    });
+                    observe_computation!(also_debug; aggregate_calculated_total_rows += rows as u64);
                 }
                 Calculated::Columns(columns) => {
                     let result = result_batch::build_numeric_column(
@@ -105,10 +102,7 @@ impl Measures {
                         value,
                     )?;
                     columns.values.push(keys(&result, context)?);
-                    #[cfg(all(test, debug_assertions))]
-                    crate::local_primitives::native_relational_observation::record(|counts| {
-                        counts.aggregate_calculated_column_rows += rows as u64;
-                    });
+                    observe_computation!(also_debug; aggregate_calculated_column_rows += rows as u64);
                 }
                 Calculated::Empty => unreachable!("a calculation needs an output"),
             }

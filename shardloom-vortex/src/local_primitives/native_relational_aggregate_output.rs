@@ -175,6 +175,10 @@ impl Aggregate<'_> {
                 crate::local_primitives::native_relational_grouped_cost::Phase::DownstreamExcluded,
             );
             consume(output)?;
+            observe_computation!(
+                aggregate_output_batches += 1,
+                aggregate_output_rows += (end - start) as u64
+            );
             #[cfg(feature = "native-plan-observation")]
             if self.groups.is_some() {
                 context.observe_physical(|work| {

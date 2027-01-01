@@ -31,6 +31,67 @@ macro_rules! counters {
     };
 }
 
+// The collector and its increments are absent from ordinary builds.
+mod computation;
+pub(crate) use computation::{Scope, record};
+
+counters!(Computation {
+    aggregate_states_created,
+    aggregate_batches,
+    aggregate_range_deliveries,
+    aggregate_range_rows,
+    aggregate_column_resolutions,
+    aggregate_validity_preparations,
+    aggregate_value_preparations,
+    aggregate_column_reuses,
+    aggregate_numeric_bound_batches,
+    aggregate_numeric_bound_rows,
+    aggregate_integer_total_rows,
+    aggregate_numeric_state_reuses,
+    aggregate_numeric_reused_rows,
+    aggregate_calculated_total_rows,
+    aggregate_calculated_column_rows,
+    match_frame_batches,
+    match_frame_rows,
+    matched_group_ordinal_rows,
+    group_key_preparations,
+    group_input_batches,
+    group_ordinal_rows,
+    raw_cell_requests,
+    matched_key_segment_lookups,
+    matched_key_binary_searches,
+    row_location_searches,
+    row_location_binary_searches,
+    expression_results,
+    expression_result_rows,
+    expression_output_reuses,
+    expression_decimal_passes,
+    expression_decimal_rows,
+    expression_bounded_product_rows,
+    expression_decimal_literal_rows,
+    decimal_operand_loads,
+    expression_numeric_binary_batches,
+    expression_numeric_binary_rows,
+    expression_numeric_scalar_batches,
+    expression_numeric_scalar_rows,
+    decimal_block_merges,
+    decimal_block_rows,
+    decimal_block_values,
+    decimal_sequential_adds,
+    aggregate_output_batches,
+    aggregate_output_rows,
+    partial_measure_capacity_bytes,
+    merge_mapping_entries,
+    merge_mapping_capacity_bytes,
+    existing_group_matches,
+    group_mapping_capacity_bytes,
+    numeric_arrays_built,
+    numeric_value_bytes_built,
+    numeric_copied_value_bytes,
+    publication_batches,
+    publication_rows,
+});
+
 // A task can return no array. A predicate attached to a task does not
 // establish that every row was compared. Only the comparison provider
 // counts actual encoded dispatches.
@@ -282,6 +343,7 @@ pub(crate) struct Work {
     pub(crate) join_filters: JoinFilters,
     pub(crate) ordinary_stages: [ProbeStage; 9],
     pub(crate) counts: Counts,
+    pub(crate) computation: Computation,
     pub(crate) integer_input: IntegerInput,
     pub(crate) carried: Layout,
     pub(crate) declined: Layout,
@@ -314,6 +376,7 @@ impl Work {
             stage.merge(worker);
         }
         self.counts.merge(delta.counts);
+        self.computation.merge(delta.computation);
         self.integer_input.merge(delta.integer_input);
         self.counts.workers_completed = self.counts.workers_completed.saturating_add(1);
         self.carried.merge(delta.carried);

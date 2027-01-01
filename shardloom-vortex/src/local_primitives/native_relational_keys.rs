@@ -637,6 +637,7 @@ impl KeyColumn {
     /// Scalar arithmetic and selected values preserve the sign of floating
     /// zero. Hash/equality keys use the normalized representation in `cell`.
     pub(super) fn raw_cell(&self, row: usize) -> Result<Cell> {
+        observe_computation!(raw_cell_requests += 1);
         if row >= self.len() {
             return Err(failed("row index exceeds scalar owner"));
         }

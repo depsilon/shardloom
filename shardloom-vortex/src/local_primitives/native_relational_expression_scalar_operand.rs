@@ -51,10 +51,7 @@ pub(in crate::local_primitives) fn evaluate(
             "bound numeric scalar operand changed its domain",
         ));
     }
-    #[cfg(all(test, debug_assertions))]
-    super::super::super::native_relational_observation::record(|counts| {
-        counts.expression_numeric_scalar_batches += 1;
-    });
+    observe_computation!(also_debug; expression_numeric_scalar_batches += 1);
     let output = match value {
         Operand::Integer(value) => {
             integer(&owner, value, literal_left, op, &expression.dtype, context)
@@ -125,10 +122,7 @@ fn observe_row(row: usize, context: &NativeExecutionContext<'_>) -> Result<()> {
     if row.is_multiple_of(1024) {
         context.check_cancelled()?;
     }
-    #[cfg(all(test, debug_assertions))]
-    super::super::super::native_relational_observation::record(|counts| {
-        counts.expression_numeric_scalar_rows += 1;
-    });
+    observe_computation!(also_debug; expression_numeric_scalar_rows += 1);
     Ok(())
 }
 

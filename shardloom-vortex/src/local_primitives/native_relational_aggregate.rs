@@ -2,6 +2,10 @@
 //! retain ordered floating inputs and compensate integer-input additions, with
 //! separate exact decimal totals.
 
+#[cfg(all(test, feature = "native-plan-observation", feature = "vortex-write"))]
+#[path = "native_relational_aggregate_capture.rs"]
+pub(super) mod capture;
+
 #[cfg(test)]
 #[path = "native_relational_aggregate_reuse_tests.rs"]
 mod reuse_tests;
@@ -609,6 +613,7 @@ impl<'a> Aggregate<'a> {
         let quantiles = quantiles::Table::new(&spec, memory, !track_distinct)?;
         let selections = selections::Table::new(&spec, memory)?;
         let collections = collections::Table::new(&spec, memory, !track_distinct)?;
+        observe_computation!(aggregate_states_created += 1);
         Ok(Self {
             spec,
             groups,
@@ -656,6 +661,19 @@ impl<'a> Aggregate<'a> {
         }
         self.complete_products(context)?;
         other.complete_products(context)?;
+        // Capacity arriving at this merge, including moves. Excludes key owners,
+        // variable payloads and scratch. It is neither traffic nor a peak.
+        observe_computation!(
+            partial_measure_capacity_bytes += other.states.reserved_bytes()
+                + other
+                    .decimal_totals
+                    .as_ref()
+                    .map_or(0, ReservedVec::reserved_bytes)
+                + other
+                    .compact
+                    .as_ref()
+                    .map_or(0, compact::Table::reserved_bytes)
+        );
         #[cfg(feature = "native-plan-observation")]
         context.observe_physical(|work| {
             work.counts.partial_merges = work.counts.partial_merges.saturating_add(1);
@@ -742,6 +760,8 @@ impl<'a> Aggregate<'a> {
             .groups
             .as_mut()
             .ok_or_else(|| failed("grouped target rows absent during merge"))?;
+        #[cfg(feature = "native-plan-observation")]
+        let prior_groups = groups.rows();
         let partial = groups.match_partial_groups(other_groups, context)?;
         let matched = partial.is_some();
         if !matched {
@@ -785,6 +805,7 @@ impl<'a> Aggregate<'a> {
             if spec.measures.is_empty() {
                 continue;
             }
+            observe_computation!(merge_mapping_entries += targets.len() as u64);
             let total_groups = groups.rows();
             self.reserve_states_for_merged(total_groups, context)?;
             if single_count {
@@ -803,6 +824,14 @@ impl<'a> Aggregate<'a> {
                     context,
                 )?;
             }
+        }
+        #[cfg(feature = "native-plan-observation")]
+        if let Some(groups) = &self.groups {
+            // Each source ordinal is unique within its own partial.
+            observe_computation!(
+                existing_group_matches += (other_rows - (groups.rows() - prior_groups)) as u64,
+                merge_mapping_capacity_bytes += mapped.reserved_bytes(),
+            );
         }
         if keep_mapping {
             distinct_merge::merge_grouped(self, &other, &mapped.values, context, batch_rows)?;
@@ -1059,6 +1088,9 @@ impl<'a> Aggregate<'a> {
         batch_rows: usize,
     ) -> Result<()> {
         self.consume_inner(array, context, batch_rows, true)?;
+        #[cfg(all(test, feature = "native-plan-observation", feature = "vortex-write"))]
+        capture::completed(&self.spec, array, context)?;
+        observe_computation!(aggregate_batches += 1);
         #[cfg(feature = "native-plan-observation")]
         context.observe_physical(|work| {
             work.counts.aggregate_value_rows = work
@@ -1083,6 +1115,10 @@ impl<'a> Aggregate<'a> {
         // density. Repeated keys later in the same reader batch can otherwise
         // suppress the checked directory before it sees the next key span.
         const SAMPLE_ROWS: usize = 2048;
+        observe_computation!(
+            aggregate_range_deliveries += 1,
+            aggregate_range_rows += array.len() as u64
+        );
         let sample = range_rows != 0
             && self
                 .groups
@@ -1468,6 +1504,7 @@ impl<'a> Aggregate<'a> {
                 .as_ref()
                 .map(|name| logical_field_from_native_array(array, name))
                 .transpose()?;
+            observe_computation!(aggregate_column_resolutions += u64::from(column.is_some()));
             if matches!(ordinals, GroupOrdinals::Scalar(_))
                 && self.compact.is_none()
                 && matches!(
@@ -1492,20 +1529,20 @@ impl<'a> Aggregate<'a> {
             }
             let count_validity = measure.function == Function::Count && column.is_some();
             let need_hash = measure.function.is_distinct();
-            if !prepared.as_ref().is_some_and(|prior| {
+            let reused = prepared.as_ref().is_some_and(|prior| {
                 column
                     .as_ref()
                     .is_some_and(|column| prior.matches(measure, column, count_validity, need_hash))
-            }) {
+            });
+            observe_computation!(aggregate_column_reuses += u64::from(reused));
+            if !reused {
                 prepared = None;
                 if let (Some(name), Some(array)) = (measure.column.as_deref(), &column) {
                     let (validity, values, hashable) = if count_validity {
+                        observe_computation!(aggregate_validity_preparations += 1);
                         (Some(parent_validity(array, context)?), None, false)
                     } else {
-                        #[cfg(all(test, debug_assertions))]
-                        super::native_relational_observation::record(|counts| {
-                            counts.aggregate_value_preparations += 1;
-                        });
+                        observe_computation!(also_debug; aggregate_value_preparations += 1);
                         let prepared_keys = if need_hash {
                             KeyColumn::for_membership_with_float_policy(
                                 array,

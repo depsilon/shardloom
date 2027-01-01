@@ -61,10 +61,7 @@ pub(super) fn accumulate(
                 // The preceding prefix has been committed. This coefficient
                 // may promote the state, including before later cancellation.
                 output.total(ordinals.at(row)).add(value, source)?;
-                #[cfg(all(test, debug_assertions))]
-                crate::local_primitives::native_relational_observation::record(|work| {
-                    work.decimal_sequential_adds += 1;
-                });
+                observe_computation!(also_debug; decimal_sequential_adds += 1);
                 start = row + 1;
                 break;
             }
@@ -80,10 +77,7 @@ pub(super) fn accumulate(
         match values.raw_cell(row)? {
             Cell::Null => {}
             Cell::Decimal(value, dtype) if dtype == source => {
-                #[cfg(all(test, debug_assertions))]
-                crate::local_primitives::native_relational_observation::record(|work| {
-                    work.decimal_sequential_adds += 1;
-                });
+                observe_computation!(also_debug; decimal_sequential_adds += 1);
                 totals[ordinals.at(row) * width + index].add(value, source)?;
             }
             _ => return Err(failed("decimal aggregate input domain changed")),
@@ -125,18 +119,12 @@ impl Output<'_> {
             if partial.count != 0 {
                 self.total(group)
                     .merge_partial(partial.sums.iter().sum(), partial.count)?;
-                #[cfg(all(test, debug_assertions))]
-                crate::local_primitives::native_relational_observation::record(|work| {
-                    work.decimal_block_merges += 1;
-                });
+                observe_computation!(also_debug; decimal_block_merges += 1);
+                observe_computation!(decimal_block_values += partial.count);
             }
         }
         let next = result?;
-        #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|work| {
-            let end = next.map_or(rows.end, |(row, _)| row);
-            work.decimal_block_rows += (end - rows.start) as u64;
-        });
+        observe_computation!(also_debug; decimal_block_rows += (next.map_or(rows.end, |(row, _)| row) - rows.start) as u64);
         Ok(next)
     }
 }

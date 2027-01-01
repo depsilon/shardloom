@@ -137,7 +137,7 @@ jobs:
               cargo clippy -p shardloom-cli -p shardloom-vortex --all-targets --features release-user-surfaces -- -D warnings
           - lane: native_vortex_observation
             command: |
-              cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation -- output_window_observation::tests credit_window::tests
+              cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation -- output_window_observation::tests credit_window::tests native_physical_observation:: computation_tests::
               cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation provider_tests::normalization_tests::
           - lane: synthetic_spill_resources
             command: |

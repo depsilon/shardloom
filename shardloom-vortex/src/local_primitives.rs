@@ -1,5 +1,24 @@
 #![allow(clippy::must_use_candidate)]
 
+// Share existing debug-test observation sites with the optional completed
+// work report. The expressions themselves disappear from ordinary builds.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+macro_rules! observe_computation {
+    (also_debug; $($field:ident += $amount:expr),+ $(,)?) => {{
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            $(counts.$field += $amount;)+
+        });
+        observe_computation!($($field += $amount),+);
+    }};
+    ($($field:ident += $amount:expr),+ $(,)?) => {{
+        #[cfg(feature = "native-plan-observation")]
+        crate::native_physical_observation::record(|counts| {
+            $(counts.$field = counts.$field.saturating_add($amount);)+
+        });
+    }};
+}
+
 #[cfg(all(feature = "vortex-local-primitives", not(target_arch = "wasm32")))]
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::native_io_decisions::NativeIoCapabilityDecisions;

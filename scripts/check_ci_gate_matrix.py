@@ -93,7 +93,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "cargo clippy -p shardloom-vortex --lib --features vortex-local-primitives -- -D warnings",
             "cargo check -p shardloom-vortex --features vortex-encoded-read-spike",
             "cargo check -p shardloom-vortex --features release-user-surfaces",
-            "cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation -- output_window_observation::tests credit_window::tests",
+            "cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation -- output_window_observation::tests credit_window::tests native_physical_observation:: computation_tests::",
             "cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation provider_tests::normalization_tests::",
             "cargo test -p shardloom-exec --lib --features spill-payload-fs spill_payload::tests -- --test-threads=1",
             "cargo test -p shardloom-vortex --lib --features shardloom-exec/spill-payload-fs bounded_execution::tests -- --test-threads=1",
