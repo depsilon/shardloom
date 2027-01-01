@@ -13,7 +13,8 @@ per-query ownership guarantee. Original records and decisions are unchanged.
 | Session peak | Lifetime high-water mark of the pool, including preparation, previous requests, exports and retained results. |
 | Allocation peak | High-water mark since the last successful configurable allocation admission, seeded with the surviving live reservations. Fixed pools retain their lifetime scope. |
 | Execution peak | Allocation peak only for one verified, exclusive native collect with one admission. Includes in-call preparation. Ends before output conversion. |
-| Retained at start | Live reservations immediately before that call. An uninitialized native owner has no pool yet. |
+| Retained before call | Live pool reservations at the caller snapshot. A session without a native owner starts without a pool. |
+| Retained at start | Live balance captured under the pool lock at successful admission, when the allocation peak resets. Optional state may already have been released. |
 | Incremental peak above start | Execution peak minus live start. This measures growth above a baseline. Eviction or release can hide replacement allocations. |
 | Retained at completion | All pool reservations at the end of collect, including any prior owners, prepared state and current result. |
 | Output retained | Only measured where the control can release every unrelated owner, check the result in isolation and confirm zero after its last reference drops. |
@@ -40,9 +41,18 @@ uses one context per provider across the analytical requests and holds
 the earlier Arrow results for comparison. Generated operator controls
 have fresh contexts. The [boundary checks](../../../../benchmarks/traditional_analytics/query_surface/reservation_evidence.py)
 compare live snapshots and frozen fields before any export. A changed
-grant, additional execution, missing scope or different live and frozen
-peaks invalidates the control. The harness owns the session exclusively.
+grant, additional execution, missing scope, skipped allocation sequence
+or disagreement between the live and frozen fields invalidates the control. The harness owns the session exclusively.
 A report without these boundaries cannot establish the execution peak.
+
+The first replay assumed the caller snapshot still described the admitted
+owner. Vortex Q06 refuted that assumption twice. It had 9,740,896 bytes
+live before the call, an allocation peak of 7,342,627 and 6,317,584 live at
+completion. These values describe different instants. Those attempts cannot
+supply an execution start or an incremental peak. The pool now records the
+balance together with its admission sequence. A denied grant advances
+neither. The frozen result must agree with the live allocation and the
+sequence must advance exactly once. Export is a later admission.
 
 ## Reproduction
 

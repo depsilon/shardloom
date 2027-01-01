@@ -347,6 +347,36 @@ precision, scale, rounding and overflow boundary and the first diagnostic.
 Extend the controls upstream of the captured aggregation input, including
 conditional branches and arithmetic outside the analytical shapes.
 
+During binding classify each value as a final output, consumer-owned array,
+reusable block, register, constant, selection mask or direct contribution.
+Recognize structural equality only after binding, including selection and
+conditional demand. A completed discounted price can serve its own output
+and the charge expression. Verify the reuse before optimizing the remaining
+discount and tax factors. A repeated expression in an unselected branch
+must never trigger evaluation. Release scratch and retained values after
+their last compatible consumer. Preserve exact whole-projection reuse.
+
+The [chunk evaluator](../../shardloom-vortex/src/local_primitives/native_relational_expression_chunk.rs)
+binds up to eight columns, eight registers and 32 operations in chunks of
+256 rows. Retain the checked decimal kernel. Test bounded decimal arithmetic,
+comparisons, booleans, conditionals, multiple results and aggregate updates
+against the original expression-major diagnostics, including errors across
+a chunk boundary. Require evidence of register pressure, instruction
+footprint or construction cost before changing program limits. Use typed
+loops for dense arithmetic, selections for sparse inputs, per-label work
+for dictionaries, proven multiplicities for constants, cache-local state
+for small groups and independent lookups for random probes.
+
+Use the [5B lifetime proof](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md)
+for nonadjacent compatible SUM and AVG inputs. Preserve independent
+accumulators and the unfunded single-use path. For the 5B Parquet Q01
+baseline, 4,812,139 inputs in 2,384 deliveries led to 9,536 decimal passes,
+19,248,556 decimal expression rows, 33,684,973 decimal block rows, 62,557,807
+expression result rows and 9,542 numeric arrays. The 307,976,968 constructed
+value bytes are cumulative. Reconcile all changes, including extra scratch,
+with four output groups. Check Q06, Q12, Q14 and a non-TPC-H workload
+alongside the Q01 experiment.
+
 ## 5.5 Aggregate partitioning and locality · P0
 
 Compare Q01, Q03, Q13, `high_group` and `volume_by_day`. Trace
@@ -385,6 +415,18 @@ encounter order. Compare direct state transfer, worker-local partials,
 incremental growth, reusable merge mappings and ordinal reconciliation.
 Overlapping DISTINCT domains require exact membership. Include Q16 and Q18
 alongside the grouped controls.
+
+The initial Q03 observations reported 16, 4 and 2 states for Parquet,
+Vortex and IPC, with 15, 3 and 1 merges and 8,871, 7,060 and 4,548
+incoming remaps respectively. Ten final outputs do not describe the
+partial work. Link every new state to a concurrent lane, a semantic
+barrier or a funded partition. Compare sequential delivery reuse with
+complete-key partitions and deterministic hierarchical merge. Preserve
+direct ordinal access, established ordered groups and compact strategies.
+Test arrays of structures against separate typed columns under the actual
+update pattern. Require low- and high-cardinality evidence across worker
+counts, including rotated dictionaries, duplicate labels, NULLs, skew
+and overlapping distinct populations.
 
 ## 5.6 Shared joins and the aggregate handoff · P0
 
@@ -434,7 +476,46 @@ scope. Test complete build reduction separately from earlier probe rejection.
 Retain duplicate, residual and validation obligations, including invalid
 values on discarded rows. Counts alone cannot establish the cause.
 
-## 5.7 Repeated computation and ownership · P1
+### 5E Position consumers and legal plan alternatives
+
+Trace [projected groups and measures](../../shardloom-vortex/src/local_primitive_relational_join_measure_page.rs)
+to the first declined operation. Q09 is the primary control. Check the
+year derived from the order date and the multi-input decimal expression
+for discounted price less supply cost times quantity separately. Locate
+the first unsupported operation before widening the binder. The initial
+record shows 1,306,965 equality probe inputs, 261,393 assembled rows,
+261,393 aggregate rows and 175 groups. Compare ordinary and position
+consumption with checked decimal programs, derived temporal keys,
+compatible casts, conditionals, repeated intermediates and multiple joined
+operands. Retain validation of hidden fields, NULL-extended outer matches,
+residuals, duplicate multiplicity and declared expression order.
+
+Preserve Q03, Q10 and Q18 direct contributions. Recheck the Q02, Q11,
+Q17 and Q21 measure declines, Q07 and Q08 source eligibility, Q11 projection
+and Q05 unrestricted positions. For Q05 reconcile 7,801 versus 740,515
+intermediate matches. For Q19 trace 5,880 versus 166,000 retained rows
+and 6,150 versus 174,578 probe inputs. Trace three versus five moved
+restrictions on Q21 and 1,220,000 initially retained positions on Q18.
+Preserve corrupted-unused-value and changed-generation controls.
+
+Use [group-domain proof](../../shardloom-vortex/src/local_primitive_relational_group_domain.rs)
+for mixed sources only with independent, immutable ownership and generations,
+complete necessary validation, compatible equality, replay and effect safety.
+Investigate bounded Robust Predicate Transfer on acyclic equality graphs
+with existing sealed domains and filtered dimensions. Do not add an input
+pass or skip exact matching. Decline before changing observable work if
+validation or ownership is insufficient.
+
+Retain the connected greedy order as a candidate. Enumerate legal connected
+orders for small graphs and bound larger searches. Preserve barriers for
+effects, errors and order. Compare expected post-filter rows, complete-key
+distinct counts, duplicates, multiplicity, projected widths, peak build
+bytes, probes and downstream positions, grouping and ordering. Keep the
+existing plan on insufficient evidence. Record estimates, deterministic
+tie resolution and actual populations. Feed the proven decisions into
+[Series 6](engine-to-production-roadmap-2027-01-01.md#6-cost-aware-and-adaptive-planning).
+
+## 5.7 Repeated computation and ownership · P0
 
 On Q17 and Q18 map each declared consumer to its fields, row domain,
 expressions, physical visits, preparation, replayed population, held owners,
@@ -469,6 +550,17 @@ Apply the same transfer review to DISTINCT, sets, windows, conditional
 aggregates, quantiles, statistics, semi and anti joins, scalar subqueries,
 repeated subplans and result construction through delivery. Include checks
 outside TPC-H. Exercise aliases and release through the last owner.
+
+Compare query-local subplan reuse, legal decorrelation and reuse of
+membership and grouping results with recomputation. Q17 has 4,823 group
+inputs over roughly 2,059 invocations plus 412 scalar rows across roughly
+306 joined aggregate invocations. Q12 has 25,199 joined rows in 117–597
+deliveries. Distinguish setup avoided from delivery count. Test persistent
+bindings, scratch and state across compatible spans. Never concatenate all
+source arrays to manufacture a larger computation. At each dictionary,
+position, key, decimal, sparse, segmented, text and Arrow transition record
+the existing representation, consumer need, conversion obligation, bounded
+alternative and cost of keeping any additional owner.
 
 ## 5.8 Computational scheduling · P0
 
@@ -506,7 +598,14 @@ complexity, representation, fanout and group cardinality. Include short and
 long inputs, Q13, Q18, Q21 and high-cardinality grouping. No additional
 worker pool, timing or profiling campaign is authorized.
 
-## 5.9 Memory locality and intermediate layout · P1
+At the next authorized CPU campaign distinguish starvation, serial work,
+unequal partitions, queue contention, bandwidth limits, synchronization,
+parallel setup, merge and ordered delivery stalls. Measure useful work,
+total CPU and elapsed time together. The 90% objective is open. Preserve
+cheap metadata completion on one core. Keep the existing portable compiler
+defaults and retain the [prior decisions](engine-to-production-roadmap-2027-01-01.md#7-analytical-kernels-and-simplification).
+
+## 5.9 Memory locality and intermediate layout · P0
 
 At each proposed change inventory indirect visits, allocations and growth,
 retained backing, repeated conversion, pointer traversal, scattered updates,
@@ -574,14 +673,16 @@ Supplemental comparisons cannot change the official decision.
 ## 7 Development sequence
 
 Keep the historical review and executable controls active throughout.
-Implement 5B first, then 5D typed grouping before 5C arithmetic, followed
-by 5E, 5F, 5G and integrated 5H. The package identifiers stay stable.
+Retain the verified 5B work and first 5D transfers. Finish 5C, then the
+remaining 5D work, 5E, 5F, 5G and integrated 5H. Correct 8A evidence now
+and apply 9A throughout. The [roadmap](engine-to-production-roadmap-2027-01-01.md)
+keeps subsequent planning and production decisions separate.
 
 | Package | Primary controls | Required decision or deliverable |
 | --- | --- | --- |
 | 5A | Q01, Q03, Q12, Q17 | Preserve boundary controls A–F and worker-local observations. |
 | 5B | Q01, Q17, `volume_by_day` | Prepare through last use, reduce supported representations and amortize small deliveries. |
-| 5C | Q01, Q06, Q14, Q17, derived arithmetic | Share typed programs, completed intermediates and arithmetic with aggregate consumers. |
+| 5C | Q01, Q06, Q12, Q14, Q17, derived arithmetic | Share typed programs, completed intermediates and arithmetic with aggregate consumers. |
 | 5D | Q01, Q03, Q13, Q16, Q18, `high_group`, `volume_by_day` | Transfer typed group updates and exact partial-state ownership. |
 | 5E | Q03, Q05, Q07, Q09, Q12, Q19, Q21 | Trace restrictions, indexes, expressions and downstream matched positions. |
 | 5F | Q03, Q09, Q13, Q18, Q21, `fanout5`, large groups | Generalize proven computational worker eligibility and shared CPU kernels. |
