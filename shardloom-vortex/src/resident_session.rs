@@ -222,6 +222,8 @@ pub struct ResidentSessionSnapshot {
     /// Actual executor grant, not measured concurrent lane utilization.
     pub admitted_max_parallelism: usize,
     pub memory: LiveMemorySnapshot,
+    /// First live balance of the reported configurable allocation, when admitted.
+    pub allocation_admission: Option<shardloom_exec::live_memory::AllocationAdmission>,
     /// Shared optional source state; its credits are included in `memory`.
     pub source_segment_cache:
         Option<shardloom_core::native_file_scan::NativeSourceSegmentCacheSnapshot>,
@@ -913,12 +915,14 @@ impl ResidentVortexSession {
 
     #[must_use]
     pub fn snapshot(&self) -> ResidentSessionSnapshot {
+        let (memory, allocation_admission) = self.0.memory.snapshot_with_admission();
         ResidentSessionSnapshot {
             prepared_source_opens: self.0.opens.load(Ordering::Relaxed),
             completed_executions: self.0.executions.load(Ordering::Relaxed),
             provider_background_workers: self.0.provider_background_workers,
             admitted_max_parallelism: self.0.cpu_limit(),
-            memory: self.0.memory.snapshot(),
+            memory,
+            allocation_admission,
             source_segment_cache: {
                 #[cfg(unix)]
                 {

@@ -57,33 +57,45 @@ def collect_memory(fields, before, after):
     if not grant or after.get("memory_limit_bytes") != grant:
         raise ValueError("collection grant differs from snapshot")
     if before.get("native_owner_initialized") is True:
-        start = _bytes(before.get("reserved_bytes"))
+        live_before = _bytes(before.get("reserved_bytes"))
+        prior = before.get("allocation_sequence")
+        sequence = 0 if prior is None and before.get("allocation_start_reserved_bytes") is None else _bytes(prior)
         previous = _bytes(before.get("peak_reserved_bytes"))
         count = _bytes(before.get("completed_executions"))
-        if before.get("memory_limit_bytes") != grant or start > previous:
+        if before.get("memory_limit_bytes") != grant or live_before > previous:
             raise ValueError("collection changed an existing grant or start population")
     elif before.get("native_owner_initialized") is False and all(
             before.get(k) is None for k in ("reserved_bytes", "peak_reserved_bytes",
-                                           "allocation_peak_reserved_bytes", "completed_executions")):
+                                           "allocation_peak_reserved_bytes", "allocation_sequence",
+                                           "allocation_start_reserved_bytes", "completed_executions")):
         # No pool existed. This is the only case where an absent start is zero.
-        start = previous = count = 0
+        live_before = previous = count = sequence = 0
     else:
         raise ValueError("missing pre-collection reservation evidence")
     if _bytes(after.get("completed_executions")) != count + 1:
         raise ValueError("expected exactly one completed native execution")
     peaks = {}
-    for key in ("peak_reserved_bytes", "allocation_peak_reserved_bytes", "reserved_bytes"):
+    for key in ("peak_reserved_bytes", "allocation_peak_reserved_bytes", "reserved_bytes",
+                "allocation_start_reserved_bytes", "allocation_sequence"):
         peaks[key] = _bytes(fields.get(OBSERVED + key))
         if peaks[key] != _bytes(after.get(key)):
             raise ValueError(f"collection and frozen result disagree on {key}")
+    if peaks["allocation_sequence"] != sequence + 1:
+        raise ValueError("native collect requires exactly one allocation admission")
+    start = peaks["allocation_start_reserved_bytes"]
     session = peaks["peak_reserved_bytes"]
     allocation = peaks["allocation_peak_reserved_bytes"]
     end = peaks["reserved_bytes"]
     if not (max(start, end) <= allocation <= grant and max(previous, allocation) <= session):
-        raise ValueError("inconsistent native peak populations")
+        raise ValueError(
+            f"inconsistent native peak populations: start={start}, end={end}, "
+            f"allocation={allocation}, grant={grant}, previous={previous}, session={session}"
+        )
     return dict(
         schema=MEMORY_SCHEMA,
         scope="exclusive_native_collect_including_in_call_preparation_before_export",
+        allocation_sequence=peaks["allocation_sequence"],
+        retained_before_call_bytes=live_before,
         session_peak_bytes=session,
         allocation_peak_bytes=allocation,
         execution_peak_bytes=allocation,
@@ -118,15 +130,17 @@ def _one(native_session, rows, validate):
     plan.release_prepared()
     del plan, source
     retained = _bytes(native_session.snapshot()["reserved_bytes"])
-    if not retained or retained + proof["retained_start_bytes"] != proof["retained_at_completion_bytes"]:
+    if (not retained or proof["retained_before_call_bytes"] != proof["retained_start_bytes"]
+            or retained + proof["retained_start_bytes"] != proof["retained_at_completion_bytes"]):
         raise ValueError("could not isolate the retained output")
     proof.update(output_retained_bytes=retained, rows=rows)
     values, info = result.row_export()
     if (not info["complete"] or len(values) != rows
             or any(value != {"h": 2 * (i + 50)} for i, value in enumerate(values))):
         raise ValueError("wrong independent range output")
-    if dict(result.report) != fields:
-        raise ValueError("result export changed the frozen collection report")
+    if (_bytes(native_session.snapshot()["allocation_sequence"]) <= proof["allocation_sequence"]
+            or dict(result.report) != fields):
+        raise ValueError("expected separate export admission and a frozen collection report")
     del values, result
     if native_session.snapshot()["reserved_bytes"] != 0:
         raise ValueError("control result did not release its final reservation")

@@ -237,6 +237,13 @@ fn smaller_command_allocation_reports_its_own_peak_and_keeps_lifetime_history() 
         assert_eq!(
             field(
                 &result,
+                "execution_resource_observed_native_allocation_start_reserved_bytes"
+            ),
+            "1024"
+        );
+        assert_eq!(
+            field(
+                &result,
                 "execution_resource_observed_native_peak_reserved_bytes"
             ),
             (MEMORY_BYTES + 4096).to_string()

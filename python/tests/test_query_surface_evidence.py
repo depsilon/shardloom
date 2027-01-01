@@ -81,17 +81,21 @@ class QueryEvidenceTests(unittest.TestCase):
 
     def test_native_memory_evidence_requires_one_exclusive_collection(self):
         before = dict(native_owner_initialized=True, memory_limit_bytes=4096,
-                      peak_reserved_bytes=3072, reserved_bytes=256, completed_executions=1)
+                      peak_reserved_bytes=3072, reserved_bytes=1024, completed_executions=1,
+                      allocation_sequence=7, allocation_start_reserved_bytes=0)
         after = before | dict(allocation_peak_reserved_bytes=768, reserved_bytes=384,
-                              completed_executions=2)
+                              completed_executions=2, allocation_sequence=8,
+                              allocation_start_reserved_bytes=256)
         fields = dict(execution_resource_memory_observation_scope=SESSION_SCOPE,
                       execution_resource_allocation_memory_observation_scope=ALLOCATION_SCOPE,
                       execution_resource_admitted_memory_bytes="4096")
-        for key in ("reserved_bytes", "peak_reserved_bytes", "allocation_peak_reserved_bytes"):
+        for key in ("reserved_bytes", "peak_reserved_bytes", "allocation_peak_reserved_bytes",
+                    "allocation_sequence", "allocation_start_reserved_bytes"):
             fields[OBSERVED + key] = str(after[key])
         record = collect_memory(fields, before, after)
         self.assertEqual(record["execution_peak_bytes"], 768)
         self.assertEqual(record["session_peak_bytes"], 3072)
+        self.assertEqual(record["retained_before_call_bytes"], 1024)
         self.assertEqual(record["retained_start_bytes"], 256)
         self.assertEqual(record["incremental_peak_above_start_bytes"], 512)
         self.assertEqual(record["retained_at_completion_bytes"], 384)
@@ -102,12 +106,15 @@ class QueryEvidenceTests(unittest.TestCase):
                     {"native_owner_initialized": False}, {"memory_limit_bytes": 2048}):
             with self.subTest(after=bad), self.assertRaises(ValueError):
                 collect_memory(fields, before, after | bad)
-        for bad in ({"reserved_bytes": 800}, {"reserved_bytes": None}, {"peak_reserved_bytes": 3500},
+        for bad in ({"reserved_bytes": 3200}, {"reserved_bytes": None}, {"peak_reserved_bytes": 3500},
+                    {"allocation_sequence": 8}, {"allocation_sequence": 6},
                     {"native_owner_initialized": False}, {"memory_limit_bytes": 2048}):
             with self.subTest(before=bad), self.assertRaises(ValueError):
                 collect_memory(fields, before | bad, after)
         for bad in ({"execution_resource_memory_observation_scope": "unknown"},
                     {OBSERVED + "peak_reserved_bytes": "unavailable"},
+                    {OBSERVED + "allocation_start_reserved_bytes": None},
+                    {OBSERVED + "allocation_sequence": "1"},
                     {OBSERVED + "allocation_peak_reserved_bytes": True}):
             with self.subTest(fields=bad), self.assertRaises(ValueError):
                 collect_memory(fields | bad, before, after)
