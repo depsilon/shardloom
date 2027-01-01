@@ -396,7 +396,8 @@ fn decimal_product_validates_the_last_product_and_releases_partial_output() {
             assert_eq!(memory.snapshot().reserved_bytes, before);
             drop(credit);
             let output = expr.evaluate(&input, context)?;
-            assert_values(&output, &vec![Some(300); ROWS], 4, context);
+            let expected = vec![Some(300); ROWS];
+            assert_values(&output, &expected, 4, context);
             Ok(())
         })
         .unwrap();

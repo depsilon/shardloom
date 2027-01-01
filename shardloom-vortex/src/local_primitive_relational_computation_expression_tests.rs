@@ -1,7 +1,6 @@
 //! Incremental grouped-expression stages over one unchanged native source.
 
 use super::*;
-use serde_json::json;
 
 use std::collections::HashMap;
 use vortex::array::dtype::DType;
@@ -255,6 +254,7 @@ fn computation_expression_stages_keep_source_order_and_match_independent_values(
         .map(|(_, totals)| u64::from(totals.rows))
         .sum::<u64>();
 
+    let mut grouping_storage = None;
     for stage in 1..=7 {
         let prepared = prepare_relational(&stage_plan(&fixture, stage), policy()).unwrap();
         let pool = prepared.session.shared_memory_pool();
@@ -299,17 +299,41 @@ fn computation_expression_stages_keep_source_order_and_match_independent_values(
             work["computation"]["aggregate_output_rows"].as_u64(),
             Some(u64::try_from(groups.len()).unwrap())
         );
+        let c = &work["computation"];
+        if stage == 1 {
+            grouping_storage = Some((
+                c["numeric_arrays_built"].as_u64().unwrap(),
+                c["numeric_value_bytes_built"].as_u64().unwrap(),
+            ));
+        }
+        if stage >= 6 {
+            let products = (stage - 5) as u64;
+            assert_eq!(
+                c["expression_decimal_passes"],
+                products * c["aggregate_batches"].as_u64().unwrap()
+            );
+            assert_eq!(c["expression_decimal_tile_rows"], products * filtered_rows);
+            assert_eq!(c["expression_decimal_rows"], 2 * products * filtered_rows);
+            let deliveries = c["aggregate_batches"].as_u64().unwrap();
+            // The integral product and each projected decimal product own
+            // one array per delivery on top of the group-only control.
+            let (arrays, bytes) = grouping_storage.unwrap();
+            assert_eq!(
+                c["numeric_arrays_built"],
+                (1 + products) * deliveries + arrays
+            );
+            assert_eq!(
+                c["numeric_value_bytes_built"],
+                (8 + 16 * products) * filtered_rows + bytes
+            );
+            assert_eq!(
+                c["expression_output_reuses"],
+                (1 + 2 * products) * deliveries
+            );
+        }
         if stage >= 2 {
             assert_eq!(work["counts"]["aggregate_value_rows"], filtered_rows);
         }
-        eprintln!(
-            "s5c {}",
-            json!({
-                "stage": stage,
-                "counts": work["counts"],
-                "computation": work["computation"],
-            })
-        );
         drop(execution);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
@@ -383,7 +407,18 @@ fn computation_scalar_and_conditional_totals_keep_separate_selection_domains() {
         let pool = prepared.session.shared_memory_pool();
         let initial = prepared.snapshot().reserved_without_source_segment_cache();
         let original = collect_original(&prepared, &CancellationToken::default(), verify).unwrap();
-        eprintln!("expression {name} {}", original.work["computation"]);
+        let c = &original.work["computation"];
+        let rows = original.work["counts"]["aggregate_value_rows"]
+            .as_u64()
+            .unwrap();
+        if name == "product" {
+            assert_eq!(c["expression_decimal_rows"], rows);
+            assert_eq!(c["expression_decimal_tile_rows"], 0);
+        } else {
+            let small = (0..ROWS).filter(|r| (3..6).contains(&(r % 11))).count() as u64;
+            assert_eq!(c["expression_decimal_tile_rows"], rows + small);
+            assert_eq!(c["expression_decimal_rows"], 2 * (rows + small));
+        }
         drop(original);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),

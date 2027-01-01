@@ -24,7 +24,7 @@ const MAX_COLUMNS: usize = 8;
 const MAX_REGS: usize = 8;
 const MAX_OPS: usize = 32;
 const MAX_COLUMN_NAME_BYTES: usize = 256;
-const CHUNK_ROWS: usize = 256;
+pub(super) const CHUNK_ROWS: usize = 256;
 const CHUNK_MASK_WORDS: usize = CHUNK_ROWS / 64;
 const F64_MAX_EXACT_INTEGER: i128 = 9_007_199_254_740_992;
 
@@ -472,8 +472,17 @@ impl ProgramCompiler {
             {
                 let out_ty = reg_type(&expression.dtype)?;
                 let (lreg, lty) = self.compile_node(left)?;
-                let (rreg, rty) = self.compile_node(right)?;
-                self.free_reg(rreg);
+                // This program contains only pure, eager arithmetic. The
+                // right child has the same validation, literal bits, type
+                // and selection as the completed left register. Keep its
+                // values and validity live until both operands are read.
+                let (rreg, rty) = if left.same_expression(right) {
+                    (lreg, lty)
+                } else {
+                    let result = self.compile_node(right)?;
+                    self.free_reg(result.0);
+                    result
+                };
                 self.free_reg(lreg);
                 let dst = self.alloc_reg()?;
                 self.push_op(ChunkOp::Binary {
@@ -1884,6 +1893,69 @@ mod tests {
             DType::Primitive(PType::I64, n),
             Kind::Binary(Box::new(left), op, Box::new(right)),
         )
+    }
+
+    #[test]
+    fn repeated_numeric_subtree_keeps_one_live_register_including_validity() {
+        let difference = |name, value: i64| {
+            i64_bin(
+                pcol(name, PType::I64, true),
+                BinaryOp::Subtract,
+                plit(Scalar::from(value)),
+            )
+        };
+        let times = |rhs| i64_bin(difference("x", 4), BinaryOp::Multiply, rhs);
+        let expression = times(difference("x", 4));
+        let program = NumericChunkProgram::compile(&expression).unwrap();
+        assert_eq!(program.op_count, 4);
+        assert_eq!(program.column_count, 1);
+        for other in [difference("x", 5), difference("y", 4)] {
+            let independent = NumericChunkProgram::compile(&times(other)).unwrap();
+            assert_eq!(independent.op_count, 7);
+        }
+        let floating = |constant| {
+            f64_bin(
+                pcol("x", PType::F64, true),
+                BinaryOp::Add,
+                plit(Scalar::from(constant)),
+            )
+        };
+        let signed_zeros = f64_bin(floating(0.0_f64), BinaryOp::Multiply, floating(-0.0_f64));
+        assert_eq!(
+            NumericChunkProgram::compile(&signed_zeros)
+                .unwrap()
+                .op_count,
+            7
+        );
+        let rows = CHUNK_ROWS * 2 + 3;
+        let values: Vec<_> = (0..rows)
+            .map(|i| (i % 7 != 0).then_some(i64::try_from(i).unwrap() - 256))
+            .collect();
+        let input = StructArray::from_fields(&[(
+            "x",
+            PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
+        )])
+        .unwrap()
+        .into_array();
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let out = expression.evaluate(&input, ctx)?;
+                let mut execution = ctx.native_session().create_execution_ctx();
+                for (row, item) in values.iter().enumerate() {
+                    assert_eq!(
+                        out.execute_scalar(row, &mut execution)
+                            .unwrap()
+                            .as_primitive()
+                            .as_::<i64>(),
+                        item.map(|x| (x - 4) * (x - 4))
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]

@@ -312,6 +312,30 @@ def _check_values(ctx, sources, name, control, kind, observed, types):
     return work | dict(output_rows=len(rows))
 
 
+def run_computation(observed):
+    """Independent arithmetic, operator and publication checks on private files."""
+    import tempfile
+
+    from query_surface.computation_values import arithmetic, shuffled_amounts
+
+    proof = {kind: {} for kind in READERS}
+    types = {}
+    with tempfile.TemporaryDirectory(prefix="computation-controls-") as tmp:
+        for make in (arithmetic, shuffled_amounts):
+            tables, controls = make()
+            paths = _write_fixtures(Path(tmp), tables)
+            for kind in READERS:
+                lanes = 4 if make is arithmetic else 1
+                with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=lanes) as ctx:
+                    read_file = getattr(ctx, READERS[kind])
+                    sources = {name: read_file(path) for name, path in paths[kind].items()}
+                    for name, case in controls.items():
+                        require(name not in proof[kind], f"duplicate computational control {name}")
+                        work = _check_values(ctx, sources, name, case, kind, observed, types)
+                        proof[kind][name] = work | dict(worker_limit=lanes)
+    return proof
+
+
 def run_operators(observed):
     """Use private files and a Python oracle, with no analytical input dependency."""
     import tempfile
@@ -403,6 +427,7 @@ def main():
         parser.add_argument("--" + arg, type=Path, required=arg in ("library", "out"))
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--operators", action="store_true")
+    generated.add_argument("--computation", action="store_true")
     generated.add_argument("--ranked", action="store_true")
     generated.add_argument("--reservations", action="store_true")
     for kind in ("vortex", "orc", "ipc"):
@@ -416,15 +441,19 @@ def main():
     require(installed.is_relative_to(Path(sys.prefix).resolve())
             and digest(installed) == digest(opts.library), "mismatched installed library")
     require(not opts.out.exists(), "refusing to replace an existing control")
-    if opts.operators or opts.ranked or opts.reservations:
+    if opts.operators or opts.ranked or opts.reservations or opts.computation:
         require(tuple(opts.cases) == CASES, "analytical subsetting does not apply to operator controls")
         if opts.reservations:
             controls = reservation_controls(native, lambda data: completed(data, opts.observed))
             write_result(opts, installed, {}, reservations=controls,
                          fixture=digest(Path(__file__).with_name("reservation_evidence.py")))
             return
-        run, fixture = ((run_ranked, "parity_ranked_values.py") if opts.ranked
-                        else (run_operators, "parity_values.py"))
+        if opts.computation:
+            run, fixture = run_computation, "computation_values.py"
+        elif opts.ranked:
+            run, fixture = run_ranked, "parity_ranked_values.py"
+        else:
+            run, fixture = run_operators, "parity_values.py"
         write_result(opts, installed, run(opts.observed),
                      fixture=digest(Path(__file__).with_name(fixture)))
         return

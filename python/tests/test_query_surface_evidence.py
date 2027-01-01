@@ -72,12 +72,30 @@ class QueryEvidenceTests(unittest.TestCase):
                            ("aggregate_batches", "unavailable")):
             with self.subTest(field=key, value=value), self.assertRaises(ValueError):
                 validate_computation(values | {key: value}, 0, 1)
-        for version in ("computation-v1", "unknown"):
+        for version in ("computation-v1", "computation-v2", "unknown"):
             with self.assertRaises(ValueError):
                 validate_computation(values, 0, 1, schema=version)
         for rows, batches in ((False, 1), (0, True), (0, 1.0)):
             with self.assertRaises(ValueError):
                 validate_computation(values, rows, batches)
+
+    def test_decimal_tiles_have_two_operations_and_one_literal_per_row(self):
+        values = dict.fromkeys(COMPUTATION_FIELDS, 0) | dict(
+            publication_batches=1, expression_decimal_rows=514, expression_decimal_passes=1,
+            expression_decimal_literal_rows=257, expression_decimal_tile_rows=257,
+        )
+        validate_computation(values, 0, 1)
+        for key, value in (("expression_decimal_rows", 513),
+                           ("expression_decimal_literal_rows", 256),
+                           ("expression_decimal_tile_rows", 258)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_computation(values | {key: value}, 0, 1)
+        del values["expression_decimal_tile_rows"]
+        with self.assertRaises(ValueError):
+            validate_computation(values, 0, 1)
+        validate_computation(values, 0, 1, schema="computation-v2")
+        with self.assertRaises(ValueError):
+            validate_computation(values | {"short_group_hits": 1}, 0, 1, schema="computation-v2")
 
     def test_native_memory_evidence_requires_one_exclusive_collection(self):
         before = dict(native_owner_initialized=True, memory_limit_bytes=4096,

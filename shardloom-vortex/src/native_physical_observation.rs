@@ -87,6 +87,7 @@ counters!(Computation {
     expression_decimal_rows,
     expression_bounded_product_rows,
     expression_decimal_literal_rows,
+    expression_decimal_tile_rows,
     decimal_operand_loads,
     expression_numeric_binary_batches,
     expression_numeric_binary_rows,

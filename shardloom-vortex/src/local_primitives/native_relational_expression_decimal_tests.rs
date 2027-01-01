@@ -325,9 +325,13 @@ fn decimal_output_respects_narrow_domains_credit_and_cancellation() {
         let values = keys(&input, context)?;
         let output = DType::Decimal(DecimalDType::new(8, 4), Nullability::NonNullable);
         token.cancel();
+        let program = Program {
+            arithmetic: Arithmetic::bind(BinaryOp::Multiply, &dtype, &dtype, &output)?.unwrap(),
+            literal: None,
+        };
         let error = binary(
             (&values, &dtype),
-            BinaryOp::Multiply,
+            &program,
             (&values, &dtype),
             &output,
             context,

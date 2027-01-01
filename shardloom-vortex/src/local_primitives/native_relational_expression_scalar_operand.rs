@@ -31,7 +31,6 @@ pub(in crate::local_primitives) fn evaluate(
             context,
             completed,
             (literal, array, literal_left),
-            op,
         );
     }
     let Some(value) = admit(literal, array, &expression.dtype, op) else {

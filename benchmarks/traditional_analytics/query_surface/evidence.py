@@ -12,7 +12,7 @@ from .semantics import schema_record
 
 # Schema versions describe the nested computation record. The enclosing
 # native_completed_v1 record has independent scan and operator domains.
-COMPUTATION_SCHEMA = "computation-v2"
+COMPUTATION_SCHEMA = "computation-v3"
 COMPUTATION_V1_FIELDS = frozenset("""
     aggregate_states_created aggregate_batches aggregate_range_deliveries
     aggregate_range_rows aggregate_column_resolutions aggregate_validity_preparations
@@ -34,7 +34,7 @@ COMPUTATION_V1_FIELDS = frozenset("""
     group_mapping_capacity_bytes numeric_arrays_built numeric_value_bytes_built
     numeric_copied_value_bytes publication_batches publication_rows
 """.split())
-COMPUTATION_FIELDS = COMPUTATION_V1_FIELDS | frozenset("""
+COMPUTATION_V2_FIELDS = COMPUTATION_V1_FIELDS | frozenset("""
     aggregate_inputs_retained aggregate_integer_segments aggregate_input_credit_declines
     short_group_prepared_spans short_group_prepared_rows grouped_additive_blocks
     grouped_additive_rows grouped_count_traversals_saved typed_measure_merges
@@ -42,12 +42,15 @@ COMPUTATION_FIELDS = COMPUTATION_V1_FIELDS | frozenset("""
     short_group_dictionary_rows short_group_rebindings short_group_allocations
     short_group_rows short_group_hits short_group_tiles
 """.split())
+COMPUTATION_FIELDS = COMPUTATION_V2_FIELDS | {"expression_decimal_tile_rows"}
 
 
 def validate_computation(values, output_rows, output_batches, *, schema=COMPUTATION_SCHEMA):
     """Require complete observed counts. Never infer a version from missing keys."""
     if schema == COMPUTATION_SCHEMA:
         required = COMPUTATION_FIELDS
+    elif schema == "computation-v2":
+        required = COMPUTATION_V2_FIELDS
     elif schema == "computation-v1":
         required = COMPUTATION_V1_FIELDS
     else:
@@ -61,6 +64,10 @@ def validate_computation(values, output_rows, output_batches, *, schema=COMPUTAT
             or values["publication_batches"] != output_batches or not output_batches):
         raise ValueError("publication differs from completed output")
     if schema == COMPUTATION_SCHEMA:
+        tiled = values["expression_decimal_tile_rows"]
+        if tiled > values["expression_decimal_literal_rows"] or 2 * tiled > values["expression_decimal_rows"]:
+            raise ValueError("inconsistent decimal tile population")
+    if schema != "computation-v1":
         if not (values["short_group_dictionary_rows"] <= values["short_group_direct_rows"]
                 and values["short_group_direct_rows"] + values["short_group_prepared_rows"]
                 <= values["short_group_hits"] <= values["short_group_rows"]):
