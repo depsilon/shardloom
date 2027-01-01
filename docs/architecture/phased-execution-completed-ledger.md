@@ -23,6 +23,19 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, native reservation boundaries and evidence
+
+[Admission and collection evidence](../benchmarks/evidence/shared-computation-2027-01-01/memory.md)
+covers `91e3218f7`, `00fc96d6c` and the installed wheel at `615f1a9a9`.
+The pool now records retained bytes and a sequence at each successful
+grant. A pre-call snapshot alone could not prove the Q06 start. Two
+rejected assumptions and the corrected replay remain documented.
+All 116 independent results and six isolated checks passed. The 257-row
+collection peaked at 146,176 bytes even following 196,609 rows. Both
+computation schemas replay with exact fields. A session peak cannot
+establish per-query ownership. Downstream lease and pressure work remains
+open. G223 and G246 keep their existing decisions.
+
 ### January 1, 2027 — item 20, aggregate inputs and computational reuse
 
 [Shared input lifetimes and group updates](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md)

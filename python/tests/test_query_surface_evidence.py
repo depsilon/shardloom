@@ -119,6 +119,68 @@ class QueryEvidenceTests(unittest.TestCase):
             with self.subTest(fields=bad), self.assertRaises(ValueError):
                 collect_memory(fields | bad, before, after)
 
+    def test_installed_reservation_boundaries_and_complete_computation_archive(self):
+        evidence = ROOT / "docs/benchmarks/evidence/shared-computation-2027-01-01"
+        with (evidence / "computation-v2.csv").open(newline="") as source:
+            archive = csv.DictReader(source)
+            fields = set(archive.fieldnames) - {
+                "control", "provider", "output_rows", "relational_output_batches",
+            }
+            self.assertEqual(len(archive.fieldnames), 76)
+            self.assertEqual(len(fields), 72)
+            expected = {}
+            for row in archive:
+                key = row["provider"], row["control"]
+                self.assertNotIn(key, expected)
+                expected[key] = int(row["output_rows"])
+                validate_computation({k: int(row[k]) for k in fields}, expected[key],
+                                     int(row["relational_output_batches"]), schema="computation-v2")
+        operators = {"constrained", "duplicates", "high_groups", "lookup", "volume_by_day",
+                     "wide_sum", "wide_top"}
+        analytical = {f"q{i:02}" for i in range(1, 23)}
+        self.assertEqual(set(expected), {(p, c) for p in ("parquet", "vortex", "orc", "ipc")
+                                          for c in operators | analytical})
+        prior = {}
+        isolated = {}
+        with (evidence / "reservations.csv").open(newline="") as source:
+            for row in csv.DictReader(source):
+                name, session = row["request"], row["session"]
+                start = int(row["retained_start_bytes"])
+                execution = int(row["execution_peak_bytes"])
+                lifetime = int(row["session_peak_bytes"])
+                end = int(row["retained_at_completion_bytes"])
+                sequence = int(row["allocation_sequence"])
+                self.assertEqual(execution, int(row["allocation_peak_bytes"]))
+                self.assertLessEqual(max(start, end), execution)
+                self.assertLessEqual(execution, lifetime)
+                self.assertEqual(int(row["incremental_peak_above_start_bytes"]), execution - start)
+                self.assertEqual(row["untracked_bytes"], "")
+                if row["process_rss_after_collect_bytes"]:
+                    self.assertGreater(int(row["process_rss_after_collect_bytes"]), 0)
+                prior_sequence, prior_peak = prior.get(session, (0, 0))
+                self.assertGreater(sequence, prior_sequence)
+                self.assertGreaterEqual(lifetime, prior_peak)
+                prior[session] = sequence, lifetime
+                if row["cohort"] == "isolation":
+                    self.assertEqual(start, int(row["retained_before_call_bytes"]))
+                    self.assertGreater(end, start)
+                    self.assertEqual(end - start, int(row["output_retained_bytes"]))
+                    self.assertNotIn((session, name), isolated)
+                    isolated[session, name] = int(row["output_rows"]), execution, lifetime
+                else:
+                    self.assertEqual(row["cohort"], "all" if name in analytical else "ops")
+                    provider = session.removesuffix("_" + name)
+                    self.assertEqual(int(row["output_rows"]), expected.pop((provider, name)))
+                    self.assertEqual(row["output_retained_bytes"], "")
+        self.assertFalse(expected)
+        large, small = isolated["large", "1"], isolated["small", "1"]
+        self.assertEqual((large[0], small[0], len(isolated)), (196609, 257, 6))
+        self.assertLess(small[1], large[1])
+        self.assertGreaterEqual(isolated["large_small", "2"][2], large[1])
+        for order, records in (("large_small", (large, small)), ("small_large", (small, large))):
+            for i, reference in enumerate(records, start=1):
+                self.assertEqual(isolated[order, str(i)][:2], reference[:2])
+
     def test_shared_computation_preserves_certified_execution_and_held_domains(self):
         evidence = ROOT / "docs" / "benchmarks" / "evidence"
 

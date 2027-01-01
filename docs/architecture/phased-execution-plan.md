@@ -1351,8 +1351,8 @@ Use the same plan for SQL, DataFrame and CLI requests.
 
 - [ ] **8A · P0 now. Verify allocation scope and ownership under PERF-03.**
   - Execution checklist:
-    - [ ] Correct the [5B peak attribution](../benchmarks/evidence/shared-computation-2027-01-01/memory.md). Prove start, execution peak, incremental ownership, retained output and release in both request orders and fresh sessions. Report process RSS and exclusions independently.
-    - [ ] Require the complete versioned computation schema. Replay the archived and current evidence. Reject absent, duplicate, malformed and incompatible counts without inventing zeroes.
+    - [x] Correct the [5B peak attribution](../benchmarks/evidence/shared-computation-2027-01-01/memory.md). Prove start, execution peak, incremental ownership, retained output and release in both request orders and fresh sessions. Report process RSS and exclusions independently.
+    - [x] Require the complete versioned computation schema. Replay the archived and current evidence. Reject absent, duplicate, malformed and incompatible counts without inventing zeroes.
     - [ ] Trace the final lease across input, selection, scratch, state, queues, spill, writer and downstream aliases. Prove release after refusal, interruption and reuse.
   - **ShardLoom technique review:** Follow the existing memory pool and worker completion owners. A cumulative observation never authorizes work. Run the [8A controls](engine-to-production-roadmap-2027-01-01.md#8a-reservation-evidence) and keep CG-8, CG-14, CG-16 and CG-19 separate.
 

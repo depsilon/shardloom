@@ -54,6 +54,48 @@ balance together with its admission sequence. A denied grant advances
 neither. The frozen result must agree with the live allocation and the
 sequence must advance exactly once. Export is a later admission.
 
+## Installed check at `615f1a9a9`
+
+The [122 collection records](reservations.csv) cover 22 analytical and seven
+generated requests on each of four inputs, plus six isolated range checks.
+The [complete computation records](computation-v2.csv) retain all 72
+counters for the 116 analytical and generated requests. The
+[replay tests](../../../../python/tests/test_query_surface_evidence.py)
+also read the earlier 54-counter record with its explicit version.
+The fresh run matched every independent answer, including result order,
+and preserved the earlier final group, ordinary joined row, direct
+contribution and aggregate value populations. It collected no timings.
+
+| Range input | Collection peak in each run | Session peak when second | Session peak when isolated | Isolated output |
+| --- | ---: | ---: | ---: | ---: |
+| 257 rows | 146,176 | 1,823,440 | 181,236 | 69,000 |
+| 196,609 rows | 1,806,832 | 1,806,832 | 1,806,832 | 1,666,312 |
+
+All figures are bytes. Each range started with 59,756 bytes live. Each
+output was measured after dropping the plan and source, and released its
+last reservation after verification. All six checks ended
+with zero live bytes after release. The small request following the large
+one kept a high session peak because the intervening export shared the pool.
+
+In the corrected Vortex Q06 control the pre-call balance was 9,708,408.
+The admission balance was 516,534, the collection peak 7,413,999 and the
+increment above admission 6,897,465. The session peak was 124,860,391.
+Parquet Q09 reached 1,130,040,348 and the same session peak appeared on
+13 later requests. For example Q22 peaked at 52,306,198 during collection.
+Empty cells indicate an unavailable quantity. In particular, shared
+sessions cannot attribute the entire closing balance to one result.
+The final lease through spill, writing and downstream aliases needs
+separate verification.
+
+The source revision is `615f1a9a9d7a71ec2e876745cbf4819a2f428b57`.
+These SHA-256 values identify the local observation build.
+
+| Artifact | Digest |
+| --- | --- |
+| Python native library | `817bcc9006d882d88148716baf34e3f0727b58eb88cbbb47b1571cd5a5c31feb` |
+| CLI | `a54cb7e70dc6b05f8765ae6d05c87917d48882ae863efd0fad9f5e97c1936f53` |
+| Local macOS arm64 wheel | `de63da8d76b3271df35ac1d7d4e635265a23425f957647e7fc7c1193324ae1dc` |
+
 ## Reproduction
 
 Use the [installed environment](README.md) from the same source revision.
