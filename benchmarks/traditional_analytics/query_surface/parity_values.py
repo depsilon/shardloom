@@ -51,6 +51,7 @@ def make_tables() -> dict:
 
     return {
         "events": table(event_names, columns),
+        "activity": table(("day",), ([i % 365 for i in range(EVENT_COUNT)],)),
         "labels": table(("g", "tag"), ([row[0] for row in labels], [row[1] for row in labels])),
     }
 
@@ -115,6 +116,11 @@ def cases() -> dict:
         "wide_sum": (sum_sql, sum_aliases, [tuple(sums)]),
         "wide_top": (top_sql, top_names, top_rows),
         "high_groups": (high_sql, ("k", "n", "total"), high_rows),
+        "volume_by_day": (
+            "SELECT day, COUNT(*) AS n FROM activity GROUP BY day ORDER BY day",
+            ("day", "n"),
+            [(day, len(range(day, EVENT_COUNT, 365))) for day in range(365)],
+        ),
         "duplicates": (duplicate_sql, ("g", "n", "tag_sum"), duplicate_rows),
         "constrained": (constrained_sql, ("g", "total", "n"), constrained_rows),
     }

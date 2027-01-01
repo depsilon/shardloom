@@ -1182,36 +1182,6 @@ impl DecimalColumn {
         (self.dtype == source).then(|| self.max_magnitude())
     }
 
-    /// Preserve the scalar accessor's first error and skip null storage.
-    /// A stricter caller bound can end a run early. Return the first
-    /// unconsumed, validated coefficient for the ordered accumulator.
-    pub(super) fn visit_coefficients(
-        &self,
-        rows: std::ops::Range<usize>,
-        limit: u128,
-        mut visit: impl FnMut(usize, i128),
-    ) -> Result<Option<(usize, i128)>> {
-        let max_magnitude = self.max_magnitude();
-        debug_assert!(limit <= max_magnitude);
-        let all_valid = self.valid.all_true();
-        vortex::array::match_each_decimal_value_type!(self.values.values_type(), |D| {
-            let values = self.values.buffer::<D>();
-            for row in rows {
-                if all_valid || self.valid.value(row) {
-                    let stored = DecimalValue::from(values[row]);
-                    if let Some(value) = stored.cast::<i128>()
-                        && value.unsigned_abs() <= limit
-                    {
-                        visit(row, value);
-                    } else {
-                        return Ok(Some((row, Self::coefficient(stored, max_magnitude)?)));
-                    }
-                }
-            }
-        });
-        Ok(None)
-    }
-
     /// Dispatch once per predicate word and check only live coefficients. A
     /// null slot can contain arbitrary physical bytes, including a wide value.
     pub(super) fn matching_word(

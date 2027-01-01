@@ -5,7 +5,7 @@
 //! Input/provider allocations and allocator overhead are separate scopes. There
 //! is no per-chunk top-K pruning, floating-point coercion, or fallback route.
 
-use super::aggregate_chunk_jobs::ChunkWorkerContext;
+use super::{aggregate_chunk_jobs::ChunkWorkerContext, native_numeric_owner::NativeNumericOwner};
 use shardloom_core::{Result, ShardLoomError};
 #[cfg(test)]
 use shardloom_exec::live_memory::LiveMemoryPool;
@@ -13,6 +13,7 @@ use shardloom_exec::live_memory::MemoryLease;
 #[cfg(test)]
 use std::cmp::Ordering;
 use std::{fmt::Debug, mem::size_of};
+use vortex::array::match_each_integer_ptype;
 
 mod sealed {
     pub trait Sealed {}
@@ -103,6 +104,15 @@ pub(super) fn count_numeric_values<K: NumericCountKey>(
         }
         pairs.push((key, 1_u64));
     }
+    coalesce(pairs, rows, lease, context)
+}
+
+fn coalesce<K: NumericCountKey>(
+    mut pairs: Vec<(K, u64)>,
+    rows: u64,
+    lease: MemoryLease,
+    context: &ChunkWorkerContext,
+) -> Result<OwnedNumericCounts<K>> {
     context.check_cancelled()?;
     // Unstable sorting uses no allocation and the count is insensitive to
     // ordering among identical integer keys. Input chunks bound this work.
@@ -145,58 +155,122 @@ pub(super) fn count_numeric_constant<K: NumericCountKey>(
     Ok(OwnedNumericCounts { pairs, rows, lease })
 }
 
-/// Coalesce pre-aggregated weighted `(key, weight)` dictionary entries inside
-/// the worker thread without expanding per-row keys.
-pub(super) fn count_numeric_weighted_pairs<K: NumericCountKey>(
-    weighted: &[(K, u64)],
-    total_rows: u64,
+/// One counter per physical label and at most one output pair per label.
+/// A repeated logical key can occupy several dictionary slots.
+pub(super) fn dictionary_bytes<K: NumericCountKey>(entries: usize) -> Result<u64> {
+    partial_bytes::<K>(entries)?
+        .checked_add(counter_bytes(entries)?)
+        .ok_or_else(|| failed("numeric dictionary scratch capacity overflowed"))
+}
+
+fn counter_bytes(entries: usize) -> Result<u64> {
+    entries
+        .checked_mul(size_of::<u64>())
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or_else(|| failed("dictionary counter capacity overflowed"))
+}
+
+pub(super) struct DictionaryCounts {
+    counts: Vec<u64>,
+    used: usize,
+    _credit: MemoryLease,
+}
+
+/// Borrow exactly the admitted code interval. No assumption about codes in
+/// adjacent slices, code ordering or dictionary uniqueness survives this call.
+pub(super) fn count_codes(
+    codes: &NativeNumericOwner,
+    rows: std::ops::Range<usize>,
+    entries: usize,
+    worker: &ChunkWorkerContext,
+    lease: &mut MemoryLease,
+) -> Result<DictionaryCounts> {
+    worker.check_cancelled()?;
+    if !codes.all_valid() || !codes.is_integer() || rows.end > codes.len() || rows.start > rows.end
+    {
+        return Err(failed(
+            "numeric dictionary codes changed type, validity or extent",
+        ));
+    }
+    let credit = lease.split(counter_bytes(entries)?)?;
+    let mut counts = Vec::new();
+    counts.try_reserve_exact(entries).map_err(|error| {
+        failed(&format!(
+            "dictionary code histogram allocation failed: {error}"
+        ))
+    })?;
+    if counts.capacity() != entries {
+        return Err(failed(
+            "allocated dictionary counters differ from admitted capacity",
+        ));
+    }
+    counts.resize(entries, 0_u64);
+    let used = match_each_integer_ptype!(codes.ptype(), |C| {
+        count_indices(
+            &codes.primitive().as_slice::<C>()[rows],
+            &mut counts,
+            worker,
+        )?
+    });
+    Ok(DictionaryCounts {
+        counts,
+        used,
+        _credit: credit,
+    })
+}
+
+fn count_indices<C: Copy + TryInto<usize>>(
+    codes: &[C],
+    counts: &mut [u64],
+    worker: &ChunkWorkerContext,
+) -> Result<usize> {
+    let mut used = 0;
+    for (row, &code) in codes.iter().enumerate() {
+        if row.is_multiple_of(1024) {
+            worker.check_cancelled()?;
+        }
+        let count = code
+            .try_into()
+            .ok()
+            .and_then(|index| counts.get_mut(index))
+            .ok_or_else(|| failed("numeric dictionary code exceeded values length"))?;
+        used += usize::from(*count == 0);
+        *count = checked_count(*count, 1)?;
+    }
+    Ok(used)
+}
+
+/// Read only referenced labels. The owned result retains the full charged
+/// capacity even when equal labels in different slots coalesce.
+pub(super) fn count_labels<K: NumericCountKey>(
+    values: &[K],
+    counts: &DictionaryCounts,
+    rows: u64,
     context: &ChunkWorkerContext,
     task_lease: &mut MemoryLease,
 ) -> Result<OwnedNumericCounts<K>> {
     context.check_cancelled()?;
-    let non_zero = weighted.iter().filter(|&&(_, weight)| weight > 0).count();
-    let lease = task_lease.split(partial_bytes::<K>(non_zero)?)?;
-    let mut pairs = reserved_pairs(non_zero)?;
-    let mut seen_rows = 0_u64;
-    for (index, &(key, weight)) in weighted.iter().enumerate() {
+    if values.len() != counts.counts.len() {
+        return Err(failed("dictionary label domain changed"));
+    }
+    let lease = task_lease.split(partial_bytes::<K>(counts.used)?)?;
+    let mut pairs = reserved_pairs(counts.used)?;
+    let mut seen = 0_u64;
+    for (index, &weight) in counts.counts.iter().enumerate() {
         if index.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        if weight == 0 {
-            continue;
+        if weight != 0 {
+            seen = checked_count(seen, weight)?;
+            pairs.push((values[index], weight));
         }
-        seen_rows = seen_rows
-            .checked_add(weight)
-            .ok_or_else(|| failed("weighted dictionary row count overflowed u64"))?;
-        pairs.push((key, weight));
     }
-    if seen_rows != total_rows {
+    if seen != rows {
         return Err(failed(
             "weighted dictionary weights differed from chunk row count",
         ));
     }
-    context.check_cancelled()?;
-    pairs.sort_unstable_by_key(|pair| pair.0);
-    context.check_cancelled()?;
-    let mut groups = 0_usize;
-    for index in 0..pairs.len() {
-        if index.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let (key, count) = pairs[index];
-        if groups > 0 && pairs[groups - 1].0 == key {
-            pairs[groups - 1].1 = checked_count(pairs[groups - 1].1, count)?;
-        } else {
-            pairs[groups] = (key, count);
-            groups += 1;
-        }
-    }
-    pairs.truncate(groups);
-    Ok(OwnedNumericCounts {
-        pairs,
-        rows: total_rows,
-        lease,
-    })
+    coalesce(pairs, rows, lease, context)
 }
 
 /// Complete one balanced pair merge, preserving both inputs on failure.

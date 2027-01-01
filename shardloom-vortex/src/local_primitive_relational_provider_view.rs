@@ -82,6 +82,7 @@ pub(super) enum Kind<'a> {
     Aggregate {
         input: View<'a>,
         spec: &'a native_relational_aggregate::Spec,
+        count_partial: bool,
     },
     Sort {
         input: View<'a>,
@@ -151,11 +152,13 @@ impl<'a> View<'a> {
                     input,
                     spec,
                     expansion: None,
+                    count_partial,
                     ..
                 } => match spec.plain_measures() {
                     Some(spec) => Kind::Aggregate {
                         input: Self::Node(input),
                         spec,
+                        count_partial: *count_partial,
                     },
                     None => Kind::Unsupported,
                 },

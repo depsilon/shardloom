@@ -1,6 +1,7 @@
 //! Existing integer chunk partials feed the existing grouped COUNT owner.
 //! The caller proves a total sort consumer; no source replay or new state owner.
 
+use super::integer_blocks::ResidentDictionary;
 use super::{
     Aggregate, Function, Spec, failed, keys, logical_field_from_native_array, parent_validity,
 };
@@ -32,10 +33,7 @@ mod tests;
 fn integer(dtype: &DType) -> bool {
     matches!(
         dtype,
-        DType::Primitive(
-            PType::I32 | PType::I64 | PType::U64,
-            Nullability::NonNullable
-        )
+        DType::Primitive(PType::I32 | PType::I64 | PType::U64, _)
     )
 }
 
@@ -58,10 +56,9 @@ pub(super) fn admitted(spec: &Spec, mut field: impl FnMut(&str) -> Option<DType>
         && measure.decimal_source.is_none()
         && measure.decimal_output.is_none()
         && measure.distinct_fields.is_empty()
-        && measure
-            .column
-            .as_deref()
-            .is_none_or(|column| field(column).is_some_and(|dtype| integer(&dtype)))
+        && measure.column.as_deref().is_none_or(|column| {
+            field(column).is_some_and(|dtype| !dtype.is_nullable() && integer(&dtype))
+        })
 }
 
 // Only this pool's capacity refusal is optional. Poisoned allocation policy,
@@ -116,35 +113,66 @@ pub(super) fn try_consume(
     );
     let key = logical_field_from_native_array(array, &aggregate.spec.group_names[0])?;
     let constant = key.is::<Constant>();
-    let rows = if constant { 1 } else { key.len() };
-    // All three admitted pair layouts have their own checked capacity calculation.
-    let bytes = match key.dtype() {
-        DType::Primitive(PType::I32, _) => numeric_count_partial::partial_bytes::<i32>(rows)?,
-        DType::Primitive(PType::I64, _) => numeric_count_partial::partial_bytes::<i64>(rows)?,
-        DType::Primitive(PType::U64, _) => numeric_count_partial::partial_bytes::<u64>(rows)?,
-        _ => return Err(failed("admitted COUNT key dtype changed")),
-    };
-    let selected = if constant {
-        key.slice(0..1).map_err(vortex_error)?
+    let (owner, codes) = if let Some(ResidentDictionary {
+        labels,
+        codes,
+        rows,
+    }) = dictionary(&key, context)?
+    {
+        (labels, Some((codes, rows)))
     } else {
-        key
+        let selected = if constant {
+            key.slice(0..1).map_err(vortex_error)?
+        } else {
+            key
+        };
+        let KeyColumn::Numeric(owner) = keys(&selected, context)? else {
+            return Err(failed("admitted COUNT key is not numeric"));
+        };
+        if owner.len() != if constant { 1 } else { array.len() } {
+            return Err(failed("admitted COUNT key changed row count"));
+        }
+        // The numeric owner already resolved this delivery's mask. NULL keys
+        // need the ordinary group table's NULL slot before any state changes.
+        if !owner.all_valid() {
+            if selected.dtype().is_nullable() {
+                return Ok(false);
+            }
+            return Err(failed("nonnullable COUNT key changed validity"));
+        }
+        (owner, None)
     };
-    let KeyColumn::Numeric(owner) = keys(&selected, context)? else {
-        return Err(failed("admitted COUNT key is not numeric"));
-    };
-    if !owner.all_valid() || owner.len() != rows {
-        return Err(failed("admitted COUNT key changed validity or row count"));
-    }
-    // Required selected-key preparation runs before optional partial storage so
-    // the latter cannot consume the provider's grant and masquerade as its error.
-    let Some(mut lease) = optional_reserve(context, bytes)? else {
-        return Ok(false);
-    };
-    let worker = ChunkWorkerContext::Inline(context.cancellation().clone());
+
+    // Prepare the required key before reserving optional partial storage.
+    // Counters and unassigned credit expire before publishing any group.
     macro_rules! reduce {
         ($type:ty) => {{
             let values = owner.primitive().as_slice::<$type>();
-            let partial = if constant {
+            let bytes = if codes.is_some() {
+                numeric_count_partial::dictionary_bytes::<$type>(values.len())?
+            } else {
+                numeric_count_partial::partial_bytes::<$type>(values.len())?
+            };
+            let Some(mut lease) = optional_reserve(context, bytes)? else {
+                return Ok(false);
+            };
+            let worker = ChunkWorkerContext::Inline(context.cancellation().clone());
+            let partial = if let Some((codes, rows)) = codes {
+                let counts = numeric_count_partial::count_codes(
+                    &codes,
+                    rows,
+                    values.len(),
+                    &worker,
+                    &mut lease,
+                )?;
+                numeric_count_partial::count_labels(
+                    values,
+                    &counts,
+                    array.len() as u64,
+                    &worker,
+                    &mut lease,
+                )?
+            } else if constant {
                 numeric_count_partial::count_numeric_constant(
                     values[0],
                     array.len() as u64,
@@ -154,6 +182,7 @@ pub(super) fn try_consume(
             } else {
                 numeric_count_partial::count_numeric_values(values, &worker, &mut lease)?
             };
+            drop(lease);
             consume_partial(aggregate, array, &partial, context, batch_rows, constant)
         }};
     }
@@ -163,6 +192,46 @@ pub(super) fn try_consume(
         PType::U64 => reduce!(u64),
         _ => Err(failed("admitted COUNT key physical type changed")),
     }
+}
+
+/// The scalar reducer already proves resident child storage. Retain the
+/// dictionary's own code coordinates and never inspect discarded neighbours.
+/// A selected interval never needs more partial capacity than one pair per
+/// visible key. Do not make a previously funded operation request more credit.
+fn dictionary(
+    key: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<ResidentDictionary>> {
+    use vortex::array::arrays::{Dict, dict::DictArraySlotsExt as _};
+    if key.is::<vortex::array::arrays::Primitive>() || key.is::<Constant>() {
+        return Ok(None);
+    }
+    let Some((leaf, rows)) = super::native_payload::resident_leaf(key) else {
+        return Ok(None);
+    };
+    let Some(dict) = leaf.as_opt::<Dict>() else {
+        return Ok(None);
+    };
+    if leaf.dtype() != key.dtype() || rows.len() != key.len() {
+        return Ok(None);
+    }
+    let entries = dict.values().len();
+    let affordable = match leaf.dtype() {
+        DType::Primitive(PType::I32, _) => fits_partial::<i32>(entries, rows.len())?,
+        DType::Primitive(PType::I64 | PType::U64, _) => fits_partial::<u64>(entries, rows.len())?,
+        _ => false,
+    };
+    if !affordable {
+        return Ok(None);
+    }
+    Ok(ResidentDictionary::bind(&leaf, rows, context)?
+        .filter(|dict| dict.labels.all_valid() && dict.codes.all_valid()))
+}
+
+fn fits_partial<K: NumericCountKey>(entries: usize, rows: usize) -> Result<bool> {
+    Ok(entries < rows
+        && numeric_count_partial::dictionary_bytes::<K>(entries)?
+            <= numeric_count_partial::partial_bytes::<K>(rows)?)
 }
 
 fn consume_partial<K: NumericCountKey + NativePType + HostBufferElement>(
@@ -187,7 +256,8 @@ fn consume_partial<K: NumericCountKey + NativePType + HostBufferElement>(
         });
         return Ok(false);
     }
-    let Some(reduced) = reduced_keys(&aggregate.spec.group_names[0], partial, context)? else {
+    let (name, dtype) = &aggregate.spec.groups[0];
+    let Some(reduced) = reduced_keys(name, dtype.nullability(), partial, context)? else {
         return Ok(false);
     };
     // Every optional scratch allocation is complete. Any error below propagates;
@@ -241,6 +311,7 @@ fn consume_partial<K: NumericCountKey + NativePType + HostBufferElement>(
 
 fn reduced_keys<K: NumericCountKey + NativePType + HostBufferElement>(
     name: &str,
+    nullability: Nullability,
     partial: &OwnedNumericCounts<K>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
@@ -276,7 +347,10 @@ fn reduced_keys<K: NumericCountKey + NativePType + HostBufferElement>(
     }
     let column = PrimitiveArray::new(
         Buffer::<K>::from_byte_buffer(data.freeze()),
-        Validity::NonNullable,
+        match nullability {
+            Nullability::NonNullable => Validity::NonNullable,
+            Nullability::Nullable => Validity::AllValid,
+        },
     )
     .into_array();
     let array = StructArray::try_new(

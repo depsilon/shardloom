@@ -19,6 +19,9 @@ use vortex::array::arrays::{
 #[path = "local_primitive_relational_computation_shape_tests.rs"]
 mod shapes;
 
+#[path = "local_primitive_relational_computation_day_tests.rs"]
+mod day;
+
 const ROWS: i64 = 32_789;
 const TILE: usize = 1024;
 const CONTROLS: [(&str, Option<usize>, bool, bool); 5] = [

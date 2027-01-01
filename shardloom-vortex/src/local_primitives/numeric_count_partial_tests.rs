@@ -76,6 +76,59 @@ fn verify_workers<K: NumericCountKey>(chunks: &[Vec<K>]) {
 }
 
 #[test]
+fn dictionary_credits_follow_counters_then_only_the_referenced_pairs() {
+    use vortex::{
+        VortexSessionDefault as _,
+        array::{VortexSessionExecute as _, arrays::PrimitiveArray, validity::Validity},
+        session::VortexSession,
+    };
+    let bytes = dictionary_bytes::<i64>(5).unwrap();
+    assert!(dictionary_bytes::<u64>(usize::MAX).is_err());
+    let memory = LiveMemoryPool::new(bytes).unwrap();
+    let worker = ChunkWorkerContext::Inline(CancellationToken::default());
+    let codes = PrimitiveArray::new(vec![-1_i32, 2, 1, 1, 3, -1], Validity::NonNullable);
+    let mut lease = memory.reserve(bytes).unwrap();
+    let codes =
+        NativeNumericOwner::new(codes, &mut VortexSession::default().create_execution_ctx())
+            .unwrap();
+    let counts = count_codes(&codes, 1..5, 5, &worker, &mut lease).unwrap();
+    let pairs = count_labels(
+        &[i64::MIN, 5, 5, -2, i64::MAX],
+        &counts,
+        4,
+        &worker,
+        &mut lease,
+    )
+    .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, bytes);
+    assert_eq!(pairs.pairs(), &[(-2, 1), (5, 3)]);
+    drop(lease);
+    let held = partial_bytes::<i64>(3).unwrap();
+    assert_eq!(
+        memory.snapshot().reserved_bytes,
+        held + counter_bytes(5).unwrap()
+    );
+    drop(counts);
+    assert_eq!(memory.snapshot().reserved_bytes, held);
+    drop(pairs);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+
+    for rows in [0..3, 4..6, 0..7] {
+        let mut lease = memory.reserve(bytes).unwrap();
+        assert!(count_codes(&codes, rows, 5, &worker, &mut lease).is_err());
+    }
+    let mut lease = memory.reserve(bytes).unwrap();
+    let counts = count_codes(&codes, 1..5, 5, &worker, &mut lease).unwrap();
+    let token = CancellationToken::default();
+    token.cancel();
+    let cancelled = ChunkWorkerContext::Inline(token);
+    assert!(count_labels(&[0_i64; 5], &counts, 4, &cancelled, &mut lease).is_err());
+    assert!(count_labels(&[0_i64; 5], &counts, 3, &worker, &mut lease).is_err());
+    drop((lease, counts));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn signed_extrema_skew_and_ties_match_serial_for_every_worker_count() {
     let chunks = signed_chunks();
     let oracle = serial_oracle(&chunks);

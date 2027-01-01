@@ -110,8 +110,8 @@ pub(super) struct Table {
 
 impl Spec {
     /// Compound keys and typed measures use one credited group owner
-    /// across input formats. A single-key COUNT(*) can still use an
-    /// encoded count-only file kernel without loading a measure.
+    /// across input formats. A single-key COUNT(*) with a bound total
+    /// order can also use the shared count partials without a measure.
     pub(in crate::local_primitives) fn owns_typed_group_values(&self, policy: FloatPolicy) -> bool {
         !self.groups.is_empty()
             && (self.groups.len() > 1

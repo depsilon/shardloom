@@ -277,6 +277,47 @@ fn encoded_integer_consumes_only_visible_native_runs_for_all_scalar_measures() {
     assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
+fn coded(a: i64, b: i64, nested: bool) -> ArrayRef {
+    let labels = PrimitiveArray::from_option_iter([
+        Some(a),
+        None,
+        Some(b),
+        Some(a),
+        Some(i64::MAX),
+        Some(i64::MIN),
+    ])
+    .into_array();
+    let codes = [
+        Some(4u16),
+        Some(3),
+        Some(1),
+        None,
+        Some(2),
+        Some(0),
+        Some(5),
+    ];
+    // Both the nullable code owner and the dictionary can start at
+    // a nonzero offset. Never inspect either invalid neighbour.
+    let codes = if nested {
+        PrimitiveArray::from_option_iter(
+            [Some(u16::MAX)]
+                .into_iter()
+                .chain(codes)
+                .chain([Some(u16::MAX)]),
+        )
+        .into_array()
+        .slice(1..8)
+        .unwrap()
+    } else {
+        PrimitiveArray::from_option_iter(codes).into_array()
+    };
+    DictArray::try_new(codes, labels)
+        .unwrap()
+        .into_array()
+        .slice(1..6)
+        .unwrap()
+}
+
 #[test]
 fn encoded_integer_shares_referenced_bounds_and_totals_until_the_input_changes() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
@@ -304,32 +345,6 @@ fn encoded_integer_shares_referenced_bounds_and_totals_until_the_input_changes()
         )
         .into_array()
     };
-    let coded = |a, b| {
-        let labels = PrimitiveArray::from_option_iter([
-            Some(a),
-            None,
-            Some(b),
-            Some(a),
-            Some(i64::MAX),
-            Some(i64::MIN),
-        ])
-        .into_array();
-        let codes = PrimitiveArray::from_option_iter([
-            Some(4u16),
-            Some(3),
-            Some(1),
-            None,
-            Some(2),
-            Some(0),
-            Some(5),
-        ])
-        .into_array();
-        DictArray::try_new(codes, labels)
-            .unwrap()
-            .into_array()
-            .slice(1..6)
-            .unwrap()
-    };
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut aggregate = plan.start(context.memory())?;
@@ -337,8 +352,8 @@ fn encoded_integer_shares_referenced_bounds_and_totals_until_the_input_changes()
             #[cfg(debug_assertions)]
             let observer = super::super::native_relational_observation::Session::start();
             for column in [
-                coded(7, -3),
-                coded(-25, 19),
+                coded(7, -3, false),
+                coded(-25, 19, true),
                 ConstantArray::new(Scalar::from(11_i64), 1030).into_array(),
                 ConstantArray::new(
                     Scalar::null(DType::Primitive(PType::I64, Nullability::Nullable)),

@@ -221,6 +221,12 @@ including nullable and sliced variants, a changed dictionary, a single-use
 borrow and denied preparation. Show actual execution under the same consumer
 requirements.
 
+**5B result.** [Typed reductions and count weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md)
+cover short deliveries, changing dictionaries and nullable integer keys.
+One ordered COUNT now reaches the shared weighted consumer through all
+four installed controls. Each delivery must prove its own validity. The
+next unresolved Q01 boundary is expression output construction.
+
 ## 5.4 Expression execution and fusion · P0
 
 Start with Q01 and `volume_by_day`. The latter's recorded G246 engine times

@@ -139,6 +139,62 @@ fn resident_child(
     .map(Some)
 }
 
+/// A dictionary and the exact visible interval inside its original code
+/// owner. Resolve an outer selection and the child's own slice separately.
+/// Indexing the labels still requires a live, in-range code at each visit.
+pub(super) struct ResidentDictionary {
+    pub(super) labels: NativeNumericOwner,
+    pub(super) codes: NativeNumericOwner,
+    pub(super) rows: std::ops::Range<usize>,
+}
+
+impl ResidentDictionary {
+    pub(super) fn bind(
+        leaf: &ArrayRef,
+        range: std::ops::Range<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let Some(dict) = leaf.as_opt::<Dict>() else {
+            return Ok(None);
+        };
+        if range.start > range.end
+            || range.end > leaf.len()
+            || dict.codes().len() != leaf.len()
+            || !dict.codes().dtype().is_int()
+            || dict
+                .values()
+                .dtype()
+                .union_nullability(dict.codes().dtype().nullability())
+                != *leaf.dtype()
+        {
+            return Ok(None);
+        }
+        let Some((owner, span)) = native_payload::resident_leaf(dict.codes()) else {
+            return Ok(None);
+        };
+        if owner.dtype() != dict.codes().dtype() || span.len() != leaf.len() {
+            return Ok(None);
+        }
+        let offset = |row| {
+            span.start
+                .checked_add(row)
+                .ok_or_else(|| failed("nested dictionary slice offset overflow"))
+        };
+        let rows = offset(range.start)?..offset(range.end)?;
+        let Some(codes) = resident_child(&owner, context)? else {
+            return Ok(None);
+        };
+        let Some(labels) = resident_child(dict.values(), context)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            labels,
+            codes,
+            rows,
+        }))
+    }
+}
+
 impl SignedReduction {
     fn runs<const EXTREMA: bool, T: NativePType + Into<i64>>(
         &mut self,
@@ -212,28 +268,20 @@ impl SignedReduction {
                 }
                 _ => return Ok(None),
             }
-        } else if let Some(dict) = leaf.as_opt::<Dict>() {
-            if dict.codes().len() != leaf.len()
-                || !dict.codes().dtype().is_int()
-                || dict
-                    .values()
-                    .dtype()
-                    .union_nullability(dict.codes().dtype().nullability())
-                    != *array.dtype()
-            {
-                return Ok(None);
-            }
-            let Some(codes) = resident_child(dict.codes(), context)? else {
-                return Ok(None);
-            };
-            let Some(labels) = resident_child(dict.values(), context)? else {
+        } else if leaf.is::<Dict>() {
+            let Some(ResidentDictionary {
+                labels,
+                codes,
+                rows,
+            }) = ResidentDictionary::bind(&leaf, range.clone(), context)?
+            else {
                 return Ok(None);
             };
             match_each_integer_ptype!(codes.ptype(), |C| {
-                let input = &codes.primitive().as_slice::<C>()[range.clone()];
+                let input = &codes.primitive().as_slice::<C>()[rows.clone()];
                 for (block, part) in input.chunks(1024).enumerate() {
                     context.check_cancelled()?;
-                    let origin = range.start + block * 1024;
+                    let origin = rows.start + block * 1024;
                     let live = |row| codes.validity().value(origin + row);
                     let valid = |index| labels.validity().value(index);
                     match labels.ptype() {
