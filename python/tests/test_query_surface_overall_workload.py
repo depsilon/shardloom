@@ -314,6 +314,38 @@ if loaded:
         current["protocol"] = score.protocol_for("vortex")
         self.assertFalse(boundary.same_measurement(old, current))
 
+    def test_computation_schema_only_crosses_the_exact_reviewed_columnar_boundary(self):
+        root = ROOT / "docs/benchmarks/overall-workload-2026-12-22"
+
+        def metadata(name):
+            return json.loads((root / name / "environment.json").read_text())["comparison"]
+
+        previous = metadata("shared-representation-parity")
+        original = metadata("selected-decimals")
+        observed = deepcopy(previous)
+        path = "benchmarks/traditional_analytics/query_surface/evidence.py"
+        observed["programs"][path] = packet.digest(ROOT / path)
+        self.assertNotEqual(previous, observed)
+        self.assertTrue(boundary.same_measurement(original, observed))
+        for a, b in ((previous, observed), (observed, previous)):
+            self.assertTrue(boundary.same_measurement(a, b, columnar_only=True))
+        self.assertFalse(boundary.same_measurement(original, observed, columnar_only=True))
+        mixed = deepcopy(original)
+        mixed["programs"][path] = observed["programs"][path]
+        self.assertFalse(boundary.same_measurement(original, mixed))
+        self.assertFalse(boundary.same_measurement(mixed, observed))
+        for field in observed:
+            broken = deepcopy(observed)
+            del broken[field]
+            self.assertFalse(boundary.same_measurement(previous, broken), field)
+        for name in observed["programs"]:
+            broken = deepcopy(observed)
+            broken["programs"][name] = "0" * 64
+            self.assertFalse(boundary.same_measurement(previous, broken), name)
+            del broken["programs"][name]
+            self.assertFalse(boundary.same_measurement(previous, broken), name)
+        self.assertEqual(previous, metadata("shared-representation-parity"))
+
     def test_vortex_requires_verified_inputs_and_cannot_enter_decision(self):
         replay, expected, run = fixture()
         with self.assertRaisesRegex(ValueError, "requires ShardLoom"):

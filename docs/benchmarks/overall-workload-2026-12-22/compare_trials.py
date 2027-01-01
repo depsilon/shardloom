@@ -14,7 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "benchmarks" / "traditional_analytics"))
-from query_surface.overall_workload import impact, packet  # noqa: E402
+from query_surface.overall_workload import boundary, impact, packet  # noqa: E402
 
 INPUTS = {"ShardLoom": "Parquet", "Vortex": "Direct Vortex", "ORC": "ORC", "IPC": "Arrow IPC"}
 RIVALS = packet.ENGINES[1:]
@@ -89,12 +89,19 @@ def reference(row):
 def pair(before, after):
     a, left = read(before)
     b, right = read(after)
-    require(a["comparison"] == b["comparison"] and list(left) == list(right),
+    require(boundary.same_measurement(a["comparison"], b["comparison"], columnar_only=True)
+            and list(left) == list(right),
             "changed host, protocol, programs or request order")
     require(all(a["engines"][n] == b["engines"][n] for n in RIVALS), "changed rival runs")
     for name in ("vortex", "orc", "ipc"):
-        require(all(a[name][k] == b[name][k] for k in ("manifest_sha256", "comparison")),
+        require(a[name]["manifest_sha256"] == b[name]["manifest_sha256"]
+                and boundary.same_measurement(a[name]["comparison"], b[name]["comparison"], columnar_only=True),
                 "changed input or protocol")
+    if a["comparison"] != b["comparison"] or any(
+            a[k]["comparison"] != b[k]["comparison"] for k in ("vortex", "orc", "ipc")):
+        for trial in (a, b):
+            require(all(trial[k]["comparison"]["programs"] == trial["comparison"]["programs"]
+                        for k in ("vortex", "orc", "ipc")), "mixed program revisions within a trial")
     rows = []
     seen = set()
     for key, x in left.items():

@@ -87,6 +87,15 @@ The [timed function](../arrow_comparison/worker.py) and other hashes must
 match. The reports retain the observed program identities. The separate
 Q19 correction remains restricted to its original receipts.
 
+The Series 5C revision of [evidence.py](../evidence.py) adds the diagnostic
+computation schemas and their validator. The isolated worker never imports
+the module. The supervisor still uses the same input identities and
+post-clock certificate checks. Only the exact columnar set with that
+addition is admitted alongside the earlier sets. Four-input trial pairing
+requires the same columnar programs on both sides except for these two
+reviewed evidence digests. Keep raw digest sets intact. A future diagnostic
+change requires its own review before comparison.
+
 Use `--check` to check admission without executing a query. The initial
 local rival receipts already exist. A separately authorized new comparison
 would use the same command with the reference interpreter, the engine name
