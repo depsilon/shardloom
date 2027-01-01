@@ -5067,6 +5067,9 @@ class ReleaseScriptTests(unittest.TestCase):
             )
 
         self.assertEqual(report["status"], "blocked")
+        self.assertTrue(report["declaration_valid"])
+        self.assertFalse(report["has_production_ready_workload"])
+        self.assertFalse(report["all_workloads_ready"])
         self.assertIn(
             "strict production mode requires a production-ready workload",
             report["blockers"],
@@ -5095,6 +5098,226 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(report["production_certification_status"], "production_ready")
         self.assertEqual(report["production_ready_workload_count"], 1)
         self.assertTrue(report["production_claim_allowed"])
+
+    def test_production_certification_mixed_readiness_is_scoped(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_mixed"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = self._write_production_certification_fixture(module, root, production_ready=True)
+            payload = json.loads(matrix.read_text(encoding="utf-8"))
+            # Exercise the actual remaining platform contracts, including the two
+            # specialized profiles. Only the substitute local fixture is ready.
+            declared = json.loads((REPO_ROOT / module.DEFAULT_MATRIX).read_text(encoding="utf-8"))
+            local = payload["workloads"][0]
+            local["workload_id"] = "local_file_etl_v1_candidate"
+            payload["workloads"].extend(
+                row for row in declared["workloads"] if row["workload_id"] != local["workload_id"]
+            )
+            self.assertGreater(len(payload["workloads"]), 1)
+            payload["status"] = "blocked"
+            matrix.write_text(json.dumps(payload), encoding="utf-8")
+            for strict in (False, True):
+                with self.subTest(strict=strict):
+                    report = module.build_report(
+                        root, matrix=matrix, require_production_ready_workload=strict
+                    )
+                    self.assertEqual(report["status"], "passed", report["blockers"])
+                    self.assertTrue(report["declaration_valid"])
+                    self.assertTrue(report["has_production_ready_workload"])
+                    self.assertEqual(report["production_ready_workload_count"], 1)
+                    self.assertEqual(report["blocked_workload_count"], len(payload["workloads"]) - 1)
+                    self.assertEqual(
+                        [r["workload_id"] for r in report["workloads"] if r["workload_ready"]],
+                        [local["workload_id"]],
+                    )
+                    self.assertTrue(report["workloads"][0]["benchmark_evidence_passed"])
+                    self.assertFalse(any(r["performance_claim_allowed"] for r in report["workloads"]))
+                    self.assertFalse(report["all_workloads_ready"])
+                    self.assertFalse(report["production_claim_allowed"])
+                    self.assertFalse(report["performance_claim_allowed"])
+                    self.assertEqual(report["claim_gate_status"], "not_claim_grade")
+                    self.assertTrue(report["production_evidence_blockers"])
+                    self.assertEqual(
+                        report["production_certification_status"], "blocked_not_production_ready"
+                    )
+
+    def test_production_certification_existing_matrix_has_no_ready_workload(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_current"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_production_certification_fixture(module, root)
+            matrix = REPO_ROOT / module.DEFAULT_MATRIX
+            report = module.build_report(root, matrix=matrix)
+        self.assertTrue(report["declaration_valid"], report["validation_blockers"])
+        self.assertFalse(report["has_production_ready_workload"])
+        self.assertFalse(report["all_workloads_ready"])
+        self.assertFalse(report["production_claim_allowed"])
+        local = next(
+            row for row in report["workloads"]
+            if row["workload_id"] == "local_file_etl_v1_candidate"
+        )
+        self.assertFalse(local["benchmark_evidence_passed"])
+        self.assertEqual(
+            {item.split("=")[0] for item in local["production_blockers"]},
+            {"fault_tolerance", "memory_backpressure", "benchmark"},
+        )
+        self.assertTrue(any("approval" in s for s in local["declared_production_blockers"]))
+
+    def test_production_certification_evidence_cannot_grant_operational_approval(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_approval"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = self._write_production_certification_fixture(module, root)
+            payload = json.loads(matrix.read_text(encoding="utf-8"))
+            row = payload["workloads"][0]
+            for evidence in row["evidence"].values():
+                evidence["status"] = "passed"
+            row["production_blockers"] = ["operational acceptance outstanding"]
+            matrix.write_text(json.dumps(payload), encoding="utf-8")
+            for strict in (False, True):
+                with self.subTest(strict=strict):
+                    report = module.build_report(
+                        root, matrix=matrix, require_production_ready_workload=strict
+                    )
+                    self.assertTrue(report["declaration_valid"], report["validation_blockers"])
+                    self.assertEqual(report["status"], "blocked" if strict else "passed")
+                    profile = report["workloads"][0]
+                    self.assertTrue(profile["benchmark_evidence_passed"])
+                    self.assertFalse(profile["performance_claim_allowed"])
+                    self.assertFalse(profile["workload_ready"])
+                    self.assertEqual(profile["declared_production_blockers"], row["production_blockers"])
+                    self.assertEqual(report["production_evidence_blockers"], [])
+                    self.assertFalse(report["production_claim_allowed"])
+
+    def test_production_certification_matrix_must_agree_with_workload_readiness(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_matrix_status"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for ready in (True, False):
+                matrix = self._write_production_certification_fixture(module, root, production_ready=ready)
+                payload = json.loads(matrix.read_text(encoding="utf-8"))
+                for status in (None, "blocked" if ready else "ready", ["ready"]):
+                    with self.subTest(ready=ready, status=status):
+                        payload["status"] = status
+                        matrix.write_text(json.dumps(payload), encoding="utf-8")
+                        report = module.build_report(root, matrix=matrix)
+                        self.assertFalse(report["declaration_valid"])
+                        self.assertEqual(report["has_production_ready_workload"], ready)
+                        self.assertEqual(report["status"], "blocked")
+                        self.assertFalse(report["production_claim_allowed"])
+                        self.assertTrue(any("matrix status" in e for e in report["blockers"]))
+
+    def test_production_certification_invalid_data_never_promotes_a_workload(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_invalid"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = self._write_production_certification_fixture(module, root, production_ready=True)
+            original = matrix.read_text(encoding="utf-8")
+            for case in (
+                "duplicate", "missing", "failed", "typo", "reference", "blocker", "claim",
+                "fallback", "flag", "not_object", "scoped", "smoke", "effect",
+            ):
+                with self.subTest(case=case):
+                    payload = json.loads(original)
+                    row = payload["workloads"][0]
+                    if case == "duplicate":
+                        payload["workloads"].append(row.copy())
+                    elif case == "missing":
+                        del row["evidence"]["benchmark"]
+                    elif case == "failed":
+                        row["evidence"]["benchmark"]["status"] = "blocked_not_claim_grade"
+                    elif case == "typo":
+                        row["evidence"]["benchmark"]["status"] = "passedness"
+                    elif case == "scoped":
+                        row["evidence"]["correctness"]["status"] = "passed_scoped_local"
+                    elif case == "smoke":
+                        row["evidence"]["benchmark"]["status"] = "passed_fixture_smoke_only"
+                    elif case == "effect":
+                        row["effect_permissions"] = [" "]
+                    elif case == "reference":
+                        row["evidence"]["benchmark"]["evidence_refs"] = [" "]
+                    elif case == "blocker":
+                        row["production_blockers"] = ["release approval outstanding"]
+                    elif case == "claim":
+                        row["performance_claim_allowed"] = True
+                    elif case == "fallback":
+                        del row["external_engine_invoked"]
+                    elif case == "flag":
+                        row["production_ready"] = 1
+                    else:
+                        payload["workloads"][0] = []
+                    matrix.write_text(json.dumps(payload), encoding="utf-8")
+                    report = module.build_report(root, matrix=matrix, require_production_ready_workload=True)
+                    self.assertEqual(report["status"], "blocked")
+                    self.assertFalse(report["declaration_valid"])
+                    self.assertTrue(report["validation_blockers"])
+                    self.assertEqual(report["production_ready_workload_count"], 0)
+                    self.assertFalse(report["has_production_ready_workload"])
+                    self.assertFalse(any(r["workload_ready"] for r in report["workloads"]))
+                    self.assertFalse(report["production_claim_allowed"])
+                    self.assertFalse(report["performance_claim_allowed"])
+                    self.assertEqual(report["claim_gate_status"], "not_claim_grade")
+
+    def test_production_certification_cli_rejects_malformed_matrices(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_cli"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = self._write_production_certification_fixture(module, root, production_ready=True)
+            original = matrix.read_text(encoding="utf-8")
+            output = root / "gate.json"
+            command = [
+                sys.executable, "-B", str(SCRIPTS_DIR / "check_production_certification_gate.py"),
+                "--repo-root", str(root), "--require-production-ready-workload", "--output", str(output),
+            ]
+            for content, expected in [(original, 0), ("[]", 1), ("null", 1), ("{", 1)]:
+                with self.subTest(content=content[:12]):
+                    matrix.write_text(content, encoding="utf-8")
+                    checked = subprocess.run(command, capture_output=True, text=True, check=False)
+                    self.assertEqual(checked.returncode, expected, checked.stderr)
+                    report = json.loads(output.read_text(encoding="utf-8"))
+                    self.assertEqual(report["declaration_valid"], expected == 0)
+                    self.assertEqual(report["production_claim_allowed"], expected == 0)
+                    self.assertFalse(report["public_release_claim_allowed"])
+                    self.assertFalse(report["performance_claim_allowed"])
+                    self.assertTrue(report["require_production_ready_workload"])
+                    self.assertEqual(report["status"], "blocked" if expected else "passed")
+                    output.unlink()
+
+    def test_production_certification_required_reports_remain_independent(self) -> None:
+        module = self._load_script_module(
+            "check_production_certification_gate.py", "production_certification_reports"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix = self._write_production_certification_fixture(module, root, production_ready=True)
+            evidence = root / "target" / "v1-local-resource-safety-report.json"
+            original = json.loads(evidence.read_text(encoding="utf-8"))
+            for bad in (None, [], "not json", {**original, "status": None},
+                        {**original, "external_engine_invoked": True}):
+                with self.subTest(bad=bad):
+                    if bad is None:
+                        evidence.unlink()
+                    else:
+                        evidence.write_text(bad if isinstance(bad, str) else json.dumps(bad), encoding="utf-8")
+                    report = module.build_report(root, matrix=matrix, require_production_ready_workload=True)
+                    self.assertEqual(report["status"], "blocked")
+                    self.assertTrue(report["declaration_valid"])
+                    self.assertTrue(report["workloads"][0]["workload_ready"])
+                    self.assertFalse(report["production_claim_allowed"])
+                    self.assertEqual(report["claim_gate_status"], "not_claim_grade")
+                    self.assertEqual(report["required_report_evidence"]["status"], "blocked")
 
     def test_production_certification_gate_accepts_object_store_local_emulator_profile(self) -> None:
         module = self._load_script_module(
