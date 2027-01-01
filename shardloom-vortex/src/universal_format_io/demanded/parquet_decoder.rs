@@ -305,7 +305,7 @@ impl Decoder {
         }
         let remaining = self.expected_rows - self.emitted_rows;
         let selected = if self.keys {
-            sizing.key_window(context.memory(), self.cost, remaining)?
+            batch_work::Sizing::key_window(context.memory(), self.cost, remaining)?
         } else {
             sizing.select(context.memory(), self.cost, remaining, batch_work::MAX_ROWS)?
         };

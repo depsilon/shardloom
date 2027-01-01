@@ -242,10 +242,10 @@ fn parquet_design_declines_empty_short_low_and_late_diverse_inputs_and_limits_in
     ] {
         let path = fixture.0.join(format!("{name}.parquet"));
         let input = [batch(first_rows, distinct), batch(1055, true)];
-        let input = if first_rows == 0 {
-            &input[..0]
-        } else {
-            &input[..]
+        let input = match first_rows {
+            0 => &input[..0],
+            131 => &input[..1],
+            _ => &input[..],
         };
         let prepared = prepare_output(
             &batch(1, false),
@@ -416,36 +416,98 @@ fn write_without_interner(
             let mut writer = Writer::new(prepared, &mut file, 64 << 10, &mut owner, overhead)?;
             let mut work = CompatibilityWork::default();
             let mut ctx = execution.native_session().create_execution_ctx();
+            let mut rows = 0;
+            let mut emit = |batch: &ArrayRef,
+                            writer: &mut Writer<'_>,
+                            owner: &mut shardloom_exec::live_memory::MemoryLease,
+                            work: &mut CompatibilityWork| {
+                prepared.write_native_batch(
+                    Some(batch),
+                    execution,
+                    &mut ctx,
+                    writer,
+                    work,
+                    owner,
+                    &mut metadata,
+                    &mut rows,
+                    &mut |_| Ok(()),
+                )
+            };
+            let last = if prepared.plan.replay_profile.is_some() || prepared.plan.row_count < 512 {
+                0
+            } else {
+                batches.len() - 1
+            };
+            for fragment in &batches[..last] {
+                emit(fragment, &mut writer, &mut owner, &mut work)?;
+            }
             let (first, bytes) = admitted_canonical(
-                &batches[0],
+                &batches[last],
                 &prepared.plan.dtype,
-                &mut ctx,
+                &mut execution.native_session().create_execution_ctx(),
                 &prepared.limits,
                 memory,
             )?;
             let snapshot = memory.snapshot();
             let pressure = memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 8192)?;
-            writer.bind(prepared, Some((&first, bytes)), &mut owner, &mut work)?;
+            let prior = writer.bind(prepared, Some((&first, bytes)), &mut owner, &mut work)?;
             drop((pressure, first));
-            let mut rows = 0;
-            for batch in batches {
-                prepared.write_native_batch(
-                    batch,
-                    execution,
-                    &mut ctx,
-                    &mut writer,
-                    &mut work,
-                    &mut owner,
-                    &mut metadata,
-                    &mut rows,
-                    &mut |_| Ok(()),
-                )?;
+            if let Some(mut prior) = prior {
+                assert_eq!(prior.values.len(), last);
+                for held in prior.values.drain(..) {
+                    emit(&held.array, &mut writer, &mut owner, &mut work)?;
+                }
+            }
+            for batch in &batches[last..] {
+                emit(batch, &mut writer, &mut owner, &mut work)?;
             }
             writer.finish()?;
             assert_eq!(rows, prepared.plan.row_count);
             Ok(work)
         })
         .unwrap()
+}
+
+#[cfg(feature = "vortex-write")]
+fn inspect_design(
+    path: &Path,
+    prepared: &PreparedCompatibilityExport,
+    rows: usize,
+) -> (Vec<(bool, bool)>, Vec<RecordBatch>) {
+    let file = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
+    assert_eq!(file.schema(), &prepared.schema);
+    let groups = file.metadata().row_groups();
+    let encodings = |column: &parquet::file::metadata::ColumnChunkMetaData| {
+        (
+            column.dictionary_page_offset().is_some(),
+            column.encodings().any(|e| e == Encoding::BYTE_STREAM_SPLIT),
+        )
+    };
+    let first = groups[0]
+        .columns()
+        .iter()
+        .map(encodings)
+        .collect::<Vec<_>>();
+    for group in groups {
+        assert_eq!(
+            group.columns().iter().map(encodings).collect::<Vec<_>>(),
+            first
+        );
+    }
+    let parts = file
+        .with_batch_size(101)
+        .build()
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        parts
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        rows
+    );
+    (first, parts)
 }
 
 #[cfg(feature = "vortex-write")]
@@ -473,6 +535,19 @@ fn parquet_design_uses_identical_encodings_for_whole_and_fragmented_intervals() 
                 write_batches
             };
             let direct = write(&prepared, &direct_path, std::slice::from_ref(&input));
+            let fragmented_path = fixture.0.join(format!("fragmented-{rows}-{name}.parquet"));
+            {
+                let fragmented = write(&prepared, &fragmented_path, &fragments);
+                assert_eq!(
+                    direct.parquet_byte_stream_split_columns,
+                    fragmented.parquet_byte_stream_split_columns,
+                    "direct fragments {name} rows={rows}"
+                );
+                assert_eq!(
+                    direct.parquet_dictionary_columns, fragmented.parquet_dictionary_columns,
+                    "direct fragments {name} rows={rows}"
+                );
+            }
             let profile = session
                 .with_native_execution_context(&CancellationToken::default(), |ctx| {
                     let mut sample =
@@ -506,44 +581,9 @@ fn parquet_design_uses_identical_encodings_for_whole_and_fragmented_intervals() 
                 "partial" if rows >= 512 => assert_eq!(direct.parquet_dictionary_columns, 1),
                 _ => assert_eq!(direct.parquet_dictionary_columns, 0),
             }
-            let inspect = |path: &Path| {
-                let file =
-                    ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
-                assert_eq!(file.schema(), &prepared.schema);
-                let groups = file.metadata().row_groups();
-                let encodings = |column: &parquet::file::metadata::ColumnChunkMetaData| {
-                    (
-                        column.dictionary_page_offset().is_some(),
-                        column.encodings().any(|e| e == Encoding::BYTE_STREAM_SPLIT),
-                    )
-                };
-                let first = groups[0]
-                    .columns()
-                    .iter()
-                    .map(encodings)
-                    .collect::<Vec<_>>();
-                for group in groups {
-                    assert_eq!(
-                        group.columns().iter().map(encodings).collect::<Vec<_>>(),
-                        first
-                    );
-                }
-                let parts = file
-                    .with_batch_size(101)
-                    .build()
-                    .unwrap()
-                    .collect::<std::result::Result<Vec<_>, _>>()
-                    .unwrap();
-                assert_eq!(
-                    parts
-                        .iter()
-                        .map(arrow_array::RecordBatch::num_rows)
-                        .sum::<usize>(),
-                    rows
-                );
-                (first, parts)
-            };
+            let inspect = |path: &Path| inspect_design(path, &prepared, rows);
             assert_eq!(inspect(&direct_path), inspect(&replay_path));
+            assert_eq!(inspect(&direct_path), inspect(&fragmented_path));
             prepared.plan.replay_profile = None;
             assert_eq!(session.snapshot().memory.reserved_bytes, baseline);
             drop(prepared);

@@ -13,7 +13,7 @@ use vortex::array::{arrays::Primitive, match_each_integer_ptype};
 use vortex::error::VortexResult;
 
 /// Dictionary probes see a complete sample chosen by the native writer.
-/// A persisted file choice binds at the first validated batch and can use
+/// A persisted file choice binds before its first write and can use
 /// only a bounded prefix. It never establishes facts for subsequent rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -93,12 +93,17 @@ fn dictionary_objective(valid: usize, distinct_lower_bound: usize) -> Objective 
 
 #[cfg(feature = "vortex-write")]
 pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
+    distinct_buckets(values, Occupancy::bucket)
+}
+
+#[cfg(feature = "vortex-write")]
+fn distinct_buckets<'a, T>(values: &'a [T], bucket: impl Fn(&'a T) -> u16) -> bool {
     if !(64..=BITS).contains(&values.len()) {
         return false;
     }
     let mut occupied = Occupancy::new();
     for value in values {
-        occupied.insert(Occupancy::bucket(value));
+        occupied.insert(bucket(value));
         if dictionary_objective(values.len(), occupied.distinct) == Objective::AvoidDictionary {
             return true;
         }
@@ -111,7 +116,7 @@ pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
     feature = "vortex-local-primitives",
     unix
 ))]
-mod prefix;
+pub(crate) mod prefix;
 #[cfg(all(
     feature = "universal-format-io",
     feature = "vortex-local-primitives",
@@ -143,7 +148,11 @@ impl NumericVisitor for CompleteProbe {
     ) -> VortexResult<bool> {
         Ok(
             matches!(leaf.validity()?, Validity::AllValid | Validity::NonNullable)
-                && more_than_half_distinct(values),
+                && if leaf.dtype().is_decimal() {
+                    distinct_buckets(values, |&v| Occupancy::bucket(Into::<i128>::into(v)))
+                } else {
+                    more_than_half_distinct(values)
+                },
         )
     }
 }

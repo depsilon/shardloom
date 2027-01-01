@@ -302,13 +302,13 @@ the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledge
 ###### 4A — first demonstrated disparity (§§3–5, 12)
 
 - [ ] Extend completed physical observations with worker contributions and decline reasons.
-- [ ] Verify asymmetric mixed inputs and detect source substitution through all applicable entry points.
+- [x] Verify asymmetric mixed inputs and detect source substitution through all applicable entry points ([3B controls](architectural-performance-review-2026-12-30.md#series-3b)).
 - [ ] Establish independent, untimed analytical controls for all 22 shapes and operator families.
 - [ ] Reproduce the carried temporal key difference in installed Python and native Rust.
 - [ ] Resolve bounded multi-segment coordinates with whole-domain preflight and cancellation.
 - [ ] Integrate with existing key ownership, validation and retained workspace.
 - [ ] Verify grouped join contributions, multiplicity, values and emitted groups across providers.
-- [ ] Verify whole-group staged-read admission with retained and discarded keys, one and four workers.
+- [x] Verify whole-group staged-read admission with retained and discarded keys, one and four workers ([3B controls](architectural-performance-review-2026-12-30.md#series-3b)).
 - [ ] Verify refusal, late failure, release and recovery without restarting committed reads.
 
 Exit after resolving a measured representation gap on the production path.
@@ -365,7 +365,7 @@ Exit when equivalent evidence reaches applicable read, prepare, execute, collect
 - [ ] Classify remaining provider and entry-point limits.
 - [ ] Record integrated correctness and architecture evidence separately.
 - [ ] Run the authorized isolated four-input comparison once on the finished ordinary build.
-- [ ] Preserve all 444 answer checks, raw observations and regressions. Record the official decision and supplemental scorecard.
+- [ ] Preserve all 444 answer checks, the accepted `monthly_like` truncating cast, raw observations and regressions. Record the official decision and supplemental scorecard.
 - [ ] Stop for architectural review.
 
 Keep additional timings and CPU profiling paused. Neither the four-input

@@ -437,8 +437,7 @@ impl Write for CappedWriter<'_> {
 }
 
 enum CodecWriter<'a> {
-    // The sink owns no encoder until the first validated native batch, or
-    // completion of an empty producer. It can be taken exactly once.
+    // Bind the encoder once after the logical prefix or earlier refusal.
     PendingParquet(Option<design::Pending<'a>>),
     Ipc(Box<arrow_ipc::writer::FileWriter<CappedWriter<'a>>>),
     Parquet {
@@ -719,6 +718,7 @@ impl PreparedCompatibilityExport {
             ..Default::default()
         };
         let mut rows = 0_u64;
+        let mut accepted = 0_u64;
         let mut observed = 0_u64;
         let mut arrays = 0_usize;
         let mut max_rows = 0_usize;
@@ -760,11 +760,11 @@ impl PreparedCompatibilityExport {
                             let remaining = self
                                 .plan
                                 .limit
-                                .map_or(u64::MAX, |limit| limit.saturating_sub(rows));
+                                .map_or(u64::MAX, |limit| limit.saturating_sub(accepted));
                             let retain = array
                                 .len()
                                 .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-                            if rows
+                            if accepted
                                 .checked_add(usize_to_u64(retain)?)
                                 .is_none_or(|total| total > self.limits.output_rows)
                             {
@@ -779,8 +779,9 @@ impl PreparedCompatibilityExport {
                             };
                             add(&mut work.native_batches, 1)?;
                             add(&mut work.native_logical_bytes, array.nbytes())?;
+                            add(&mut accepted, usize_to_u64(retain)?)?;
                             self.write_native_batch(
-                                &array,
+                                Some(&array),
                                 execution,
                                 &mut ctx,
                                 &mut writer,
@@ -790,7 +791,7 @@ impl PreparedCompatibilityExport {
                                 &mut rows,
                                 &mut after_batch,
                             )?;
-                            if self.plan.limit == Some(rows) {
+                            if self.plan.limit == Some(accepted) {
                                 stopped = true;
                                 return Ok(false);
                             }
@@ -798,7 +799,20 @@ impl PreparedCompatibilityExport {
                         },
                     )?;
                 }
-                writer.bind(self, None, &mut work_owner, &mut work)?;
+                self.write_native_batch(
+                    None,
+                    execution,
+                    &mut ctx,
+                    &mut writer,
+                    &mut work,
+                    &mut work_owner,
+                    &mut metadata,
+                    &mut rows,
+                    &mut after_batch,
+                )?;
+                if rows != accepted {
+                    return Err(error("incomplete compatibility writer prefix"));
+                }
                 work.output_file_units = usize_to_u64(writer.units(work.arrow_batches)?)?;
                 writer.finish()?;
                 self.limits.check()?;

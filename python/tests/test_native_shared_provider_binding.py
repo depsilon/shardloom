@@ -3543,6 +3543,42 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         {"total": sum(included), "n": len(included)},
                     ])
 
+    def test_numeric_prefix_is_independent_of_ipc_framing_and_destination_count(self):
+        from decimal import Decimal
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=32 << 20, max_parallelism=1,
+        ) as ctx:
+            for n in (511, 512, 600, 639, 640, 1023, 1024, 1025):
+                data = self.pa.table({
+                    "price": self.pa.array([Decimal(i - 325).scaleb(-2) if i % 13 else None
+                                            for i in range(n)], type=self.pa.decimal128(15, 2)),
+                    "rate": self.pa.array([i % 11 for i in range(n)], type=self.pa.int64()),
+                })
+                for width in (2048, 79):
+                    source = Path(folder) / f"{n}-{width}.arrow"
+                    with self.pa.ipc.new_file(str(source), data.schema) as writer:
+                        writer.write_table(data, max_chunksize=width)
+                    for fanout in (False, True):
+                        with self.subTest(rows=n, fragment=width, fanout=fanout):
+                            path = Path(folder) / f"{n}-{width}-{fanout}.parquet"
+                            frame = ctx.read_arrow_ipc(source)
+                            if fanout:
+                                frame.fanout({"parquet": path, "arrow_ipc": path.with_suffix(".ipc")},
+                                             reuse=False, check=True)
+                                with self.pa.ipc.open_file(str(path.with_suffix(".ipc"))) as reader:
+                                    self.assertEqual(reader.read_all(), data)
+                            else:
+                                frame.write_parquet(path, check=True)
+                            independent = parquet.ParquetFile(path)
+                            self.assertEqual(independent.read(), data)
+                            for i in range(independent.num_row_groups):
+                                group = independent.metadata.row_group(i)
+                                self.assertEqual("BYTE_STREAM_SPLIT" in group.column(0).encodings, n >= 512)
+                                self.assertIn("RLE_DICTIONARY", group.column(1).encodings)
+
     def test_numeric_writer_objectives_survive_native_export_and_shared_fanout(self):
         from decimal import Decimal
         import pyarrow.parquet as parquet

@@ -75,8 +75,9 @@ def input_variants(paths):
 def mixed_peer(test, root):
     # Disjoint tails and a common range. The two sides disagree on NULLs,
     # payloads, row counts, order and physical batch boundaries.
-    rows = [{"n": n, "measure": None if n % 5 == 2 else n * 7,
-             "payload": f"peer {n} λ"} for n in range(71, 233, 2)]
+    rows = [{"n": n, "measure": None if offset % 11 == 0 else n * 7,
+             "payload": f"peer {452 - offset} λ"}
+            for offset, n in enumerate(range(64, 453))]
     table = test.pa.Table.from_pylist(rows[::-1])
     ipc = root / "peer.arrow"
     with test.pa.ipc.new_file(str(ipc), table.schema) as writer:

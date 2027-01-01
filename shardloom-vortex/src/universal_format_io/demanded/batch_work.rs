@@ -50,8 +50,11 @@ impl Sizing {
     /// Key retention is priced for a bounded number of windows. The
     /// physical group supplies complete flat batches up to the final tail.
     /// Leave the payload and ordinary decoder free to resize independently.
+    /// A prior frame's observed width is only advice for resizable
+    /// continuations. This fixed window was priced by the current group's
+    /// physical projection before opening. Recheck that cost against the
+    /// live pool without importing another group's feedback.
     pub(super) fn key_window(
-        &self,
         memory: &LiveMemoryPool,
         cost: WorkCost,
         remaining: u64,
@@ -60,7 +63,7 @@ impl Sizing {
         if rows == 0 {
             return Ok(None);
         }
-        self.0
+        AdaptiveWorkSizer::default()
             .select(
                 "columnar_decode",
                 memory.snapshot(),
@@ -300,6 +303,51 @@ fn selected_workspace(
             sum.checked_add(size)
                 .ok_or_else(|| failed("decoder workspace overflow"))
         })
+}
+
+#[test]
+fn fixed_key_geometry_does_not_inherit_a_prior_groups_width() {
+    use arrow_array::StringArray;
+    use std::sync::Arc;
+    let mut sizing = Sizing::default();
+    let narrow = WorkCost {
+        fixed_bytes: 8192,
+        bytes_per_unit: 128,
+    };
+    let memory = LiveMemoryPool::new(2 << 20).unwrap();
+    let wide = RecordBatch::try_from_iter([(
+        "k",
+        Arc::new(StringArray::from(vec!["x".repeat(8192)])) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let shape = Sizing::key_window(&memory, narrow, 1).unwrap().unwrap();
+    sizing.complete(shape, &wide);
+    // Ordinary work is resizable. Staged work already proved all window
+    // costs from this projection and its physical value bounds.
+    assert!(
+        sizing
+            .select(&memory, narrow, MAX_ROWS as u64, MAX_ROWS)
+            .unwrap()
+            .unwrap()
+            .units()
+            < MAX_ROWS as u64
+    );
+    let next = Sizing::key_window(&memory, narrow, MAX_ROWS as u64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.units(), MAX_ROWS as u64);
+    assert_eq!(
+        next.estimated_bytes_per_lane(),
+        narrow.fixed_bytes + narrow.bytes_per_unit * MAX_ROWS as u64
+    );
+    assert!(
+        Sizing::key_window(
+            &LiveMemoryPool::new(64 << 10).unwrap(),
+            narrow,
+            MAX_ROWS as u64
+        )
+        .is_err()
+    );
 }
 
 #[test]

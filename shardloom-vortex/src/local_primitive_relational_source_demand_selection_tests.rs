@@ -80,3 +80,61 @@ fn retained_population_is_funded_before_the_first_key_read() {
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }
+
+#[test]
+fn retained_projected_keys_preserve_hidden_filter_key_and_release_baseline() {
+    let (fixture, both_measures) = dense_groups();
+    let hidden_filter_key = aggregate(
+        fixture.scan(
+            &["v"],
+            Some(PredicateExpr::Compare {
+                column: ColumnRef::new("k").unwrap(),
+                op: ComparisonOp::Lt,
+                value: StatValue::Int64(3),
+            }),
+        ),
+        vec![measure("max", Some("v"), "b")],
+    );
+
+    for granted_workers in [1, 4] {
+        for (plan, expected) in [
+            (&hidden_filter_key, vec![json!({"b": 6})]),
+            (&both_measures, vec![json!({"a": 2, "b": 6})]),
+        ] {
+            let prepared = fixture.prepare_with_policy(
+                plan,
+                super::track_a_tests::with_parallelism(granted_workers, 256 << 20),
+            );
+            assert_eq!(
+                prepared.snapshot().admitted_max_parallelism,
+                granted_workers
+            );
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let memory = prepared.session.shared_memory_pool();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected);
+            assert!(result.execution.native_io_certificate.is_certified());
+            assert!(
+                !result
+                    .execution
+                    .native_io_certificate
+                    .side_effects
+                    .fallback_attempted
+            );
+            let input = result.execution.input.as_ref().unwrap();
+            assert_eq!(input.columnar_row_groups_read, 2);
+            assert_eq!(input.columnar_key_filter_rows_decoded, 2 * GROUP as u64);
+            assert_eq!(input.columnar_payload_rows_decoded, 3 * GROUP as u64 / 2);
+
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+            drop(prepared);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
+}
