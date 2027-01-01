@@ -167,6 +167,73 @@ impl Packed {
     }
 }
 
+/// Resolve a small gather against the original unmasked integer owner.
+/// All positions are relative to this exact visible interval. This probe
+/// is speculative, so keep deferred values and patches on their original
+/// validation path. The ordinary gather may still consume those layouts.
+pub(in crate::local_primitives) fn short_integers(
+    source: &ArrayRef,
+    positions: &mut [usize],
+    context: &NativeExecutionContext<'_>,
+    mut group: impl FnMut(i128) -> Option<usize>,
+) -> Result<bool> {
+    if !source.dtype().is_int()
+        || source.dtype().is_nullable()
+        || positions.iter().any(|&index| index >= source.len())
+    {
+        return Ok(false);
+    }
+    let (leaf, visible) = match resident_leaf(source) {
+        Some((leaf, visible))
+            if leaf.dtype() == source.dtype() && visible.len() == source.len() =>
+        {
+            (leaf, visible)
+        }
+        _ => return Ok(false),
+    };
+    if let Some(values) = resident_codes(&leaf, leaf.len()) {
+        return vortex::array::match_each_integer_ptype!(values.ptype(), |T| {
+            let values = &values.as_slice::<T>()[visible];
+            for slot in positions {
+                let Some(found) = group(i128::from(values[*slot])) else {
+                    return Ok(false);
+                };
+                *slot = found;
+            }
+            Ok(true)
+        });
+    }
+    let Some(bits) = leaf.as_opt::<BitPacked>() else {
+        return Ok(false);
+    };
+    // Scalar unpack first returns an unsigned value. At full signed
+    // width, narrowing it can fail before the ordinary key preparation
+    // has checked the earlier positions. Keep that domain on its path.
+    let ptype = source.dtype().as_ptype();
+    if !native_bitpacked::resident_storage(&bits)
+        || !native_bitpacked::global_width(&bits)
+            .is_some_and(|width| !ptype.is_signed_int() || usize::from(width) < ptype.bit_width())
+    {
+        return Ok(false);
+    }
+    let Some(probe) = Packed::bind(source) else {
+        return Ok(false);
+    };
+    let mut execution = context.native_session().create_execution_ctx();
+    vortex::array::match_each_integer_ptype!(source.dtype().as_ptype(), |T| {
+        for slot in positions {
+            let Some(value) = probe.read::<T>(*slot, &mut execution)? else {
+                return Err(failed("invalid packed integer result"));
+            };
+            let Some(found) = group(i128::from(value)) else {
+                return Ok(false);
+            };
+            *slot = found;
+        }
+        Ok(true)
+    })
+}
+
 /// Bind an indexed projection directly to the retained records. The take
 /// already uses the packed source extent, including for a sparse set of
 /// batches. Keep the ordinary logical projection for nullable parents,

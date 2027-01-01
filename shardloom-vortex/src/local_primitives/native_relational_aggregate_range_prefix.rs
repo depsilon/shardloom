@@ -19,6 +19,9 @@ impl Program {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<Aggregate<'static>> {
+        if let Some(groups) = &mut state.groups {
+            groups.release_short_groups();
+        }
         state.complete_products(context)?;
         let (Some(bound), Some(groups), Some(prefix)) =
             (&mut state.key_bound, &state.groups, &self.prefix)

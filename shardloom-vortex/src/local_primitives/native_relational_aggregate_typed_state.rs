@@ -46,6 +46,8 @@ macro_rules! bind_states {
 #[path = "native_relational_aggregate_typed_pair.rs"]
 mod pair;
 
+#[path = "native_relational_aggregate_companions.rs"]
+mod companions;
 #[cfg(test)]
 #[path = "native_relational_aggregate_typed_state_tests.rs"]
 mod tests;
@@ -73,6 +75,22 @@ struct Slot {
 struct Integer {
     count: u64,
     sum: CompactI128,
+}
+
+impl Integer {
+    /// Check the narrow accumulator before mutating either field. A sum
+    /// that outgrows i128 still belongs to the existing promoting merge.
+    fn merge(&mut self, incoming: Self) -> Result<bool> {
+        if incoming.count == 0 {
+            return Ok(true);
+        }
+        let Some(sum) = self.sum.into_i128().checked_add(incoming.sum.into_i128()) else {
+            return Ok(false);
+        };
+        super::update_count(&mut self.count, incoming.count)?;
+        self.sum = CompactI128::from_i128(sum);
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -404,6 +422,43 @@ impl Table {
         state
     }
 
+    /// Both ordinals are already resolved in the same bound aggregate
+    /// program. Slots remain local to each table. Leave all other state
+    /// kinds and integer promotion to the existing general merge.
+    pub(super) fn merge_additive(
+        &mut self,
+        source: &Self,
+        index: usize,
+        destination: usize,
+        incoming: usize,
+    ) -> Result<bool> {
+        let to = self.slots[index];
+        let from = source.slots[index];
+        if to.kind != from.kind || self.policy != source.policy {
+            return Ok(false);
+        }
+        let target = destination * self.widths[to.kind as usize] + to.index;
+        let input = incoming * source.widths[from.kind as usize] + from.index;
+        match to.kind {
+            Kind::Count => {
+                super::update_count(&mut self.counts[target], source.counts[input])?;
+                Ok(true)
+            }
+            Kind::Integer => self.integers[target].merge(source.integers[input]),
+            _ => Ok(false),
+        }
+    }
+
+    pub(super) fn consume_companions(
+        &mut self,
+        spec: &Spec,
+        array: &ArrayRef,
+        ordinals: &GroupOrdinals,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        companions::consume(self, spec, array, ordinals, context)
+    }
+
     pub(super) fn extract_state(&self, index: usize, group: usize) -> State {
         self.state(index, group)
     }
@@ -435,13 +490,10 @@ impl Table {
                     }
                     _ => return Ok(false),
                 };
-                let existing = &mut self.integers[position];
-                let Some(next_sum) = existing.sum.into_i128().checked_add(other_sum) else {
-                    return Ok(false);
-                };
-                super::update_count(&mut existing.count, other.count)?;
-                existing.sum = CompactI128::from_i128(next_sum);
-                Ok(true)
+                self.integers[position].merge(Integer {
+                    count: other.count,
+                    sum: CompactI128::from_i128(other_sum),
+                })
             }
             Kind::StrictFloat | Kind::ExtendedFloat => Ok(other.count == 0),
             Kind::SignedExtreme => {

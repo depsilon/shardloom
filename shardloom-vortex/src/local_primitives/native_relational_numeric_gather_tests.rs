@@ -182,3 +182,36 @@ fn numeric_gather_declines_encoded_values_casts_and_nonnullable_narrowing() {
         })
         .unwrap();
 }
+
+#[test]
+fn short_groups_decline_unverified_signed_packed_range_before_visiting_any_position() {
+    use vortex::{array::buffer::BufferHandle, buffer::ByteBuffer};
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            // The Vortex array can legally carry as many bits as its type.
+            // A nonnegative signed scalar at *every* position is unproved.
+            let input = BitPacked::try_new(
+                BufferHandle::new_host(ByteBuffer::zeroed(1024)),
+                PType::I8,
+                Validity::NonNullable,
+                None,
+                8,
+                1024,
+                0,
+            )
+            .unwrap()
+            .into_array();
+            assert!(native_bitpacked::resident_blocks(
+                &input.as_opt::<BitPacked>().unwrap()
+            ));
+            let mut slots = [4, 1, 1023];
+            assert!(!short_integers(&input, &mut slots, ctx, |_| panic!(
+                "unexpected access"
+            ))?);
+            assert_eq!(slots, [4, 1, 1023]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}

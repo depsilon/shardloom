@@ -8,6 +8,9 @@ use vortex::array::{
     scalar::Scalar,
 };
 
+#[path = "native_relational_aggregate_short_tests.rs"]
+mod short;
+
 #[path = "native_relational_aggregate_count_weights_tests.rs"]
 mod weights;
 

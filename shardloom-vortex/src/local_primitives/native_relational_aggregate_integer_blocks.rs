@@ -8,10 +8,11 @@ use super::{
 };
 use vortex::array::{
     VortexSessionExecute as _,
-    arrays::{Dict, Primitive, dict::DictArraySlotsExt as _},
+    arrays::{Dict, Filter, Primitive, dict::DictArraySlotsExt as _},
     dtype::NativePType,
-    match_each_integer_ptype,
+    match_each_integer_ptype, match_each_signed_integer_ptype,
 };
+use vortex::buffer::BitBufferView;
 use vortex::encodings::runend::{RunEnd, RunEndArrayExt as _, RunEndArraySlotsExt as _};
 
 #[derive(Clone, Copy, Default)]
@@ -22,6 +23,9 @@ pub(crate) struct SignedReduction {
 
 #[path = "native_relational_aggregate_packed.rs"]
 mod packed;
+
+#[path = "native_relational_aggregate_sparse.rs"]
+mod sparse;
 
 type BlockResult = std::result::Result<(), &'static str>;
 
@@ -202,8 +206,10 @@ impl SignedReduction {
         labels: &NativeNumericOwner,
         offset: usize,
         len: usize,
+        selected: Option<BitBufferView<'_>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        let mut position = 0;
         let values = labels.primitive().as_slice::<T>();
         super::super::encoded_numeric_reduction::checked_run_ranges(
             ends,
@@ -212,6 +218,9 @@ impl SignedReduction {
             len,
             || context.check_cancelled(),
             |row, count| {
+                let next = position + count;
+                let count = selected.map_or(count, |bits| bits.slice(position..next).true_count());
+                position = next;
                 if labels.validity().value(row) {
                     self.repeat::<EXTREMA>(values[row].into(), count)
                         .map_err(failed)?;
@@ -227,96 +236,206 @@ impl SignedReduction {
         array: &ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
-        let Some((leaf, range)) = native_payload::resident_leaf(array) else {
-            return Ok(None);
-        };
-        if leaf.dtype() != array.dtype() || range.len() != array.len() {
-            return Ok(None);
+        let mut result = Self::default();
+        if let Some((leaf, range)) = native_payload::resident_leaf(array)
+            && !leaf.is::<Filter>()
+        {
+            // Already continuous primitive windows retain the typed input,
+            // validity word and compatible-measure optimizations.
+            if leaf.is::<Primitive>()
+                || leaf.dtype() != array.dtype()
+                || range.len() != array.len()
+                || !result.block::<EXTREMA>(&leaf, range, None, context)?
+            {
+                return Ok(None);
+            }
+        } else {
+            // Only immutable, already resident values reach this resolver.
+            // Keep the ordinary contiguous path free of segment allocation.
+            let Some(parts) = native_payload::resident_segments(array, context)? else {
+                return Ok(None);
+            };
+            for part in &parts.values {
+                context.check_cancelled()?;
+                let Some((range, selected)) = part.window() else {
+                    return Ok(None);
+                };
+                let leaf = part.owner();
+                if leaf.dtype() != array.dtype()
+                    || range.end > leaf.len()
+                    || !result.block::<EXTREMA>(leaf, range, selected, context)?
+                {
+                    return Ok(None);
+                }
+            }
+            observe_computation!(aggregate_integer_segments += parts.values.len() as u64);
         }
-        let mut result = SignedReduction::default();
-        if let Some(value) = leaf.as_constant() {
+        context.check_cancelled()?;
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.encoded_integer_rows += array.len() as u64;
+            counts.encoded_integer_values += result.total.count;
+        });
+        Ok(Some(result))
+    }
+
+    fn primitive<const EXTREMA: bool>(
+        &mut self,
+        owner: &NativeNumericOwner,
+        range: std::ops::Range<usize>,
+        selected: Option<BitBufferView<'_>>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let live = owner.validity();
+        let origin = range.start;
+        let mut start = origin;
+        match_each_signed_integer_ptype!(owner.ptype(), |T| {
+            for part in owner.primitive().as_slice::<T>()[range].chunks(1024) {
+                context.check_cancelled()?;
+                let keep =
+                    selected.map(|bits| bits.slice(start - origin..start - origin + part.len()));
+                self.masked::<EXTREMA, _>(part, live, start, keep, Into::into)?;
+                start += part.len();
+            }
+        });
+        Ok(())
+    }
+
+    fn masked<const EXTREMA: bool, T: Copy>(
+        &mut self,
+        values: &[T],
+        mask: &vortex::mask::Mask,
+        start: usize,
+        selected: Option<BitBufferView<'_>>,
+        decode: impl Fn(T) -> i64,
+    ) -> Result<()> {
+        if mask.all_false() {
+            return Ok(());
+        }
+        if mask.all_true() && selected.is_none() {
+            return self.plain::<EXTREMA, _>(values, decode).map_err(failed);
+        }
+        self.admit(values.len()).map_err(failed)?;
+        let validity = mask
+            .values()
+            .map(|m| m.bit_buffer().as_view().slice(start..start + values.len()));
+        let validity = validity.map(|bits| bits.chunks());
+        let selected = selected.map(|bits| bits.chunks());
+        let mut live = validity
+            .as_ref()
+            .map(vortex::buffer::BitChunks::iter_padded);
+        let mut keep = selected
+            .as_ref()
+            .map(vortex::buffer::BitChunks::iter_padded);
+        for lanes in values.chunks(64) {
+            let mut word = live.as_mut().map_or(u64::MAX, |words| {
+                words.next().expect("one word per validity block")
+            }) & keep.as_mut().map_or(u64::MAX, |words| {
+                words.next().expect("one word per selection block")
+            });
+            while word != 0 {
+                let value = decode(lanes[word.trailing_zeros() as usize]);
+                self.total.push(value);
+                if EXTREMA {
+                    self.include(value);
+                }
+                word &= word - 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn block<const EXTREMA: bool>(
+        &mut self,
+        leaf: &ArrayRef,
+        range: std::ops::Range<usize>,
+        selected: Option<BitBufferView<'_>>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        if leaf.is::<Primitive>() {
+            let Some(owner) = resident_child(leaf, context)? else {
+                return Ok(false);
+            };
+            self.primitive::<EXTREMA>(&owner, range, selected, context)?;
+        } else if let Some(value) = leaf.as_constant() {
             context.check_cancelled()?;
             if !value.is_null() {
                 let Some(Some(value)) = value.as_primitive_opt().and_then(|p| p.as_opt::<i64>())
                 else {
-                    return Ok(None);
+                    return Ok(false);
                 };
-                result
-                    .repeat::<EXTREMA>(value, range.len())
-                    .map_err(failed)?;
+                self.repeat::<EXTREMA>(
+                    value,
+                    selected.map_or(range.len(), |bits| bits.true_count()),
+                )
+                .map_err(failed)?;
             }
         } else if let Some(runs) = leaf.as_opt::<RunEnd>() {
-            if runs.values().dtype() != array.dtype() {
-                return Ok(None);
+            if runs.values().dtype() != leaf.dtype() {
+                return Ok(false);
             }
             let Some(ends) = resident_child(runs.ends(), context)? else {
-                return Ok(None);
+                return Ok(false);
             };
             let Some(labels) = resident_child(runs.values(), context)? else {
-                return Ok(None);
+                return Ok(false);
             };
             let offset = runs
                 .offset()
                 .checked_add(range.start)
                 .ok_or_else(|| failed("nested run slice offset overflow"))?;
-            match labels.ptype() {
-                PType::I32 => {
-                    result.runs::<EXTREMA, i32>(&ends, &labels, offset, range.len(), context)?;
-                }
-                PType::I64 => {
-                    result.runs::<EXTREMA, i64>(&ends, &labels, offset, range.len(), context)?;
-                }
-                _ => return Ok(None),
-            }
+            match_each_signed_integer_ptype!(labels.ptype(), |T| {
+                self.runs::<EXTREMA, T>(&ends, &labels, offset, range.len(), selected, context)?;
+            });
+        } else if leaf.is::<vortex::encodings::sparse::Sparse>() {
+            return sparse::reduce::<EXTREMA>(self, leaf, range, selected, context);
         } else if leaf.is::<Dict>() {
             let Some(ResidentDictionary {
                 labels,
                 codes,
                 rows,
-            }) = ResidentDictionary::bind(&leaf, range.clone(), context)?
+            }) = ResidentDictionary::bind(leaf, range.clone(), context)?
             else {
-                return Ok(None);
+                return Ok(false);
             };
             match_each_integer_ptype!(codes.ptype(), |C| {
                 let input = &codes.primitive().as_slice::<C>()[rows.clone()];
                 for (block, part) in input.chunks(1024).enumerate() {
                     context.check_cancelled()?;
                     let origin = rows.start + block * 1024;
-                    let live = |row| codes.validity().value(origin + row);
+                    let live = |row| {
+                        selected.is_none_or(|bits| bits.value(block * 1024 + row))
+                            && codes.validity().value(origin + row)
+                    };
                     let valid = |index| labels.validity().value(index);
-                    match labels.ptype() {
-                        PType::I32 => result.codes::<EXTREMA, _, _>(
+                    match_each_signed_integer_ptype!(labels.ptype(), |T| {
+                        self.codes::<EXTREMA, _, _>(
                             part,
-                            labels.primitive().as_slice::<i32>(),
+                            labels.primitive().as_slice::<T>(),
                             live,
                             valid,
-                            i64::from,
-                        ),
-                        PType::I64 => result.codes::<EXTREMA, _, _>(
-                            part,
-                            labels.primitive().as_slice::<i64>(),
-                            live,
-                            valid,
-                            std::convert::identity,
-                        ),
-                        _ => return Ok(None),
-                    }
-                    .map_err(failed)?;
+                            Into::into,
+                        )
+                        .map_err(failed)?;
+                    });
                 }
             });
         } else {
-            let Some(total) = packed::reduce::<EXTREMA>(&leaf, range.clone(), context)? else {
-                return Ok(None);
+            let Some(block) = packed::reduce::<EXTREMA>(leaf, range, selected, context)? else {
+                return Ok(false);
             };
-            result = total;
+            self.total.count = self
+                .total
+                .count
+                .checked_add(block.total.count)
+                .ok_or_else(|| failed("segmented integer population overflow"))?;
+            self.total.sum += block.total.sum;
+            if let Some((lo, hi)) = block.bounds {
+                self.include(lo);
+                self.include(hi);
+            }
         }
-        context.check_cancelled()?;
-        #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.encoded_integer_rows += range.len() as u64;
-            counts.encoded_integer_values += result.total.count;
-        });
-        Ok(Some(result))
+        Ok(true)
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -374,8 +493,10 @@ pub(super) fn consume_encoded_integer(
     source: &ArrayRef,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<usize>> {
-    if !matches!(source.dtype(), DType::Primitive(PType::I32 | PType::I64, _))
-        || source.is::<Primitive>()
+    if !matches!(
+        source.dtype(),
+        DType::Primitive(PType::I8 | PType::I16 | PType::I32 | PType::I64, _)
+    ) || source.is::<Primitive>()
     {
         return Ok(None);
     }

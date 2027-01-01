@@ -21,6 +21,7 @@ pub(super) enum CountValidity<'a> {
 pub(super) enum GroupOrdinals<'a> {
     Scalar(usize),
     Grouped(ReservedVec<usize>),
+    Known(&'a [usize]),
     // A measure borrows the batch's resolved groups for its entire domain.
     // The very same ordered selection indexes the values and the group IDs.
     Filtered {
@@ -72,6 +73,7 @@ impl GroupOrdinals<'_> {
         match self {
             Self::Scalar(rows) => *rows,
             Self::Grouped(groups) => groups.values.len(),
+            Self::Known(groups) => groups.len(),
             Self::Filtered { rows, .. } => rows.len(),
         }
     }
@@ -81,6 +83,7 @@ impl GroupOrdinals<'_> {
         match self {
             Self::Scalar(_) => 0,
             Self::Grouped(groups) => groups.values[row],
+            Self::Known(groups) => groups[row],
             Self::Filtered { source, rows } => {
                 source.at(rows.get(row).expect("filtered group position"))
             }

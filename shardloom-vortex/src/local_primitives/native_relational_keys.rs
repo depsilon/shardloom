@@ -27,7 +27,7 @@ mod nested;
 
 #[path = "native_relational_key_cache.rs"]
 mod cache;
-pub(super) use cache::{BatchIdentities, IntegerGroups, KeyLookupCache};
+pub(super) use cache::{BatchIdentities, IntegerGroups, KeyLookupCache, ShortGroups};
 
 #[path = "native_relational_key_view.rs"]
 mod key_view;

@@ -23,6 +23,39 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, native reservation boundaries and evidence
+
+[Admission and collection evidence](../benchmarks/evidence/shared-computation-2027-01-01/memory.md)
+covers `91e3218f7`, `00fc96d6c` and the installed wheel at `615f1a9a9`.
+The pool now records retained bytes and a sequence at each successful
+grant. A pre-call snapshot alone could not prove the Q06 start. Two
+rejected assumptions and the corrected replay remain documented.
+All 116 independent results and six isolated checks passed. The 257-row
+collection peaked at 146,176 bytes even following 196,609 rows. Both
+computation schemas replay with exact fields. A session peak cannot
+establish per-query ownership. Downstream lease and pressure work remains
+open. G223 and G246 keep their existing decisions.
+
+### January 1, 2027 — item 20, aggregate inputs and computational reuse
+
+[Shared input lifetimes and group updates](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md)
+cover `098dfee5d` through `d86a9dec0`. The installed comparison checked 116
+complete results. Q01 now uses five value preparations per delivery with
+two nonadjacent reuses. The seven physical resolutions, independent states
+and numeric construction remain. Q17 used existing ordinals in 874–895
+short spans per reader. Integer totals and compatible counts shared
+traversal in both constrained and high-cardinality controls. Q03 partial
+state amplification remains open. The [inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md)
+limits each transfer to its demonstrated domain.
+
+The [revised roadmap](engine-to-production-roadmap-2027-01-01.md)
+reconciles the January 1 review with the existing phase owners. The
+[active checklist](phased-execution-plan.md#current-execution) orders 5C
+before the remaining 5D work and preserves immediate 8A, continuous 9A
+and the separate approval gates. A session peak in the [earlier typed
+evidence](../benchmarks/evidence/shared-computation-2027-01-01/memory.md)
+cannot establish individual query peaks. Timing and profiling remain paused.
+
 ### January 1, 2027 — item 20, shared typed computation 5B
 
 The [typed computation record](../benchmarks/evidence/shared-computation-2027-01-01/typed.md)

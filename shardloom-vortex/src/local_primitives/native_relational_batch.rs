@@ -35,6 +35,7 @@ pub(super) use indices::{index_type, take_indices_in};
 
 #[path = "native_relational_numeric_gather.rs"]
 mod numeric_gather;
+pub(super) use numeric_gather::short_integers;
 
 #[path = "native_relational_dictionary_gather.rs"]
 mod dictionary_gather;
@@ -123,14 +124,41 @@ impl Batch {
         context: &NativeExecutionContext<'_>,
         purpose: Preparation,
     ) -> Result<Self> {
+        let fields = key_names.map(|name| {
+            context.check_cancelled()?;
+            logical_field_from_native_array(&array, name)
+        });
+        let keys = Self::prepare_fields(fields, context, purpose)?;
+        Ok(Self { array, keys })
+    }
+
+    /// A declined direct lookup passes its existing logical field here.
+    pub(super) fn for_short_group(
+        array: ArrayRef,
+        column: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        context.check_cancelled()?;
+        let keys = Self::prepare_fields(
+            std::iter::once(Ok(column)),
+            context,
+            Preparation::HashOnDemand,
+        )?;
+        Ok(Self { array, keys })
+    }
+
+    fn prepare_fields(
+        fields: impl ExactSizeIterator<Item = Result<ArrayRef>>,
+        context: &NativeExecutionContext<'_>,
+        purpose: Preparation,
+    ) -> Result<ReservedVec<KeyColumn>> {
         #[cfg(test)]
         let _join_cost = super::native_relational_join_cost::key_preparation();
         let mut keys = ReservedVec::new(context.memory())?;
-        keys.reserve(key_names.len())?;
+        keys.reserve(fields.len())?;
         let mut execution = context.native_session().create_execution_ctx();
-        for name in key_names {
-            context.check_cancelled()?;
-            let column = logical_field_from_native_array(&array, name)?;
+        for column in fields {
+            let column = column?;
             keys.values.push(KeyColumn::prepare(
                 &column,
                 &mut execution,
@@ -140,7 +168,7 @@ impl Batch {
                 context.float_policy(),
             )?);
         }
-        Ok(Self { array, keys })
+        Ok(keys)
     }
 
     /// Input observations exclude gathered keys retained for equality checks.

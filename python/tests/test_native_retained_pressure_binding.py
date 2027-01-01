@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import sys
 import unittest
 
 if __package__:
@@ -19,6 +21,25 @@ class NativeRetainedPressureTests(unittest.TestCase):
     def setUp(self):
         self.session = self.native.Session(self.native.ExecutionResources(64 << 20, 2))
         self.addCleanup(self.session.close)
+
+    def test_prepared_collection_peaks_are_independent_of_session_order(self):
+        root = Path(__file__).resolve().parents[2]
+        original = sys.path[:]
+        try:
+            sys.path[:0] = [str(root / "benchmarks/traditional_analytics"), str(root / "scripts")]
+            from query_surface.reservation_evidence import reservation_controls
+
+            controls = reservation_controls(self.native)
+        finally:
+            sys.path[:] = original
+        self.assertEqual(sum(map(len, controls.values())), 6)
+        for runs in controls.values():
+            for proof in runs:
+                self.assertGreater(proof["retained_start_bytes"], 0)
+                self.assertGreater(proof["output_retained_bytes"], 0)
+                self.assertGreaterEqual(proof["incremental_peak_above_start_bytes"],
+                                        proof["output_retained_bytes"])
+                self.assertIsNone(proof["untracked_bytes"])
 
     def retain_previous_result(self):
         values = self.session.from_range("h", 50, 1, 196_609)

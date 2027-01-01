@@ -462,6 +462,34 @@ impl Table {
         }
     }
 
+    pub(super) fn merge_additive(
+        &mut self,
+        source: &Self,
+        index: usize,
+        destination: usize,
+        incoming: usize,
+    ) -> Result<bool> {
+        match (&mut self.typed, &source.typed) {
+            (Some(target), Some(input)) => {
+                target.merge_additive(input, index, destination, incoming)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub(super) fn consume_companions(
+        &mut self,
+        spec: &Spec,
+        array: &ArrayRef,
+        ordinals: &GroupOrdinals,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        match &mut self.typed {
+            Some(t) => t.consume_companions(spec, array, ordinals, context),
+            None => Ok(false),
+        }
+    }
+
     pub(super) fn extract_state(&self, index: usize, group: usize) -> State {
         if let Some(table) = &self.typed {
             return table.extract_state(index, group);

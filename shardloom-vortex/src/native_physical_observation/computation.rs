@@ -3,29 +3,36 @@
 //! the sole bridge to their caller (including when a pool reuses the thread).
 use std::{cell::RefCell, marker::PhantomData, rc::Rc};
 
-use super::{Computation, Work};
+use super::{ArrayRef, Computation, Layout, LiveMemoryPool, Work, describe};
+
+#[derive(Default)]
+struct Local {
+    counts: Computation,
+    short_keys: Layout,
+}
 
 thread_local! {
-    static ACTIVE: RefCell<Option<Computation>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<Local>> = const { RefCell::new(None) };
 }
 
 // The scope must end on its originating thread. No storage is allocated.
 pub(crate) struct Scope {
-    previous: Option<Computation>,
+    previous: Option<Local>,
     thread: PhantomData<Rc<()>>,
 }
 
 impl Scope {
     pub(crate) fn enter() -> Self {
         Self {
-            previous: ACTIVE.replace(Some(Computation::default())),
+            previous: ACTIVE.replace(Some(Local::default())),
             thread: PhantomData,
         }
     }
 
     pub(crate) fn complete(self, report: &mut Work) {
         if let Some(local) = ACTIVE.take() {
-            report.computation.merge(local);
+            report.computation.merge(local.counts);
+            report.short_group_input.merge(local.short_keys);
         }
         drop(self); // Restore the caller before it accepts this contribution.
     }
@@ -41,7 +48,17 @@ impl Drop for Scope {
 pub(crate) fn record(change: impl FnOnce(&mut Computation)) {
     ACTIVE.with_borrow_mut(|active| {
         if let Some(work) = active {
-            change(work);
+            change(&mut work.counts);
+        }
+    });
+}
+
+/// Describe the field at the actual preparation boundary without repeating
+/// field resolution or taking a request lock for every tiny delivery.
+pub(crate) fn short_input(column: &ArrayRef, memory: &LiveMemoryPool) {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(work) = active {
+            work.short_keys.merge(describe(column, memory));
         }
     });
 }

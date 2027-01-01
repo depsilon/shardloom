@@ -311,3 +311,61 @@ fn computation_isolation_conditional_grouping_begins_after_matching() {
     drop(prepared);
     assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
+
+#[test]
+fn computation_bound_projection_reuses_only_the_completed_column() {
+    fn verify(output: &ArrayRef, ctx: &NativeExecutionContext<'_>) {
+        let batch = output.as_opt::<Struct>().unwrap();
+        let mut execution = ctx.native_session().create_execution_ctx();
+        assert_eq!(output.len(), 1);
+        let base = (0..ROWS).filter_map(value).map(i128::from).sum::<i128>();
+        let other = (0..ROWS).map(|r| i128::from(r % 13)).sum::<i128>();
+        for (i, total) in [base, other, base].into_iter().enumerate() {
+            let v = batch
+                .unmasked_field(i)
+                .execute_scalar(0, &mut execution)
+                .unwrap();
+            assert_eq!(
+                v.as_decimal()
+                    .decimal_value()
+                    .and_then(|v| v.cast::<i128>()),
+                Some(total)
+            );
+        }
+    }
+    let source = prices();
+    let plan = aggregate(
+        project(
+            source.scan(),
+            vec![
+                ("first", col("price")),
+                ("other", col("discount")),
+                ("again", col("price")),
+            ],
+        ),
+        &[],
+        vec![
+            measure("sum", Some("first"), "a"),
+            measure("sum", Some("other"), "b"),
+            measure("sum", Some("again"), "c"),
+        ],
+    );
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    let pool = prepared.session.shared_memory_pool();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let result = collect_original(&prepared, &CancellationToken::default(), verify).unwrap();
+    let c = &result.work["computation"];
+    let batches = c["aggregate_batches"].as_u64().unwrap();
+    assert!(batches > 1);
+    assert_eq!(c["aggregate_inputs_retained"], batches);
+    assert_eq!(c["aggregate_column_reuses"], batches);
+    assert_eq!(c["aggregate_value_preparations"], batches * 2);
+    assert_eq!(c["aggregate_numeric_state_reuses"], 0);
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}

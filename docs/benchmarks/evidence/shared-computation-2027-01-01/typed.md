@@ -113,8 +113,11 @@ incremental reservations at the retained boundary.
 ## Installed execution and verification
 
 The [installed counts](typed-installed.csv) cover the day control and eight
-analytical and operator controls used in the surrounding packages. As in
-5A, the reservation high-water mark is per execution. The field
+analytical and operator controls used in the surrounding packages. The
+column `execution_resource_observed_native_peak_reserved_bytes` measures
+the session pool's lifetime peak. A later query can inherit it. The
+[allocation and collection controls](memory.md) preserve the original
+values and separate the two scopes. The field
 `count_partial_partial_capacity_bytes` sums admitted pair capacities and
 excludes temporary counters and physical source owners.
 

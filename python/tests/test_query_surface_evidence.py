@@ -18,7 +18,8 @@ from query_surface.corpus import corpus
 from query_surface.datasets import DatasetSpec, SCHEMAS, GENERATOR_VERSION, file_hash
 from query_surface.diagnostics import extract
 from query_surface.evidence import identity, no_fallback, preparation_fields, validate_dataset, validate_prepared
-from query_surface.evidence import validate_computation
+from query_surface.evidence import COMPUTATION_FIELDS, COMPUTATION_V1_FIELDS, validate_computation
+from query_surface.reservation_evidence import ALLOCATION_SCOPE, OBSERVED, SESSION_SCOPE, collect_memory
 from query_surface.reference import scalar
 from query_surface.report import summarize
 from query_surface.semantics import ResultType, schema_record
@@ -32,7 +33,7 @@ def write(path, value):
 
 class QueryEvidenceTests(unittest.TestCase):
     def test_completed_computation_counts_use_their_own_domains(self):
-        values = dict(
+        values = dict.fromkeys(COMPUTATION_FIELDS, 0) | dict(
             publication_rows=4, publication_batches=1, decimal_block_values=6, decimal_block_rows=9,
             expression_bounded_product_rows=12, expression_decimal_rows=24,
             aggregate_column_reuses=1, aggregate_column_resolutions=2,
@@ -54,6 +55,132 @@ class QueryEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_computation(values, 4, 1)
 
+    def test_computation_schema_requires_every_counter_in_the_bound_version(self):
+        source = (ROOT / "shardloom-vortex/src/native_physical_observation.rs").read_text()
+        block = source.split("counters!(Computation {", 1)[1].split("}", 1)[0]
+        declared = {s.strip() for s in block.split(",") if s.strip()}
+        self.assertEqual(declared, COMPUTATION_FIELDS)
+        values = dict.fromkeys(declared, 0) | {"publication_batches": 1}
+        validate_computation(values, 0, 1)
+        for field in declared:
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                validate_computation({k: v for k, v in values.items() if k != field}, 0, 1)
+        for key, value in (("unknown", 0), ("short_group_hits", 1),
+                           ("short_group_prepared_rows", 1), ("short_group_dictionary_rows", 1),
+                           ("grouped_additive_blocks", 1), ("short_group_prepared_spans", 1),
+                           ("short_group_direct_spans", 1), ("aggregate_batches", None),
+                           ("aggregate_batches", "unavailable")):
+            with self.subTest(field=key, value=value), self.assertRaises(ValueError):
+                validate_computation(values | {key: value}, 0, 1)
+        for version in ("computation-v1", "unknown"):
+            with self.assertRaises(ValueError):
+                validate_computation(values, 0, 1, schema=version)
+        for rows, batches in ((False, 1), (0, True), (0, 1.0)):
+            with self.assertRaises(ValueError):
+                validate_computation(values, rows, batches)
+
+    def test_native_memory_evidence_requires_one_exclusive_collection(self):
+        before = dict(native_owner_initialized=True, memory_limit_bytes=4096,
+                      peak_reserved_bytes=3072, reserved_bytes=1024, completed_executions=1,
+                      allocation_sequence=7, allocation_start_reserved_bytes=0)
+        after = before | dict(allocation_peak_reserved_bytes=768, reserved_bytes=384,
+                              completed_executions=2, allocation_sequence=8,
+                              allocation_start_reserved_bytes=256)
+        fields = dict(execution_resource_memory_observation_scope=SESSION_SCOPE,
+                      execution_resource_allocation_memory_observation_scope=ALLOCATION_SCOPE,
+                      execution_resource_admitted_memory_bytes="4096")
+        for key in ("reserved_bytes", "peak_reserved_bytes", "allocation_peak_reserved_bytes",
+                    "allocation_sequence", "allocation_start_reserved_bytes"):
+            fields[OBSERVED + key] = str(after[key])
+        record = collect_memory(fields, before, after)
+        self.assertEqual(record["execution_peak_bytes"], 768)
+        self.assertEqual(record["session_peak_bytes"], 3072)
+        self.assertEqual(record["retained_before_call_bytes"], 1024)
+        self.assertEqual(record["retained_start_bytes"], 256)
+        self.assertEqual(record["incremental_peak_above_start_bytes"], 512)
+        self.assertEqual(record["retained_at_completion_bytes"], 384)
+        self.assertIsNone(record["output_retained_bytes"])
+        self.assertIsNone(record["untracked_bytes"])
+        for bad in ({"completed_executions": 3}, {"allocation_peak_reserved_bytes": 512},
+                    {"peak_reserved_bytes": 768}, {"reserved_bytes": 0},
+                    {"native_owner_initialized": False}, {"memory_limit_bytes": 2048}):
+            with self.subTest(after=bad), self.assertRaises(ValueError):
+                collect_memory(fields, before, after | bad)
+        for bad in ({"reserved_bytes": 3200}, {"reserved_bytes": None}, {"peak_reserved_bytes": 3500},
+                    {"allocation_sequence": 8}, {"allocation_sequence": 6},
+                    {"native_owner_initialized": False}, {"memory_limit_bytes": 2048}):
+            with self.subTest(before=bad), self.assertRaises(ValueError):
+                collect_memory(fields, before | bad, after)
+        for bad in ({"execution_resource_memory_observation_scope": "unknown"},
+                    {OBSERVED + "peak_reserved_bytes": "unavailable"},
+                    {OBSERVED + "allocation_start_reserved_bytes": None},
+                    {OBSERVED + "allocation_sequence": "1"},
+                    {OBSERVED + "allocation_peak_reserved_bytes": True}):
+            with self.subTest(fields=bad), self.assertRaises(ValueError):
+                collect_memory(fields | bad, before, after)
+
+    def test_installed_reservation_boundaries_and_complete_computation_archive(self):
+        evidence = ROOT / "docs/benchmarks/evidence/shared-computation-2027-01-01"
+        with (evidence / "computation-v2.csv").open(newline="") as source:
+            archive = csv.DictReader(source)
+            fields = set(archive.fieldnames) - {
+                "control", "provider", "output_rows", "relational_output_batches",
+            }
+            self.assertEqual(len(archive.fieldnames), 76)
+            self.assertEqual(len(fields), 72)
+            expected = {}
+            for row in archive:
+                key = row["provider"], row["control"]
+                self.assertNotIn(key, expected)
+                expected[key] = int(row["output_rows"])
+                validate_computation({k: int(row[k]) for k in fields}, expected[key],
+                                     int(row["relational_output_batches"]), schema="computation-v2")
+        operators = {"constrained", "duplicates", "high_groups", "lookup", "volume_by_day",
+                     "wide_sum", "wide_top"}
+        analytical = {f"q{i:02}" for i in range(1, 23)}
+        self.assertEqual(set(expected), {(p, c) for p in ("parquet", "vortex", "orc", "ipc")
+                                          for c in operators | analytical})
+        prior = {}
+        isolated = {}
+        with (evidence / "reservations.csv").open(newline="") as source:
+            for row in csv.DictReader(source):
+                name, session = row["request"], row["session"]
+                start = int(row["retained_start_bytes"])
+                execution = int(row["execution_peak_bytes"])
+                lifetime = int(row["session_peak_bytes"])
+                end = int(row["retained_at_completion_bytes"])
+                sequence = int(row["allocation_sequence"])
+                self.assertEqual(execution, int(row["allocation_peak_bytes"]))
+                self.assertLessEqual(max(start, end), execution)
+                self.assertLessEqual(execution, lifetime)
+                self.assertEqual(int(row["incremental_peak_above_start_bytes"]), execution - start)
+                self.assertEqual(row["untracked_bytes"], "")
+                if row["process_rss_after_collect_bytes"]:
+                    self.assertGreater(int(row["process_rss_after_collect_bytes"]), 0)
+                prior_sequence, prior_peak = prior.get(session, (0, 0))
+                self.assertGreater(sequence, prior_sequence)
+                self.assertGreaterEqual(lifetime, prior_peak)
+                prior[session] = sequence, lifetime
+                if row["cohort"] == "isolation":
+                    self.assertEqual(start, int(row["retained_before_call_bytes"]))
+                    self.assertGreater(end, start)
+                    self.assertEqual(end - start, int(row["output_retained_bytes"]))
+                    self.assertNotIn((session, name), isolated)
+                    isolated[session, name] = int(row["output_rows"]), execution, lifetime
+                else:
+                    self.assertEqual(row["cohort"], "all" if name in analytical else "ops")
+                    provider = session.removesuffix("_" + name)
+                    self.assertEqual(int(row["output_rows"]), expected.pop((provider, name)))
+                    self.assertEqual(row["output_retained_bytes"], "")
+        self.assertFalse(expected)
+        large, small = isolated["large", "1"], isolated["small", "1"]
+        self.assertEqual((large[0], small[0], len(isolated)), (196609, 257, 6))
+        self.assertLess(small[1], large[1])
+        self.assertGreaterEqual(isolated["large_small", "2"][2], large[1])
+        for order, records in (("large_small", (large, small)), ("small_large", (small, large))):
+            for i, reference in enumerate(records, start=1):
+                self.assertEqual(isolated[order, str(i)][:2], reference[:2])
+
     def test_shared_computation_preserves_certified_execution_and_held_domains(self):
         evidence = ROOT / "docs" / "benchmarks" / "evidence"
 
@@ -73,13 +200,15 @@ class QueryEvidenceTests(unittest.TestCase):
         shapes = ("primitive", "dictionary", "grouped", "joined", "scalar")
         self.assertEqual(set(held), {(s, i) for s in shapes for i in "ABCDEF"})
         fields = set(held["primitive", "A"]) - {"input", "control", "incremental_reserved_bytes"}
+        self.assertEqual(fields, COMPUTATION_V1_FIELDS)
         self.assertEqual(len(fields), 54)
 
         def counts(row):
             return {k: int(row[k]) for k in fields}
 
         for key, row in completed.items():
-            validate_computation(counts(row), int(row["output_rows"]), int(row["relational_output_batches"]))
+            validate_computation(counts(row), int(row["output_rows"]),
+                                 int(row["relational_output_batches"]), schema="computation-v1")
             prior = reference[key]
             for name in ("delivered_scan_rows", "join_direct_aggregate_aggregate_rows",
                          "join_direct_aggregate_validated_cells", "native_input_replay_rows",

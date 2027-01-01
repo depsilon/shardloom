@@ -1,4 +1,4 @@
-//! Exact identities for repeated native inline keys, confined to one batch.
+//! Exact identities for repeated native inline keys, borrowed one batch at a time.
 //! Sampling admits a cache; only the caller's exact row index admits a group.
 
 use super::{EMPTY, KeyColumn, KeyLookupCache, KeyView, Probe, ReservedVec, Result, bytes, failed};
@@ -13,6 +13,10 @@ use vortex::{
 #[cfg(test)]
 #[path = "native_relational_key_cache_inline_tests.rs"]
 mod tests;
+
+#[path = "native_relational_short_groups.rs"]
+mod short;
+pub(in crate::local_primitives) use short::ShortGroups;
 
 pub(super) const SLOTS: usize = 512;
 const MIN_ROWS: usize = 512;
@@ -254,8 +258,12 @@ impl<'a> Cache<'a> {
     // primary slot also proves that no neighbor was ever used for this key.
     // If both entries are occupied, replace only the second one.
     fn locate(&self, exact: [u128; 2]) -> (usize, Option<usize>) {
+        Self::locate_in(&self.entries.values, exact)
+    }
+
+    fn locate_in(entries: &[Entry], exact: [u128; 2]) -> (usize, Option<usize>) {
         let slot = bucket(exact);
-        let primary = &self.entries.values[slot];
+        let primary = &entries[slot];
         if primary.group == EMPTY {
             return (slot, None);
         }
@@ -263,7 +271,7 @@ impl<'a> Cache<'a> {
             return (slot, Some(primary.group));
         }
         let next = (slot + 1) & (SLOTS - 1);
-        let neighbor = &self.entries.values[next];
+        let neighbor = &entries[next];
         (
             next,
             (neighbor.group != EMPTY && neighbor.exact == exact).then_some(neighbor.group),

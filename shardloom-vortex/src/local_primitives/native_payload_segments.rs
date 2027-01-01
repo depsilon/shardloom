@@ -63,6 +63,24 @@ impl Span {
         self.selection.as_ref().map_or(self.range.len(), |s| s.rows)
     }
 
+    /// The selection is relative to the returned physical range. Borrow the
+    /// original bitmap, even when a slice crosses children with different offsets.
+    pub(in crate::local_primitives) fn window(
+        &self,
+    ) -> Option<(Range<usize>, Option<vortex::buffer::BitBufferView<'_>>)> {
+        let bits = if let Some(selection) = &self.selection {
+            let end = selection.offset.checked_add(self.range.len())?;
+            let source = selection.mask.values()?.bit_buffer().as_view();
+            if end > source.len() {
+                return None;
+            }
+            Some(source.slice(selection.offset..end))
+        } else {
+            None
+        };
+        Some((self.range.clone(), bits))
+    }
+
     pub(in crate::local_primitives) fn borrowable(&self) -> bool {
         self.owner.is::<Primitive>() && self.selection.is_none()
     }

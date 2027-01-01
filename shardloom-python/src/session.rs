@@ -793,6 +793,14 @@ impl NativeSession {
                 .as_ref()
                 .map(|value| value.memory.peak_reserved_bytes),
         )?;
+        let admission = observed
+            .as_ref()
+            .and_then(|value| value.allocation_admission);
+        values.set_item("allocation_sequence", admission.map(|a| a.sequence))?;
+        values.set_item(
+            "allocation_start_reserved_bytes",
+            admission.map(|a| a.retained_bytes),
+        )?;
         values.set_item(
             "allocation_peak_reserved_bytes",
             observed

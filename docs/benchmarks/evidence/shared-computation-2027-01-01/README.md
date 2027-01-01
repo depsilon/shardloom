@@ -234,6 +234,8 @@ tables with the prior execution record and check B against C and E against F
 for each generated input.
 
 The 34 overlapping work and result fields agree with the Series 4 record
-for all 112 installed controls. Reservation peaks differ in 75 comparisons.
-The memory high-water mark is an observed resource value and is not an
-equality requirement between separate runs. No scored workloads ran.
+for all 112 installed controls. Session pool peaks differ in 75 comparisons.
+They include earlier work in the session. The [reservation controls](memory.md)
+distinguish allocation and execution boundaries. Comparisons between runs
+require equal answers and independently verified ownership. No scored
+workloads ran.

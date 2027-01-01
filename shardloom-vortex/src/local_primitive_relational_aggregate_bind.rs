@@ -33,11 +33,34 @@ pub(super) fn filter_column(
 }
 
 fn plain_aggregate(input: Box<Node>, spec: kernel::Spec) -> Node {
+    let fields = spec.fields.clone();
+    // Projection sharing is a binding hint. Only identical live output
+    // owners can supply the same prepared values to different aliases.
+    let spec = match &input.kind {
+        NodeKind::Project { expressions, .. }
+            if expressions.iter().any(|e| e.reuse_output.is_some()) =>
+        {
+            let identity = |name: &str| {
+                let mut field = input.fields.iter().position(|(n, _)| n == name)?;
+                while let Some(previous) = expressions.get(field)?.reuse_output {
+                    if previous >= field {
+                        return None;
+                    }
+                    field = previous;
+                }
+                Some(field)
+            };
+            kernel::Program::with_projection(spec, |a, b| {
+                identity(a).is_some_and(|owner| identity(b) == Some(owner))
+            })
+        }
+        _ => kernel::Program::new(spec),
+    };
     Node {
-        fields: spec.fields.clone(),
+        fields,
         kind: NodeKind::Aggregate {
             input,
-            spec: kernel::Program::new(spec),
+            spec,
             #[cfg(feature = "vortex-write")]
             spill_set: None,
             expansion: None,

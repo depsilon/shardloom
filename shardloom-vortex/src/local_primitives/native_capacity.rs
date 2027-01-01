@@ -172,6 +172,10 @@ impl<T> ReservedVec<T> {
         Ok(())
     }
 
+    pub(super) fn belongs_to(&self, memory: &LiveMemoryPool) -> bool {
+        memory.owns(&self.lease)
+    }
+
     #[cfg(all(feature = "native-plan-observation", unix))]
     pub(crate) fn reserved_bytes(&self) -> u64 {
         self.lease.bytes()

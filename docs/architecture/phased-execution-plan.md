@@ -10,8 +10,8 @@
 - Keep detailed completed session blocks in
   `docs/architecture/phased-execution-completed-ledger.md`; do not place completed narrative here.
 - Keep Planned ordered by current dependency and user value, not numeric CG order.
-- Do not keep a separate Active section. The next autonomous work follows the `Current autonomous
-  execution order` list below. Completed implementation rows that only await post-merge ledger
+- Do not keep a separate Active section. The next autonomous work follows
+  [Current execution](#current-execution). Completed implementation rows that only await post-merge ledger
   movement must not block the next implementation dependency.
 - Use one top-level unchecked checkbox per active item or promoted child slice. Every top-level
   item must include an `Execution checklist:` with nested checkboxes for the concrete substeps that
@@ -257,22 +257,33 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 retains Series 4 and queues Series 5.** The [December design review](native-execution-design-review-2026-12-11.md)
-and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
-embedded requests share the same Rust operators. File adapters establish
-read and write capabilities. The engine owns demand, validation, scheduling,
-memory and result semantics. A workload name cannot select an execution path.
+**Item 20 is active.** Implement the remaining shared computation in Series 5.
+Start 5C next, correct resource evidence in 8A now, and run 9A throughout.
+The next major architecture change is cost-aware planning in the production
+binder. The [implementation roadmap](engine-to-production-roadmap-2027-01-01.md)
+maps the January 1 review to these owners, test fixtures and acceptance criteria.
+Series numbers organize deliveries within existing items. The
+[Competitive Engine Track](#competitive-engine-track) retains all 23 gate
+identifiers and their scoped evidence.
 
-| Order | What to do next | What would close it |
+| Dependency order | Work | Decision required to advance |
 | --- | --- | --- |
-| 1. Shared analytical work | Continue [Series 5](#series-5--universal-execution-efficiency) with 5C expression execution. | Give equivalent admitted inputs the same computation. G223 remains the performance reference. The 90% goal stays open. |
-| 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
-| 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
-| 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
+| 1. Shared computation | [5C–5H](#series-5--universal-execution-efficiency), with [8A and 9A](#resource-evidence-and-continuous-correctness) in parallel | Show the shared operator actually executed, preserved results and errors, and reduced the intended work. Keep the 90% CPU objective open. |
+| 2. Whole plans | [6A–6D](#planning-and-analytical-operators) | Verify legal, deterministic, bounded decisions against actual cardinalities, changing selectivity and skew. |
+| 3. Kernels and operations | [7A–7C](#planning-and-analytical-operators) and [8B–8D](#pressure-concurrency-and-recovery) | Prove efficient operator access, simpler ownership, composed spill, isolation, recovery and per-destination publication. |
+| 4. Independent gates | [9B–9C](#competitive-and-production-acceptance) | Require separate permission for measurements. Certify only the named local workload on one identified candidate with operational and release approval. |
+| 5. Usability and integrations | [10A–10C](#developer-experience-and-adoption) | Verify inspection, diagnostics, installed guides, compatibility and independent clients. |
+| 6. Deployments | [11A–11C](#deployment-sequence) | Verify an approved remote host, then the Foundry enrollment. Gate remote tables and AI measurements on their own evidence and permissions. |
+| Continuous | [12](#developer-experience-and-adoption) | Retain independent reproductions, published limitations and lifecycle costs for declared applications. |
 
-During a measurement pause, work only on the active review's independent
-evidence and correctness checks. Keep the
-[external 100M screens](#reconciled-e2e-queue-before-version-130) separate.
+The maintainer authorized implementation and untimed controls throughout
+the measurement pause. Keep timing, CPU and worker profiling paused until
+separately authorized. Preserve G223, G246 and the [external 100M screens](#reconciled-e2e-queue-before-version-130)
+as separate records. Priorities apply once each dependency is met. Advancing
+general planning or kernel work does not reopen the region-dependent
+`PERF-10.ordered_candidates`, `PERF-09.design` or `PERF-12.topology`.
+Preserve the dropped `PERF-13.pgo` decision.
+
 The [required investigations](#required-contracts-and-scheduled-investigation-owners)
 and [CG-1 through CG-23](#competitive-engine-track) remain open. A real
 Vortex write and readback can establish local payload behavior. Placeholder
@@ -290,29 +301,34 @@ That ledger preserves earlier results, decisions and exceptions.
 
 ##### Series 5 — universal execution efficiency
 
-The [replacement plan](universal-execution-efficiency-2027-01-01.md)
-supersedes the entire earlier Series 5 proposal. The scope is shared
-computation after input admission. Use existing adapters unchanged. Reader,
+The [Series 5 plan](universal-execution-efficiency-2027-01-01.md) makes the
+shared engine responsible for inheriting past computational optimizations.
+Retain 5A and the verified first 5B transfers. Audit current, superseded,
+removed and declined mechanisms alongside implementation. Use the
+[inheritance inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md)
+to connect each decision to its original evidence and live owner. Reader,
 decoder, dependency, storage encoding and writer changes stay outside this
 series. Keep the [Series 4 implementation](#series-4--universal-physical-execution-and-representation-parity)
 and the [documented physical advantages and limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established).
 
-- [ ] **Item 20 · Series 5. Establish efficient shared computation across equivalent inputs.**
+- [ ] **Item 20 · Series 5. Universal engine optimization and historical optimization inheritance.**
   - Execution checklist:
     - [x] **5A · First decision.** [Six boundaries, four installed comparisons and 30 held controls](../benchmarks/evidence/shared-computation-2027-01-01/README.md). Replaying Q03 as joined arrays would replace the checked position consumer. Keep the direct proof and the refusal.
-    - [x] **5B.** [Typed decimal blocks and ordered group weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md) across original, irregular and tiled inputs. The four installed providers exercise the same day-count consumer.
-    - [ ] **5C.** Isolate expression preparation, arithmetic passes and legal fusion on Q01, Q06 and Q14.
-    - [ ] **5D.** Reconcile aggregate partitions, partial groups, merging and state locality on Q03, Q13 and `high_group`.
-    - [ ] **5E.** Verify restrictions actually evaluated, lookup counts and the join handoff on Q05, Q12, Q19 and Q21.
-    - [ ] **5F.** Distinguish computational parallelism from acquisition under live grants on Q03, Q09 and `fanout5`.
-    - [ ] **5G.** Trace Q17 and Q18 through physical visits, compatible reuse and final owner release.
-    - [ ] **5H.** Record integrated correctness, architectural eligibility, computational equivalence, efficiency evidence, cross-workload controls and remaining limitations. Keep performance acceptance separate and paused.
-  - **Sequence.** Continue 5C with expression passes and decimal intermediates.
-    Cover all packages through 5H. Use the
-    [shared computation observations](../benchmarks/evidence/shared-computation-2027-01-01/README.md)
-    to order 5B–5G. Timing does not determine scope or eligibility.
-    Record shared behavior, ownership constraints and actual execution in the
-    [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+    - [x] **5B.** [Typed decimal blocks and ordered group weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md), [nonadjacent preparations, resident reductions and short spans](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md) on their verified domains.
+    - [ ] **5C.** Reduce physical arithmetic construction and preserve conditional error order.
+      - [x] Retain compatible operands through last use with independent SUM and AVG state, including aliases and denied optional credit.
+      - [ ] Bind consumer lifetimes, prove completed decimal child reuse and extend bounded arithmetic to aggregate consumers. Compare actual construction for Q01, Q06, Q12, Q14 and independent arithmetic.
+    - [ ] **5D.** Select group representations by complete domain, cardinality, state width, order, ownership and credit.
+      - [x] [Combine compatible integer and count updates and merge typed partials](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md#combined-updates-and-partial-ownership).
+      - [ ] Reconcile Q03 concurrent states, remaps and merges. Verify compact and high-cardinality grouping, exact DISTINCT over overlapping domains and worker-count invariance.
+    - [ ] **5E.** Resolve Q09 projection rejection with validated position consumers. Preserve Q03, Q10 and Q18. Verify mixed-domain proof transfer and Q05, Q19 and Q21 restrictions, then compare legal build alternatives under asymmetric selectivity.
+    - [ ] **5F.** Separate immutable computational work from input acquisition. Test ordered merge, pressure, failure, cancellation, useful work by lane and preservation of cheap serial execution.
+    - [ ] **5G.** Bound repeated subplans, intermediate lifetimes and representation transitions. Reconcile Q12 and Q17 fragmented work. Cover dictionary text, ordering, Top-K, DISTINCT, sets, windows, statistics and final results.
+    - [ ] **5H.** Close each retained mechanism in the [inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) with the production owner, eligibility, positive and negative controls, independent values, resource recovery and displaced work. Record architectural, computational and full-workflow decisions separately.
+  - **Sequence.** Complete 5C, the remaining 5D work, then 5E through 5H.
+    Verify each transfer through applicable public entry points and keep
+    the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+    current. Timings never determine computational eligibility.
   - **ShardLoom technique review:** Keep metadata-first completion and the
     Vortex-native plan shared by SQL, DataFrame, typed, workflow and CLI
     callers. Use PulseWeave, capillary work units, current adaptive admission
@@ -326,14 +342,13 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
 
 ##### Series 4 — universal physical execution and representation parity
 
-**Approved overhaul, P0.** The [January 1 implementation plan](universal-physical-execution-parity-2027-01-01.md)
-extends item 20 and RFC 0044. Start from the merged Series 3 tree and reuse
-[3B](architectural-performance-review-2026-12-30.md#series-3b) work where verified.
-Keep G223 as retained performance parent and G245 as the integrated architectural
-reference. New architecture, correctness and performance have separate gates.
-Every stage needs production reach, a refusal or failure control and ownership
-evidence. Keep test-only capabilities distinct. Record verified revisions in
-the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+**Retained architecture for the declared controls.** The [January 1 implementation plan](universal-physical-execution-parity-2027-01-01.md)
+extended item 20 and RFC 0044 from the merged Series 3 tree and verified
+[3B](architectural-performance-review-2026-12-30.md#series-3b) work.
+G245 is the Series 3 architectural reference. G246 is the Series 4 comparison.
+G223 remains the accepted performance parent. Keep test-only capabilities
+distinct from demonstrated production execution. The [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+records the verified revisions.
 
 ###### 4A — first demonstrated disparity (§§3–5, 12)
 
@@ -1331,6 +1346,79 @@ Use the same plan for SQL, DataFrame and CLI requests.
 | Read, decoded, excluded and forwarded rows alongside bytes per range | Trace FileKernel demand through Parquet key selection and IPC ranges into the same partial aggregate. Reuse Chrysalis coverage only for the exact generation, fields and covered rows. | A sparse selection cannot certify its full column. Reject more I/O, uncharged materialization or skipped errors. |
 | Admitted and busy workers, blocked handoffs and retained bytes during skew | Test dynamic scheduling only if imbalance persists. Keep Capillary credit until consumption. Apply PulseWeave limits through the existing pool and work sizer. | Never widen the grant. Require ordered merges, cancellation and credit return with a slow consumer. |
 | Repeated selective misses on one source generation | Revisit layout changes only with that evidence. Keep Scout and Vortex layout advice at explicit ingestion or preparation. Measure the write, first use and reuse separately. | Keep the original layout if full scans or the complete lifecycle lose. Keep speculative preparation and declined Resonance work retired until their preconditions change. |
+
+### Resource evidence and continuous correctness
+
+- [ ] **8A · P0 now. Verify allocation scope and ownership under PERF-03.**
+  - Execution checklist:
+    - [x] Correct the [5B peak attribution](../benchmarks/evidence/shared-computation-2027-01-01/memory.md). Prove start, execution peak, incremental ownership, retained output and release in both request orders and fresh sessions. Report process RSS and exclusions independently.
+    - [x] Require the complete versioned computation schema. Replay the archived and current evidence. Reject absent, duplicate, malformed and incompatible counts without inventing zeroes.
+    - [ ] Trace the final lease across input, selection, scratch, state, queues, spill, writer and downstream aliases. Prove release after refusal, interruption and reuse.
+  - **ShardLoom technique review:** Follow the existing memory pool and worker completion owners. A cumulative observation never authorizes work. Run the [8A controls](engine-to-production-roadmap-2027-01-01.md#8a-reservation-evidence) and keep CG-8, CG-14, CG-16 and CG-19 separate.
+
+- [ ] **9A · Continuous. Verify complete results, deterministic failures and recovery.**
+  - Execution checklist:
+    - [ ] Generate seeded relational combinations with independent answers and error expectations. Minimize every discovered defect.
+    - [ ] Run equivalent plans across surfaces, representation changes, worker counts, grants, partitions, order-preserving transformations and admitted spill. Record exact unsupported boundaries.
+  - **ShardLoom technique review:** Compare actual shared native routes and certificates under the [correctness protocol](engine-to-production-roadmap-2027-01-01.md#9a-correctness). CG-5 and CG-20 require independent verification. External engines may only be test references.
+
+### Planning and analytical operators
+
+- [ ] **6A–6D · P0 after 5H. Cost-aware and adaptive planning under PERF-02 and PERF-10.**
+  - Execution checklist:
+    - [ ] **6A.** Bind exact, estimated and unknown statistics with provenance from admitted work.
+    - [ ] **6B.** Compare legal production alternatives using intermediate populations, physical work, ownership, parallel opportunity and downstream cost.
+    - [ ] **6C.** Validate connected join search, proof-bound restriction transfer and semantics-preserving rewrites with wrong-estimate and skew controls.
+    - [ ] **6D.** Adapt only remaining independent work at safe boundaries. Verify bounded planning, deterministic selection and single consumption.
+  - **ShardLoom technique review:** [Planner controls](engine-to-production-roadmap-2027-01-01.md#6-cost-aware-and-adaptive-planning) extend production binding under CG-5, CG-7, CG-12, CG-14 and CG-20. Preserve metadata-first selection, PulseWeave and existing grants. Record-only optimizer traces cannot close this item.
+
+- [ ] **7A–7C · Computational kernels and simplification under PERF-10.**
+  - Execution checklist:
+    - [ ] **7A · P0.** Verify CPU-specialized, locality-aware typed kernels on real callers. Document displaced work and preserve portable builds.
+    - [ ] **7B · P1.** Check global ordering, Top-K, text, window frames, statistical and advanced analytical operations against independent results and pressure limits.
+    - [ ] **7C · P1.** Consolidate overlapping decisions. Prove replacement coverage, remove superseded machinery and verify contracts, diagnostics and examples.
+  - **ShardLoom technique review:** [Kernel checks](engine-to-production-roadmap-2027-01-01.md#7-analytical-kernels-and-simplification) retain encoded access and dynamic admission under CG-7, CG-13, CG-15 and CG-16. Preserve original compiler decisions.
+
+### Pressure, concurrency and recovery
+
+- [ ] **8B–8D · Resource reliability under PERF-03, PERF-06 and PERF-07.**
+  - Execution checklist:
+    - [ ] **8B · P0.** Exercise filter, join, grouping, window, ordering and delivery under one shared grant and storage quota. Prove cleanup and a successful subsequent request.
+    - [ ] **8C · P1.** Verify supported concurrent sessions under mixed work, retained output, queue cancellation, deadlines and shutdown. Preserve ordinary serialization.
+    - [ ] **8D · P0.** Inject failures at each local publication boundary. Verify per-file status, uncertain outcomes, independent readback, generation and owned cleanup.
+  - **ShardLoom technique review:** [Reliability controls](engine-to-production-roadmap-2027-01-01.md#8b-to-8d-reliability) share PulseWeave and capillary accounting. Preserve CG-3, CG-4, CG-8, CG-14 and CG-21. Multi-file atomicity requires a separate decision.
+
+### Competitive and production acceptance
+
+- [ ] **9B–9C · P0. Verify competitiveness and the first production workload independently.**
+  - Execution checklist:
+    - [ ] **9B · Authorization required.** Preserve G223, G246, the official 111-query decision and 444 answer checks. Add the distribution scorecard and separately authorized workload families.
+    - [ ] **9C.** Verify mixed ready and blocked workload declarations. Refresh all ten categories for one local ETL release candidate. Require deployment, recovery, support, rollback and explicit release approval.
+  - **ShardLoom technique review:** Apply the [independent gates](engine-to-production-roadmap-2027-01-01.md#9b-and-9c-independent-acceptance) and [preview exit criteria](../release/production-certification-gate.md#local-engine-preview-exit-criteria). CG-5, CG-6, CG-16, CG-18 through CG-21 and release decisions keep their own scope. No permission to measure or publish is implied.
+
+### Developer experience and adoption
+
+- [ ] **10A–10C · P1. Improve the public workflows over the shared engine.**
+  - Execution checklist:
+    - [ ] **10A.** Verify side-effect-free inspection, separate runtime reports and actionable stable errors through Python, SQL, CLI and embedded callers.
+    - [ ] **10B.** Execute the guides against installed packages. Check build identity, platform differences, migration, rejection or rebuild and rollback from prior artifacts.
+    - [ ] **10C.** Prove supported independent client exchanges including NULL and type fidelity, streaming, cancellation and closure.
+  - **ShardLoom technique review:** [User workflow contracts](engine-to-production-roadmap-2027-01-01.md#10-developer-experience) expose one native execution and ownership model. Keep CG-11, CG-12, CG-20, CG-21 and CG-23 boundaries explicit.
+
+- [ ] **12 · Continuous. Independent adoption and lifecycle validation.**
+  - Execution checklist:
+    - [ ] Record independent reproduction, deployment experience, application limitations, migrations and issue reproductions.
+    - [ ] Document review and maintenance responsibilities under the existing contribution policy. Verify full lifecycle costs and preparation amortization when authorized.
+  - **ShardLoom technique review:** Keep external reports distinct from internal certificates and measured claims. Apply the [adoption criteria](engine-to-production-roadmap-2027-01-01.md#12-adoption-and-sustainability) under CG-5, CG-6, CG-18 and CG-21.
+
+### Deployment sequence
+
+- [ ] **11A–11C · Validate deployments independently of local certification.**
+  - Execution checklist:
+    - [ ] **11A · P1.** Complete the [approved host and Foundry controls](#portable-execution-and-platform-integration) in order, with provider accounting, independent readback, interrupted attempts and managed recovery.
+    - [ ] **11B · P2.** Check snapshot, remote generation, pruning, evolution, retries, publication and costs for each explicitly approved deployment family.
+    - [ ] **11C · P1.** Finish the [AI workflow checks](#ai-workflow-acceptance) after their platform prerequisites and measurement approval.
+  - **ShardLoom technique review:** [Deployment controls](engine-to-production-roadmap-2027-01-01.md#11-platforms) retain the existing item 21 and optional Foundry scope under RFC 0036, CG-9, CG-10, CG-17, CG-18 and CG-21 through CG-23. Preserve the public nesting limit of 24. Deeper payloads require Foundry evidence and demonstrated need under item 19.
 
 ### Portable execution and platform integration
 

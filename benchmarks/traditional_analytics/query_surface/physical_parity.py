@@ -19,7 +19,9 @@ import shardloom._native as native
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analytics")]
 
-from query_surface.evidence import no_fallback, validate_computation
+from native_workflow_protocol import strict_json
+from query_surface.evidence import COMPUTATION_SCHEMA, no_fallback, validate_computation
+from query_surface.reservation_evidence import collect_memory, reservation_controls
 from query_surface.overall_workload.answers import compare, encode
 
 CASES = tuple(f"q{i:02}" for i in range(1, 23))
@@ -68,7 +70,9 @@ COUNTERS = {
     "relational_": (
         "scan_rows_delivered", "output_batches", "max_output_batch_rows", "output_buffer_bytes",
     ),
-    "execution_resource_observed_native_": ("peak_reserved_bytes", "allocation_peak_reserved_bytes"),
+    "execution_resource_observed_native_": (
+        "peak_reserved_bytes", "allocation_peak_reserved_bytes", "reserved_bytes",
+    ),
 }
 
 
@@ -218,7 +222,8 @@ def completed(fields, observed):
     work = [part.partition("=")[2] for part in tokens if part.startswith("native_completed_v1=")]
     require(len(work) == int(observed), "unexpected or missing diagnostic instrumentation")
     if observed:
-        counters["completed"] = json.loads(work[0])
+        counters["computation_schema"] = COMPUTATION_SCHEMA
+        counters["completed"] = strict_json(work[0])
         validate_completed(counters["completed"], evidence["contracts"])
         validate_computation(counters["completed"]["computation"], int(fields["output_row_count"]),
                              counters["relational_output_batches"])
@@ -241,19 +246,33 @@ def check_contributions(kind, name, work, expected):
                 f"{label} also probed an assembled chain")
 
 
+def _collect(ctx, sql, sources, observed):
+    frame = ctx.sql(sql, relations=sources)
+    backend = ctx.client._native_backend
+    before = (backend.session.snapshot() if backend is not None else
+              {"native_owner_initialized": False})
+    result = frame.collect(reuse=False, check=True)
+    owner = ctx.client._native_backend
+    require(owner is not None and (backend is None or owner is backend), "native owner changed")
+    after = owner.session.snapshot()
+    fields = dict(result.envelope.field_map)
+    memory = collect_memory(fields, before, after)
+    work = completed(fields, observed)
+    work["memory"] = memory
+    return result, fields, work
+
+
 def exercise(ctx, kind, files, queries, answers, observed):
     load = getattr(ctx, READERS[kind])
     sources = {name: load(path) for name, (path, _, _) in files.items()}
     results = {}
     for name, sql in queries:
-        result = ctx.sql(sql, relations=sources).collect(reuse=False, check=True)
-        fields = dict(result.envelope.field_map)
+        result, fields, work = _collect(ctx, sql, sources, observed)
         table = result.to_arrow()
         current = encode(table.column_names, (column.to_pylist() for column in table.columns))
         problem = compare(answers[name], current, True)
         require(problem is None, f"{name} {kind} {problem}")
         require(int(fields["output_row_count"]) == table.num_rows, "incorrect result population")
-        work = completed(fields, observed)
         work["output_rows"] = table.num_rows
         results[name] = (work, table)
         print(kind, name, "verified", table.num_rows, flush=True)
@@ -280,10 +299,8 @@ def _write_fixtures(directory, tables):
 
 def _check_values(ctx, sources, name, control, kind, observed, types):
     sql, names, rows = control
-    result = ctx.sql(sql, relations=sources).collect(reuse=False, check=True)
-    fields = dict(result.envelope.field_map)
+    result, fields, work = _collect(ctx, sql, sources, observed)
     actual = result.to_arrow()
-    work = completed(fields, observed)
     require(actual.schema.types == types.setdefault(name, actual.schema.types),
             f"{kind} {name} type discrepancy")
     require(tuple(actual.column_names) == names, f"{kind} {name} column order")
@@ -387,6 +404,7 @@ def main():
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--operators", action="store_true")
     generated.add_argument("--ranked", action="store_true")
+    generated.add_argument("--reservations", action="store_true")
     for kind in ("vortex", "orc", "ipc"):
         parser.add_argument("--" + kind, nargs=2, type=Path,
                             metavar=("DIRECTORY", "READBACK"))
@@ -398,8 +416,13 @@ def main():
     require(installed.is_relative_to(Path(sys.prefix).resolve())
             and digest(installed) == digest(opts.library), "mismatched installed library")
     require(not opts.out.exists(), "refusing to replace an existing control")
-    if opts.operators or opts.ranked:
+    if opts.operators or opts.ranked or opts.reservations:
         require(tuple(opts.cases) == CASES, "analytical subsetting does not apply to operator controls")
+        if opts.reservations:
+            controls = reservation_controls(native, lambda data: completed(data, opts.observed))
+            write_result(opts, installed, {}, reservations=controls,
+                         fixture=digest(Path(__file__).with_name("reservation_evidence.py")))
+            return
         run, fixture = ((run_ranked, "parity_ranked_values.py") if opts.ranked
                         else (run_operators, "parity_values.py"))
         write_result(opts, installed, run(opts.observed),

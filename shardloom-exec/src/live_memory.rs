@@ -39,6 +39,17 @@ enum PoolLimit {
 struct Allocation {
     limit_bytes: u64,
     peak_reserved_bytes: AtomicU64,
+    admission: Option<AllocationAdmission>,
+}
+
+/// Balance used to seed the current allocation peak after any reclamation.
+/// Only a successfully admitted configurable allocation has this boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllocationAdmission {
+    /// Monotonic within this pool. A denied grant does not advance it.
+    pub sequence: u64,
+    /// Live reservations at the same instant as the allocation peak reset.
+    pub retained_bytes: u64,
 }
 
 /// One shared budget for source, queue, operator, merge, and result ownership.
@@ -79,6 +90,7 @@ impl LiveMemoryPool {
         Self::with_limit(PoolLimit::Configurable(RwLock::new(Allocation {
             limit_bytes,
             peak_reserved_bytes: AtomicU64::new(0),
+            admission: None,
         })))
     }
 
@@ -133,6 +145,15 @@ impl LiveMemoryPool {
                 "memory allocation cannot cover retained owners: reserved={live}, requested_limit={limit_bytes}"
             )));
         }
+        let sequence = limit
+            .admission
+            .map_or(0, |prior| prior.sequence)
+            .checked_add(1)
+            .ok_or_else(|| memory_error("memory allocation sequence exhausted"))?;
+        limit.admission = Some(AllocationAdmission {
+            sequence,
+            retained_bytes: live,
+        });
         limit.limit_bytes = limit_bytes;
         *limit.peak_reserved_bytes.get_mut() = live;
         Ok(())
@@ -140,15 +161,25 @@ impl LiveMemoryPool {
 
     #[must_use]
     pub fn snapshot(&self) -> LiveMemorySnapshot {
+        self.snapshot_with_admission().0
+    }
+
+    /// Observe the balance at admission with the peak it initialized, even
+    /// when a later operation is queued on this same configurable pool.
+    #[must_use]
+    pub fn snapshot_with_admission(&self) -> (LiveMemorySnapshot, Option<AllocationAdmission>) {
         match &self.0.limit {
-            PoolLimit::Fixed(limit) => self.snapshot_with_limit(*limit, &self.0.peak),
+            PoolLimit::Fixed(limit) => (self.snapshot_with_limit(*limit, &self.0.peak), None),
             PoolLimit::Configurable(limit) => {
                 // Keep the allocation and its high-water mark in the same epoch
                 // while reading; admission cannot replace either independently.
                 let limit = limit
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.snapshot_with_limit(limit.limit_bytes, &limit.peak_reserved_bytes)
+                (
+                    self.snapshot_with_limit(limit.limit_bytes, &limit.peak_reserved_bytes),
+                    limit.admission,
+                )
             }
         }
     }
@@ -609,6 +640,38 @@ mod tests {
         assert_eq!(empty.allocation_peak_reserved_bytes, 0);
         assert_eq!(empty.peak_reserved_bytes, 900);
         assert_eq!(empty.denied_reservations, 1);
+    }
+
+    #[test]
+    fn allocation_start_tracks_successful_admissions_even_after_retained_owners_drop() {
+        let pool = LiveMemoryPool::configurable(100).unwrap();
+        assert_eq!(pool.snapshot_with_admission().1, None);
+        let retained = pool.reserve(80).unwrap();
+        pool.set_limit_bytes(100).unwrap();
+        let (peak, start) = pool.snapshot_with_admission();
+        assert_eq!(start.unwrap().sequence, 1);
+        assert_eq!(start.unwrap().retained_bytes, 80);
+        assert!(pool.set_limit_bytes(79).is_err());
+        assert_eq!(pool.snapshot_with_admission(), (peak, start));
+        drop(retained);
+        drop(pool.reserve(12).unwrap());
+        let (current, boundary) = pool.snapshot_with_admission();
+        assert_eq!(boundary, start);
+        assert_eq!(current.reserved_bytes, 0);
+        assert_eq!(current.allocation_peak_reserved_bytes, 80);
+        pool.set_limit_bytes(100).unwrap();
+        let (new, boundary) = pool.snapshot_with_admission();
+        assert_eq!(boundary.unwrap().sequence, 2);
+        assert_eq!(boundary.unwrap().retained_bytes, 0);
+        assert_eq!(new.allocation_peak_reserved_bytes, 0);
+        assert_eq!(new.peak_reserved_bytes, 80);
+        assert!(
+            LiveMemoryPool::new(1)
+                .unwrap()
+                .snapshot_with_admission()
+                .1
+                .is_none()
+        );
     }
 
     #[test]

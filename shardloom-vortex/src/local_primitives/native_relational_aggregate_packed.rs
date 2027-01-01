@@ -9,6 +9,7 @@ use crate::local_primitives::{native_bitpacked, vortex_error};
 use std::ops::Range;
 use vortex::{
     array::{ArrayView, VortexSessionExecute as _},
+    buffer::BitBufferView,
     encodings::fastlanes::{
         BitPacked, FoR, FoRArrayExt as _, FoRArraySlotsExt as _, FoRReferences, unpack_iter,
     },
@@ -18,6 +19,7 @@ use vortex::{
 pub(super) fn reduce<const EXTREMA: bool>(
     leaf: &ArrayRef,
     range: Range<usize>,
+    selected: Option<BitBufferView<'_>>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<SignedReduction>> {
     if range.is_empty()
@@ -72,10 +74,14 @@ pub(super) fn reduce<const EXTREMA: bool>(
         DType::Primitive(PType::I32, _) => {
             let base = i32::try_from(reference)
                 .map_err(|_| failed("packed reference exceeds its signed storage"))?;
-            visit::<EXTREMA, i32>(&blocks, &mask, context, |v| i64::from(v.wrapping_add(base)))?
+            visit::<EXTREMA, i32>(&blocks, &mask, selected, context, |v| {
+                i64::from(v.wrapping_add(base))
+            })?
         }
         DType::Primitive(PType::I64, _) => {
-            visit::<EXTREMA, i64>(&blocks, &mask, context, |v| v.wrapping_add(reference))?
+            visit::<EXTREMA, i64>(&blocks, &mask, selected, context, |v| {
+                v.wrapping_add(reference)
+            })?
         }
         _ => return Ok(None),
     };
@@ -85,6 +91,7 @@ pub(super) fn reduce<const EXTREMA: bool>(
 fn visit<const EXTREMA: bool, T: unpack_iter::BitPacked + Copy>(
     input: &ArrayView<'_, BitPacked>,
     mask: &Mask,
+    selected: Option<BitBufferView<'_>>,
     context: &NativeExecutionContext<'_>,
     decode: impl Fn(T) -> i64,
 ) -> Result<SignedReduction> {
@@ -96,26 +103,18 @@ fn visit<const EXTREMA: bool, T: unpack_iter::BitPacked + Copy>(
             .checked_add(values.len())
             .filter(|end| *end <= mask.len())
             .ok_or_else(|| failed("packed integer tile exceeds its validity"))?;
-        if mask.all_true() {
-            result
-                .plain::<EXTREMA, _>(values, &decode)
-                .map_err(failed)?;
-        } else {
-            result.admit(values.len()).map_err(failed)?;
-            for (local, value) in values.iter().enumerate() {
-                if mask.value(start + local) {
-                    let signed = decode(*value);
-                    result.total.push(signed);
-                    if EXTREMA {
-                        result.include(signed);
-                    }
-                }
-            }
-        }
+        result.masked::<EXTREMA, _>(
+            values,
+            mask,
+            start,
+            selected.map(|v| v.slice(start..end)),
+            &decode,
+        )?;
         start = end;
         Ok(())
     })?;
-    if start != mask.len() || result.total.count != mask.true_count() as u64 {
+    if start != mask.len() || (selected.is_none() && result.total.count != mask.true_count() as u64)
+    {
         return Err(failed("incomplete packed integer coverage"));
     }
     Ok(result)

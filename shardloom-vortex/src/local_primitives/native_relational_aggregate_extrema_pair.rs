@@ -96,7 +96,7 @@ fn transparent_leaf(mut source: &ArrayRef) -> Option<&ArrayRef> {
 /// COUNT ordinarily executes source validity again at its own position. Skip
 /// that preparation only for known physical masks, including underneath the
 /// proven transparent wrappers. Encoded/pending validity keeps COUNT ordered.
-fn count_ready(source: &ArrayRef) -> bool {
+pub(super) fn count_ready(source: &ArrayRef) -> bool {
     let Some(primitive) = source.as_opt::<Primitive>() else {
         return false;
     };

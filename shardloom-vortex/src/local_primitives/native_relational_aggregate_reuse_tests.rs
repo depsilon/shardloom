@@ -8,6 +8,9 @@ use vortex::array::{
 };
 use vortex::buffer::ByteBuffer;
 
+#[path = "native_relational_aggregate_segment_tests.rs"]
+mod segment_tests;
+
 fn measure(function: Function, column: Option<&str>, dtype: DType) -> Measure {
     Measure {
         function,

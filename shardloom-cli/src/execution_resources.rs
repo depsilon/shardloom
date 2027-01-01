@@ -430,6 +430,11 @@ pub(crate) fn append_declaration_fields(
             "observed_native_allocation_peak_reserved_bytes",
             "unavailable",
         ),
+        ("observed_native_allocation_sequence", "unavailable"),
+        (
+            "observed_native_allocation_start_reserved_bytes",
+            "unavailable",
+        ),
         ("allocation_memory_observation_scope", "not_instrumented"),
         ("observed_native_denied_reservations", "unavailable"),
         ("memory_observation_scope", "not_instrumented"),
@@ -495,6 +500,14 @@ pub(crate) fn append_resident_snapshot_fields(
             (
                 "execution_resource_observed_native_denied_reservations".into(),
                 snapshot.memory.denied_reservations.to_string(),
+            ),
+            (
+                "execution_resource_observed_native_allocation_sequence".into(),
+                snapshot.allocation_admission.map_or_else(|| "unavailable".into(), |a| a.sequence.to_string()),
+            ),
+            (
+                "execution_resource_observed_native_allocation_start_reserved_bytes".into(),
+                snapshot.allocation_admission.map_or_else(|| "unavailable".into(), |a| a.retained_bytes.to_string()),
             ),
             (
                 "execution_resource_observed_native_allocation_peak_reserved_bytes".into(),
