@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -185,10 +186,16 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def evidence_passed(status: object) -> bool:
+def evidence_passed(status: object, *, require_complete: bool = False) -> bool:
     if not isinstance(status, str):
         return False
-    return status == READY_STATUS or any(status.startswith(prefix) for prefix in EVIDENCE_PASS_PREFIXES)
+    if status == READY_STATUS or status in EVIDENCE_PASS_PREFIXES:
+        return True
+    # Scoped and smoke results describe progress on a blocked profile. They
+    # cannot establish complete evidence by flipping the profile's ready bit.
+    return not require_complete and any(
+        status.startswith(prefix + "_") for prefix in EVIDENCE_PASS_PREFIXES
+    )
 
 
 def is_blocked_status(status: object) -> bool:
@@ -199,7 +206,7 @@ def require_false_fields(payload: dict[str, Any], label: str, fields: tuple[str,
     return [
         f"{label}: {field} must be false"
         for field in fields
-        if field in payload and payload.get(field) is not False
+        if payload.get(field) is not False
     ]
 
 
@@ -234,6 +241,18 @@ def validate_claim_surfaces(repo_root: Path) -> tuple[dict[str, Any], list[str]]
     return {"status": "passed" if not blockers else "blocked", "surfaces": rows}, blockers
 
 
+def load_evidence_object(path: Path, label: str, blockers: list[str]) -> dict[str, Any] | None:
+    try:
+        payload = load_json(path, missing_ok=True)
+    except (ValueError, OSError):
+        blockers.append(f"{label}: unreadable or invalid JSON")
+        return None
+    if not isinstance(payload, dict):
+        blockers.append(f"{label}: missing {path.name} or expected a JSON object")
+        return None
+    return payload
+
+
 def validate_required_reports(repo_root: Path) -> tuple[dict[str, Any], list[str]]:
     report_specs = (
         (
@@ -265,16 +284,14 @@ def validate_required_reports(repo_root: Path) -> tuple[dict[str, Any], list[str
     blockers: list[str] = []
     rows: list[dict[str, Any]] = []
     for name, rel_path, schema_version in report_specs:
-        payload = load_json(resolve_path(repo_root, rel_path), missing_ok=True)
         row_blockers: list[str] = []
-        if payload is None:
-            row_blockers.append(f"{name}: missing {rel_path.as_posix()}")
-        else:
+        payload = load_evidence_object(resolve_path(repo_root, rel_path), name, row_blockers)
+        if payload is not None:
             if payload.get("schema_version") != schema_version:
                 row_blockers.append(
                     f"{name}: schema_version={payload.get('schema_version', 'missing')}"
                 )
-            if payload.get("status", "passed") not in {"passed", None}:
+            if payload.get("status") != "passed":
                 row_blockers.append(f"{name}: status={payload.get('status')}")
             row_blockers.extend(require_false_fields(payload, name, ("fallback_attempted", "external_engine_invoked")))
         rows.append(
@@ -332,7 +349,14 @@ def validate_workload(row: object) -> tuple[dict[str, Any], list[str], list[str]
     validation_blockers: list[str] = []
     production_blockers: list[str] = []
     if not isinstance(row, dict):
-        return {"status": "blocked", "workload_id": "unknown"}, ["workload row must be an object"], []
+        validation_blockers.append("workload row must be an object")
+        return {
+            "status": "blocked",
+            "workload_id": "unknown",
+            "production_ready": False,
+            "evidence_statuses": {},
+            "validation_blockers": validation_blockers,
+        }, validation_blockers, []
 
     workload_id = str(row.get("workload_id", "unknown"))
     for field in (
@@ -351,7 +375,9 @@ def validate_workload(row: object) -> tuple[dict[str, Any], list[str], list[str]
 
     for field in ("input_formats", "output_formats", "effect_permissions"):
         value = row.get(field)
-        if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
+        if not isinstance(value, list) or not value or not all(
+            isinstance(item, str) and item.strip() for item in value
+        ):
             validation_blockers.append(f"{workload_id}: {field} must be a non-empty string list")
 
     validation_blockers.extend(
@@ -401,7 +427,9 @@ def validate_workload(row: object) -> tuple[dict[str, Any], list[str], list[str]
             if not isinstance(status, str) or not status.strip():
                 validation_blockers.append(f"{workload_id}: evidence.{key}.status missing")
             refs = evidence_row.get("evidence_refs")
-            if not isinstance(refs, list) or not refs or not all(isinstance(item, str) for item in refs):
+            if not isinstance(refs, list) or not refs or not all(
+                isinstance(item, str) and item.strip() for item in refs
+            ):
                 validation_blockers.append(
                     f"{workload_id}: evidence.{key}.evidence_refs must be a non-empty string list"
                 )
@@ -412,14 +440,18 @@ def validate_workload(row: object) -> tuple[dict[str, Any], list[str], list[str]
     )
     validation_blockers.extend(unsupported_blockers)
 
+    if not isinstance(row.get("production_ready"), bool):
+        validation_blockers.append(f"{workload_id}: production_ready must be a boolean")
     production_ready = row.get("production_ready") is True
     readiness_status = row.get("readiness_status")
     nonpassing = [
         f"{key}={status}"
         for key, status in evidence_statuses.items()
-        if not evidence_passed(status)
+        if not evidence_passed(status, require_complete=production_ready)
     ]
     if production_ready:
+        if row.get("production_blockers", []) != []:
+            validation_blockers.append(f"{workload_id}: production_ready row has outstanding blockers")
         if readiness_status != READY_STATUS:
             validation_blockers.append(
                 f"{workload_id}: production_ready rows require readiness_status={READY_STATUS}"
@@ -442,15 +474,15 @@ def validate_workload(row: object) -> tuple[dict[str, Any], list[str], list[str]
                 f"{workload_id}: non-production rows require blocked readiness_status"
             )
         declared_blockers = row.get("production_blockers")
-        if not isinstance(declared_blockers, list) or not declared_blockers:
+        if not isinstance(declared_blockers, list) or not declared_blockers or not all(
+            isinstance(reason, str) and reason.strip() for reason in declared_blockers
+        ):
             validation_blockers.append(
                 f"{workload_id}: blocked workloads must list production_blockers"
             )
         production_blockers.extend(nonpassing)
-        if not production_blockers:
-            validation_blockers.append(
-                f"{workload_id}: blocked workload must have at least one non-passing evidence key"
-            )
+        # Operational acceptance or release approval may remain outstanding
+        # after every technical category passes. Retain those reasons separately.
 
     summary = {
         "workload_id": workload_id,
@@ -465,10 +497,17 @@ def validate_workload(row: object) -> tuple[dict[str, Any], list[str], list[str]
         "unsupported_diagnostic_count": len(unsupported_rows),
         "unsupported_diagnostics": unsupported_rows,
         "production_blockers": production_blockers,
+        "declared_production_blockers": row.get("production_blockers", []),
         "validation_blockers": validation_blockers,
         "status": "passed" if not validation_blockers else "blocked",
     }
     return summary, validation_blockers, production_blockers
+
+
+def string_set(items: object) -> set[str]:
+    # The common declaration check reports malformed entries. Continue checking
+    # profile requirements even if an entry is an unhashable JSON value.
+    return {item for item in items if isinstance(item, str)} if isinstance(items, list) else set()
 
 
 def validate_object_store_local_emulator_workload(row: object) -> tuple[dict[str, Any], list[str]]:
@@ -486,12 +525,7 @@ def validate_object_store_local_emulator_workload(row: object) -> tuple[dict[str
         for item in unsupported_rows
         if isinstance(item, dict) and isinstance(item.get("operation"), str)
     }
-    effect_permissions_value = row.get("effect_permissions")
-    effect_permissions = (
-        set(effect_permissions_value)
-        if isinstance(effect_permissions_value, list)
-        else set()
-    )
+    effect_permissions = string_set(row.get("effect_permissions"))
     missing_effects = sorted(OBJECT_STORE_REQUIRED_EFFECT_PERMISSIONS - effect_permissions)
     missing_unsupported = sorted(
         OBJECT_STORE_REQUIRED_UNSUPPORTED_OPERATIONS - unsupported_operations
@@ -545,9 +579,7 @@ def validate_object_store_local_emulator_workload(row: object) -> tuple[dict[str
         if isinstance(security_evidence, dict)
         else None
     )
-    security_refs = (
-        set(security_refs_value) if isinstance(security_refs_value, list) else set()
-    )
+    security_refs = string_set(security_refs_value)
     missing_security_refs = sorted(
         OBJECT_STORE_REQUIRED_SECURITY_EVIDENCE_REFS - security_refs
     )
@@ -594,12 +626,7 @@ def validate_local_table_manifest_workload(row: object) -> tuple[dict[str, Any],
         for item in unsupported_rows
         if isinstance(item, dict) and isinstance(item.get("operation"), str)
     }
-    effect_permissions_value = row.get("effect_permissions")
-    effect_permissions = (
-        set(effect_permissions_value)
-        if isinstance(effect_permissions_value, list)
-        else set()
-    )
+    effect_permissions = string_set(row.get("effect_permissions"))
     missing_effects = sorted(LOCAL_TABLE_REQUIRED_EFFECT_PERMISSIONS - effect_permissions)
     missing_unsupported = sorted(
         LOCAL_TABLE_REQUIRED_UNSUPPORTED_OPERATIONS - unsupported_operations
@@ -651,9 +678,7 @@ def validate_local_table_manifest_workload(row: object) -> tuple[dict[str, Any],
         if isinstance(security_evidence, dict)
         else None
     )
-    security_refs = (
-        set(security_refs_value) if isinstance(security_refs_value, list) else set()
-    )
+    security_refs = string_set(security_refs_value)
     missing_security_refs = sorted(
         LOCAL_TABLE_REQUIRED_SECURITY_EVIDENCE_REFS - security_refs
     )
@@ -692,12 +717,11 @@ def build_report(
 ) -> dict[str, Any]:
     repo_root = repo_root.resolve()
     matrix_path = resolve_path(repo_root, matrix)
-    matrix_payload = load_json(matrix_path, missing_ok=True)
     validation_blockers: list[str] = []
+    matrix_payload = load_evidence_object(matrix_path, "production certification matrix", validation_blockers)
     production_evidence_blockers: list[str] = []
 
     if matrix_payload is None:
-        validation_blockers.append(f"missing production certification matrix: {matrix.as_posix()}")
         workload_rows: list[dict[str, Any]] = []
     else:
         if matrix_payload.get("schema_version") != SCHEMA_VERSION:
@@ -719,6 +743,10 @@ def build_report(
             validation_blockers.append("matrix workloads must be a non-empty list")
             workloads = []
         workload_rows = []
+        id_counts = Counter(
+            row["workload_id"] for row in workloads
+            if isinstance(row, dict) and isinstance(row.get("workload_id"), str)
+        )
         for workload in workloads:
             row, row_blockers, row_production_blockers = validate_workload(workload)
             object_store_summary, object_store_blockers = (
@@ -727,18 +755,22 @@ def build_report(
             if object_store_summary.get("present"):
                 row["object_store_local_emulator_profile"] = object_store_summary
             row_blockers.extend(object_store_blockers)
-            if object_store_blockers:
-                row["validation_blockers"].extend(object_store_blockers)
-                row["status"] = "blocked"
             local_table_summary, local_table_blockers = (
                 validate_local_table_manifest_workload(workload)
             )
             if local_table_summary.get("present"):
                 row["local_table_manifest_profile"] = local_table_summary
             row_blockers.extend(local_table_blockers)
-            if local_table_blockers:
-                row["validation_blockers"].extend(local_table_blockers)
-                row["status"] = "blocked"
+            if id_counts[row["workload_id"]] > 1:
+                row_blockers.append(f"duplicate workload_id: {row['workload_id']}")
+            row["status"] = "blocked" if row_blockers else "passed"
+            row["workload_ready"] = row["production_ready"] and not row_blockers
+            row["benchmark_evidence_passed"] = (
+                not row_blockers
+                and evidence_passed(row["evidence_statuses"].get("benchmark"), require_complete=True)
+            )
+            # Evidence for this workload does not authorize a public comparison.
+            row["performance_claim_allowed"] = False
             workload_rows.append(row)
             validation_blockers.extend(row_blockers)
             production_evidence_blockers.extend(
@@ -746,27 +778,33 @@ def build_report(
                 for blocker in row_production_blockers
             )
 
+    production_ready_workload_count = sum(row["workload_ready"] for row in workload_rows)
+    blocked_workload_count = len(workload_rows) - production_ready_workload_count
+    all_workloads_ready = bool(workload_rows) and blocked_workload_count == 0
+    expected_status = "ready" if all_workloads_ready else "blocked"
+    if matrix_payload is not None and matrix_payload.get("status") != expected_status:
+        validation_blockers.append(f"matrix status must be {expected_status} for these workloads")
+
+    declaration_valid = not validation_blockers
     claim_surface_report, claim_surface_blockers = validate_claim_surfaces(repo_root)
     report_evidence, report_evidence_blockers = validate_required_reports(repo_root)
     validation_blockers.extend(claim_surface_blockers)
     validation_blockers.extend(report_evidence_blockers)
 
-    production_ready_workload_count = sum(
-        1 for row in workload_rows if row.get("production_ready") is True
-    )
-    blocked_workload_count = len(workload_rows) - production_ready_workload_count
     if require_production_ready_workload and production_ready_workload_count == 0:
         validation_blockers.append("strict production mode requires a production-ready workload")
 
     status = "passed" if not validation_blockers else "blocked"
     certification_status = (
-        "production_ready"
-        if production_ready_workload_count > 0 and not production_evidence_blockers
+        READY_STATUS if all_workloads_ready and not validation_blockers
         else "blocked_not_production_ready"
     )
     report: dict[str, Any] = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "status": status,
+        "declaration_valid": declaration_valid,
+        "has_production_ready_workload": production_ready_workload_count > 0,
+        "all_workloads_ready": all_workloads_ready,
         "production_certification_status": certification_status,
         "require_production_ready_workload": require_production_ready_workload,
         "matrix_ref": matrix.as_posix(),
