@@ -1029,6 +1029,26 @@ to remove a proved decimal but retains the check on an unproved one.
 NaN and infinity keep the original failure on repeated execution.
 Replacing the held file invalidates the prepared request.
 
+#### Completion of range-built indexes
+
+The [range owner](../../shardloom-vortex/src/local_primitives/native_relational_join_build.rs)
+can finish an index from ordered marks or prepared positions. Its coordinator
+previously marked that index complete before the ordinary seal could report
+the retained table. This made a completed build invisible to the diagnostic
+reader. The discrepancy affected counts on the four-lane control. Serial
+execution and the range that needed the ordinary hash build reported one
+seal each.
+
+Both paths now [complete the join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+once after successful index construction. Sharing that same join adds no
+event. The [reader test](../../shardloom-vortex/src/local_primitive_relational_join_build_range_tests.rs)
+checks one seal and all 16,384 retained rows with one and four lanes.
+[Cancellation](../../shardloom-vortex/src/local_primitives/native_relational_join_ordered_tests.rs)
+before publication records neither. A summary that stores no right-hand
+rows can still complete one build. Retained rows measure the held table.
+Key examinations have a different population. Earlier observations of these two fields
+are incomplete for the affected route.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance
