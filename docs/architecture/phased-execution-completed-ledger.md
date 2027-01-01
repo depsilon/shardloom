@@ -23,6 +23,22 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, shared typed computation 5B
+
+The [typed computation record](../benchmarks/evidence/shared-computation-2027-01-01/typed.md)
+reconciles all 30 held cases and 116 installed checks. Ordered integer
+grouping uses the same charged partials for 32,768 input rows on each of
+four providers. A final single row updates the same groups directly.
+Original dictionary codes contribute by logical key, including duplicate
+labels. The decimal consumer keeps the last short delivery on its typed
+accessor. Grouped and scalar controls each account for 47,692 operand rows
+without generic cell reads.
+
+The [phase plan](phased-execution-plan.md#series-5--universal-execution-efficiency)
+continues with expression preparation and arithmetic in 5C. No timing or
+profiling was performed. The evidence establishes execution coverage and
+ownership only.
+
 ### January 1, 2027 — item 20, shared computation controls 5A
 
 The [control record](../benchmarks/evidence/shared-computation-2027-01-01/README.md)
