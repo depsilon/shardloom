@@ -238,11 +238,10 @@ pub(in crate::local_primitives) fn covers_packed_integers(
     array: &ArrayRef,
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
-    use vortex::array::arrays::chunked::ChunkedArrayExt as _;
     if !array.dtype().is_int() || array.is_empty() {
         return Ok(false);
     }
-    let part = |child: &ArrayRef| {
+    covers_segments(array, context, |child| {
         if child.dtype() != array.dtype() || child.is_empty() {
             return Ok(false);
         }
@@ -253,7 +252,31 @@ pub(in crate::local_primitives) fn covers_packed_integers(
             return Ok(false);
         }
         packed_leaf(&leaf)
-    };
+    })
+}
+
+/// A sealed build may keep the original coefficients for a later gather.
+/// This proves access to every segment, never the validity of a match frame.
+pub(in crate::local_primitives) fn covers_narrow_decimals(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    if !matches!(array.dtype(), DType::Decimal(..)) || array.is_empty() {
+        return Ok(false);
+    }
+    covers_segments(array, context, |child| {
+        Ok(child.dtype() == array.dtype()
+            && !child.is_empty()
+            && super::super::narrow_coefficients(child))
+    })
+}
+
+fn covers_segments(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+    part: impl Fn(&ArrayRef) -> Result<bool>,
+) -> Result<bool> {
+    use vortex::array::arrays::chunked::ChunkedArrayExt as _;
     let Some(chunks) = array.as_opt::<Chunked>() else {
         return part(array);
     };

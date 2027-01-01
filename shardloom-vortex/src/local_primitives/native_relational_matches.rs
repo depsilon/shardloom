@@ -2,7 +2,6 @@
 //! This is an internal consumer input, never a joined array or payload table.
 
 use super::{
-    logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_local_selection::Take,
     native_relational_batch::{Batch, failed},
@@ -411,24 +410,21 @@ impl<'a> Input<'a> {
                     array
                 };
                 if self.resolved(origin).is_none() {
-                    let (array, indices) = batch.parts(array, context)?;
-                    let positions = indices.array(array.len())?;
-                    let values = if positions.is_some_and(|array| array.dtype().is_nullable()) {
-                        let selected = super::native_payload::take(
-                            &array,
-                            indices,
-                            &array.dtype().as_nullable(),
-                            context,
-                        )?;
-                        selected_values(&selected, None, context)?
-                    } else if matches!(array.dtype(), DType::Decimal(..) | DType::Extension(_)) {
-                        let selected =
-                            super::native_payload::take(&array, indices, array.dtype(), context)?;
-                        selected_values(&selected, None, context)?
-                    } else {
-                        selected_values(&array, positions, context)?
-                    };
+                    let values = frame_values(array, batch, context)?;
+                    #[cfg(feature = "native-plan-observation")]
+                    let decimal_key = origin.source != 0
+                        && matches!(values, KeyColumn::Decimal(_))
+                        && self.keys.contains(&origin);
                     self.selected.push((origin, values))?;
+                    #[cfg(feature = "native-plan-observation")]
+                    if decimal_key {
+                        context.observe_physical(|work| {
+                            work.counts.selected_decimal_group_rows = work
+                                .counts
+                                .selected_decimal_group_rows
+                                .saturating_add(self.frame.len() as u64);
+                        })?;
+                    }
                 }
             }
             self.validate_values(origin, measures, context)?;
@@ -518,6 +514,27 @@ fn record_storage_proof(rows: usize) {
     super::native_relational_observation::record(|counts| {
         counts.join_validated_storage_cells += rows as u64;
     });
+}
+
+/// Materialize only the matched positions. Null extension changes the
+/// result's validity even when every source value was required.
+fn frame_values(
+    array: &ArrayRef,
+    batch: &Take,
+    context: &NativeExecutionContext<'_>,
+) -> Result<KeyColumn> {
+    let (array, indices) = batch.parts(array, context)?;
+    let positions = indices.array(array.len())?;
+    if positions.is_some_and(|array| array.dtype().is_nullable()) {
+        let selected =
+            super::native_payload::take(&array, indices, &array.dtype().as_nullable(), context)?;
+        selected_values(&selected, None, context)
+    } else if matches!(array.dtype(), DType::Decimal(..) | DType::Extension(_)) {
+        let selected = super::native_payload::take(&array, indices, array.dtype(), context)?;
+        selected_values(&selected, None, context)
+    } else {
+        selected_values(&array, positions, context)
+    }
 }
 
 fn selected_values(
@@ -869,6 +886,75 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn carried_domains_select_narrow_build_coefficients_in_terminal_match_order() {
+        use crate::{
+            local_primitives::native_relational_keys::Cell,
+            native_provider_memory::decimal::parts_fixture,
+        };
+        use vortex::{
+            array::{
+                arrays::{PrimitiveArray, SliceArray},
+                dtype::DecimalDType,
+            },
+            encodings::fastlanes::BitPackedData,
+        };
+
+        let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let dtype = DecimalDType::new(15, 2);
+                let mut execution = context.native_session().create_execution_ctx();
+                let values = PrimitiveArray::from_iter((0..8192_i32).map(|x| x % 29)).into_array();
+                let packed = BitPackedData::encode(&values, 5, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let prices = parts_fixture(packed, dtype);
+                let batch = |start, end| {
+                    let window = SliceArray::try_new(prices.clone(), start..end)
+                        .unwrap()
+                        .into_array();
+                    StructArray::from_fields(&[("price", window)])
+                        .unwrap()
+                        .into_array()
+                };
+                let first = batch(37, 44);
+                let second = batch(8000, 8002);
+                let fields = [("price".to_owned(), prices.dtype().clone())];
+                let build =
+                    Source::try_new(&fields, &[&first, &second].into_iter(), context, |_| false)?
+                        .unwrap();
+                let fact =
+                    Source::try_new(&[], &std::iter::once(&first), context, |_| false)?.unwrap();
+                let owners = [build];
+                let keys = [Origin {
+                    source: 1,
+                    column: 0,
+                }];
+                let origin = keys[0];
+                let before = context.memory().snapshot().reserved_bytes;
+                assert!(owners[0].select_build_group(0, 9, context)?);
+                for _ in 0..2 {
+                    let parent = Frame::extend(None, &[0, 1, 2], Some(&[8, 0, 6]), context)?;
+                    let mut first = Input::new(&fact, &owners, &parent, &[], context)?;
+                    let proof = first.validate_after(None, &keys, &[], None, context)?;
+                    let next = Frame::extend(Some(&parent), &[2, 0, 2, 1], None, context)?;
+                    let mut terminal = Input::new(&fact, &owners, &next, &keys, context)?;
+                    terminal.validate_after(Some(proof), &keys, &[], None, context)?;
+                    let view = terminal.view(origin)?;
+                    for (row, at) in [43, 8001, 43, 37].into_iter().enumerate() {
+                        let (column, position) = view.at(row)?;
+                        assert_eq!(column.cell(position)?, Cell::Decimal(at % 29, dtype));
+                    }
+                    assert!(owners[0].validated(0, 9).is_none());
+                }
+                assert_eq!(before, context.memory().snapshot().reserved_bytes);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
     }
 
     #[test]

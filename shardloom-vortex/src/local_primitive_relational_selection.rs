@@ -140,16 +140,37 @@ impl LocalSelection {
         Self::with_capacity(source_rows, source_rows, None, context)
     }
 
+    /// Position width is determined by the owner, capacity by the number of
+    /// references. An explicit gather can repeat the same source row.
+    pub(super) fn initial_bytes(source_rows: usize, count: usize) -> Result<u64> {
+        use super::native_capacity::bytes;
+        match index_type(source_rows) {
+            PType::U16 => bytes::<u16>(ReservedVec::<u16>::initial_capacity(count)?),
+            PType::U32 => bytes::<u32>(ReservedVec::<u32>::initial_capacity(count)?),
+            _ => bytes::<usize>(ReservedVec::<usize>::initial_capacity(count)?),
+        }
+    }
+
+    pub(super) fn try_gather(
+        source_rows: usize,
+        count: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let bytes = Self::initial_bytes(source_rows, count)?;
+        let Some(lease) = context.memory().try_reserve(bytes)? else {
+            return Ok(None);
+        };
+        Self::with_capacity(source_rows, count, Some(lease), context).map(Some)
+    }
+
     fn hold(
         source_rows: usize,
         count: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<MemoryLease> {
-        match index_type(source_rows) {
-            PType::U16 => ReservedVec::<u16>::hold_initial(context.memory(), count),
-            PType::U32 => ReservedVec::<u32>::hold_initial(context.memory(), count),
-            _ => ReservedVec::<usize>::hold_initial(context.memory(), count),
-        }
+        context
+            .memory()
+            .reserve(Self::initial_bytes(source_rows, count)?)
     }
 
     fn with_capacity(

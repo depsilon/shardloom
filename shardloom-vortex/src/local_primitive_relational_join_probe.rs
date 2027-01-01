@@ -197,6 +197,8 @@ pub(super) struct Filters {
     pub(super) after_match: Option<ProbeRuntimeFilter>,
     deferred: Option<ProbeRuntimeFilter>,
     check_text: bool,
+    #[cfg(feature = "native-plan-observation")]
+    pub(super) bindings: crate::native_physical_observation::JoinFilters,
 }
 
 impl Filters {
@@ -299,6 +301,7 @@ pub(super) fn input_filters(
     let small = spec.kind == Kind::Inner
         && !spec.right_keys.is_empty()
         && small_text_build(prepared, right);
+    let mut filters = Filters::default();
     // Hidden keys and validation-only fields still belong to this join.
     let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
         && spec.columns.iter().all(|(side, name)| match side {
@@ -308,10 +311,16 @@ pub(super) fn input_filters(
                 .iter()
                 .find(|(field, _)| field == name)
                 .is_some_and(|(_, dtype)| {
-                    proof.build(dtype) || small && matches!(dtype, DType::Utf8(_))
+                    let text = matches!(dtype, DType::Utf8(_));
+                    let proved = proof.build(dtype) || small && text;
+                    #[cfg(feature = "native-plan-observation")]
+                    if !proved {
+                        filters.bindings.unproved_build_text = u64::from(text);
+                        filters.bindings.unproved_build_other = u64::from(!text);
+                    }
+                    proved
                 }),
         });
-    let mut filters = Filters::default();
     let mut can_build = None;
     for filter in downstream
         .iter()
@@ -344,6 +353,17 @@ pub(super) fn input_filters(
                 filters.after_match = Some(mapped);
             }
         }
+    }
+    #[cfg(feature = "native-plan-observation")]
+    {
+        let b = &mut filters.bindings;
+        b.considered = 1;
+        b.unproved_probe =
+            u64::from(!can_probe && b.unproved_build_text == 0 && b.unproved_build_other == 0);
+        b.unproved_build_filter = u64::from(can_build == Some(false));
+        b.probe = filters.probe.len() as u64;
+        b.build = filters.build.len() as u64;
+        b.after_match = u64::from(filters.after_match.is_some());
     }
     filters.check_text = small && (filters.deferred.is_some() || !filters.probe.is_empty());
     if !filters.probe.is_empty() {

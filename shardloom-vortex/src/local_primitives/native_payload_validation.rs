@@ -15,10 +15,11 @@ use vortex::array::{
 mod typed;
 pub(super) use typed::dictionary::{checked_selection, expose_codes};
 pub(in crate::local_primitives) use typed::dictionary::{
-    expose_dictionary_codes, integer_dictionary_scratch,
+    expose_dictionary_codes, integer_dictionary_scratch, visit_required_codes,
 };
 pub(in crate::local_primitives) use typed::{
-    carried_key_workspace, covers_packed_integers, covers_values, prove_resident_record,
+    carried_key_workspace, covers_narrow_decimals, covers_packed_integers, covers_values,
+    prove_resident_record,
 };
 pub(super) use typed::{prove_decimal, prove_nested, prove_selection};
 

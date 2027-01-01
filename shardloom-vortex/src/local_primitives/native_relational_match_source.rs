@@ -2,12 +2,9 @@
 //! resident keys keep a direct view. Otherwise retain only the native array
 //! and let the match frame supply the coordinates at the validation barrier.
 
-use super::{
-    KeyColumn, NativeExecutionContext, ReservedVec, Result, failed,
-    logical_field_from_native_array, vortex_error,
-};
+use super::{KeyColumn, NativeExecutionContext, ReservedVec, Result, failed, vortex_error};
 use crate::local_primitives::{
-    native_local_selection::{LocalSelection, Take},
+    native_local_selection::{FieldProjection, LocalSelection, Take},
     native_payload,
     native_relational_batch::{Batch, IndexInput, SourceRow},
     native_relational_join::Join,
@@ -51,6 +48,28 @@ pub(in crate::local_primitives) struct Column {
 }
 
 impl Column {
+    fn new(access: Access, dtype: &DType, rows: usize) -> Self {
+        // This source and its segment boundaries stay immutable through
+        // every flush. Bind the extent proof once, including empty segments.
+        let validated_rows = match &access {
+            Access::Borrowed(parts) if parts.columns().all(KeyColumn::validated_storage) => {
+                Some(rows)
+            }
+            _ => None,
+        };
+        Self {
+            access,
+            validated_rows,
+            text_rows: if matches!(dtype, DType::Utf8(_)) {
+                rows
+            } else {
+                0
+            },
+            coverage: OnceLock::new(),
+            tokens: onpair::Repeated::default(),
+        }
+    }
+
     fn borrowed(&self) -> Result<&SegmentedKeys> {
         match &self.access {
             Access::Borrowed(segments) => Ok(segments),
@@ -266,6 +285,9 @@ impl Column {
 
 pub(in crate::local_primitives) struct Source {
     columns: ReservedVec<Column>,
+    // A borrowed field can shed a parent lease when Vortex reduces a
+    // slice. Share one credited set of records across all such fields.
+    _records: Option<ReservedVec<ArrayRef>>,
 }
 
 // A speculative proof must leave the original observer in charge of
@@ -325,6 +347,7 @@ impl Source {
         else {
             return Ok(None);
         };
+        let mut parents = None;
         for (index, (name, dtype)) in fields.iter().enumerate() {
             context.check_cancelled()?;
             // A segmented measure needs a single owner. A missing build
@@ -349,7 +372,19 @@ impl Source {
             let mut selected = None;
             for (array, batch) in (*batches).clone() {
                 context.check_cancelled()?;
-                let column = logical_field_from_native_array(array, name)?;
+                let (column, pin) = project(array, name, context)?;
+                if pin && parents.is_none() {
+                    let Some(mut roots) =
+                        ReservedVec::try_with_capacity(context.memory(), batches.len())?
+                    else {
+                        return Ok(None);
+                    };
+                    for (record, _) in (*batches).clone() {
+                        context.check_cancelled()?;
+                        roots.values.push(record.clone());
+                    }
+                    parents = Some(roots);
+                }
                 if column.dtype() != dtype || column.len() != array.len() {
                     return Ok(None);
                 }
@@ -399,27 +434,12 @@ impl Source {
                     dictionary: dictionary::Repeated::default(),
                 }
             };
-            // This source and its segment boundaries stay immutable through
-            // every flush. Bind the extent proof once, including empty segments.
-            let validated_rows = match &access {
-                Access::Borrowed(parts) if parts.columns().all(KeyColumn::validated_storage) => {
-                    Some(rows)
-                }
-                _ => None,
-            };
-            columns.values.push(Column {
-                access,
-                validated_rows,
-                text_rows: if matches!(dtype, DType::Utf8(_)) {
-                    rows
-                } else {
-                    0
-                },
-                coverage: OnceLock::new(),
-                tokens: onpair::Repeated::default(),
-            });
+            columns.values.push(Column::new(access, dtype, rows));
         }
-        Ok(Some(Self { columns }))
+        Ok(Some(Self {
+            columns,
+            _records: parents,
+        }))
     }
 
     /// A later filter can skip the earlier matches that ordinarily validate
@@ -440,7 +460,6 @@ impl Source {
         let Access::Borrowed(parts) = &column.access else {
             return Ok(false);
         };
-        let mut rows = 0;
         for values in parts.columns() {
             if !matches!(values, KeyColumn::Variable(values) if values.is_utf8()) {
                 return Ok(false);
@@ -448,10 +467,10 @@ impl Source {
             if !complete_values(values, context)? {
                 return Ok(false);
             }
-            // Source binding already checked the sum for this immutable set.
-            rows += values.len();
         }
-        column.validated_rows = Some(rows);
+        // The proof belongs to the logical column. A segment can retain a
+        // longer owner or refer to the same source position more than once.
+        column.validated_rows = Some(column.text_rows);
         Ok(true)
     }
 
@@ -531,8 +550,6 @@ impl Source {
         Ok((start == rows).then_some(segments))
     }
 
-    /// Return only owners whose entire immutable row domain can be read
-    /// without a selected-value check, including discarded join columns.
     /// Inspect only the existing, refused owner. Looking up a field again
     /// can build a different physical view and obscure the first refusal.
     #[cfg(feature = "native-plan-observation")]
@@ -552,6 +569,8 @@ impl Source {
         })
     }
 
+    /// Return only owners whose entire immutable row domain can be read
+    /// without a selected-value check, including discarded join columns.
     pub(in crate::local_primitives) fn validated_domain(
         &self,
         column: usize,
@@ -617,12 +636,44 @@ fn known_storage(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Resu
             #[cfg(feature = "native-plan-observation")]
             {
                 let layout = crate::native_physical_observation::describe(array, context.memory());
-                context.observe_physical(|work| work.unbound(layout))?;
+                let rejected =
+                    crate::native_physical_observation::describe(&node, context.memory());
+                context.observe_physical(|work| work.unbound(layout, rejected, supported))?;
             }
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// An immutable match source can retain the parent separately. A general
+/// projection cannot drop that owner or ignore validity on a nullable record.
+fn project(
+    record: &ArrayRef,
+    name: &str,
+    context: &NativeExecutionContext<'_>,
+) -> Result<(ArrayRef, bool)> {
+    use vortex::array::arrays::{ScalarFn, Struct, struct_::StructArrayExt as _};
+
+    let field = FieldProjection::new(record, context.native_session()).field(name)?;
+    if field.is::<ScalarFn>()
+        && !record.dtype().is_nullable()
+        && let Some((leaf, range)) = native_payload::resident_leaf(record)
+        && leaf.dtype() == record.dtype()
+        && range.len() == record.len()
+        && let Some(fields) = leaf.as_opt::<Struct>()
+        && matches!(
+            fields.struct_validity(),
+            vortex::array::validity::Validity::NonNullable
+        )
+    {
+        let values = fields.unmasked_field_by_name(name).map_err(vortex_error)?;
+        if values.len() == leaf.len() && values.dtype() == field.dtype() {
+            return Ok((values.slice(range).map_err(vortex_error)?, true));
+        }
+    }
+    let pin = field.has_retained_owner();
+    Ok((field, pin))
 }
 
 fn chunks<'a>(
@@ -637,9 +688,7 @@ fn chunks<'a>(
     };
     for array in batches {
         context.check_cancelled()?;
-        parts
-            .values
-            .push(logical_field_from_native_array(array, name)?);
+        parts.values.push(project(array, name, context)?.0);
     }
     let (parts, lease) = parts.into_parts();
     let array = ChunkedArray::try_new(parts, dtype.clone())

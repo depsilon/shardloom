@@ -128,7 +128,7 @@ def validate_completed(work, contracts):
     projected = work["projected"]
     accounted = sum(projected[outcome] for outcome in (
         "admitted", "measure", "source", "origins", "frames", "shape", "restricted",
-        "projection", "credit", "build", "carry"))
+        "covered", "projection", "credit", "build", "carry"))
     require(projected["considered"] == accounted, "unaccounted direct aggregation attempt")
     probes = work["probes"]
     attempts = sum(probes[route + "_rows"] for route in (
@@ -138,13 +138,28 @@ def validate_completed(work, contracts):
     require(probes["pipeline_rows"] <= probes["index_rows"], "lookahead outside index")
     require(work["counts"]["carried_credit"] <= work["counts"]["carried_unavailable"],
             "credit refusal reported on a published key")
+    bindings = work["join_filters"]
+    require(sum(bindings[name] for name in (
+        "unproved_probe", "unproved_build_text", "unproved_build_other"
+    )) <= bindings["considered"], "a join reported multiple first proof failures")
+    require(bindings["after_match"] <= bindings["unproved_build_filter"] <= bindings["considered"],
+            "a restricted output has no missing build filter proof")
+    for stage in work["ordinary_stages"]:
+        require(stage["input_rows"] or not stage["output_rows"],
+                "an ordinary probe published rows without an input")
+    counts = work["counts"]
+    require(counts["position_membership_rows"] <= counts["position_membership_probes"],
+            "membership duplicated a probe position")
+    require(counts["position_restriction_rows"] <= counts["position_restriction_inputs"],
+            "a probe restriction added new positions")
     values = work["integer_input"]
     require(values["repeated"] <= values["codes"], "repeated codes exceed dictionary population")
     require(values["valid"] <= values["cells"] and values["rows"] <= values["cells"],
             "integer coverage exceeds the bound population")
     require(values["codes"] + values["plain"] == values["valid"],
             "original values do not account for the valid integer population")
-    for boundary in ("carried", "declined", "reduced", "unbound", "fact_group", "scan_output"):
+    for boundary in ("carried", "declined", "reduced", "unbound", "rejected_storage",
+                     "fact_group", "scan_output"):
         layout = work[boundary]
         require(layout["visible"] <= layout["underlying"], "inconsistent observed extent")
         require((layout["value_owners"] is None) == (layout["pinned_value_bytes"] is None),
@@ -202,6 +217,22 @@ def completed(fields, observed):
         counters["completed"] = json.loads(work[0])
         validate_completed(counters["completed"], evidence["contracts"])
     return counters
+
+
+def check_contributions(kind, name, work, expected):
+    prefix = "join_direct_aggregate_"
+    label = f"{kind} {name}"
+    require(expected > 0 and work[prefix + "aggregate_rows"] == expected,
+            f"{label} incomplete direct aggregate population, expected {expected}")
+    require(work[prefix + "match_rows"] >= expected
+            and work[prefix + "source_batches_direct"] > 0
+            and work[prefix + "source_batches_declined"] == 0,
+            f"{label} did not lend all eligible match batches")
+    if "completed" in work:
+        require(work["completed"]["counts"]["ordinary_join_rows"] == 0,
+                f"{label} also assembled ordinary joined rows")
+        require(not any(stage["input_rows"] for stage in work["completed"]["ordinary_stages"]),
+                f"{label} also probed an assembled chain")
 
 
 def exercise(ctx, kind, files, queries, answers, observed):
@@ -370,8 +401,15 @@ def main():
     queries = [(q["case"], q["sql"]) for q in requests if q["case"] in opts.cases]
     require(len(queries) == len(opts.cases), "duplicate control")
     verify(files)
+    contributions = {}
+    if {"q03", "q10", "q18"}.intersection(opts.cases):
+        from query_surface.parity_join_rows import contribution_rows
+
+        counts = contribution_rows(files["parquet"])
+        contributions = {name: counts[name] for name in opts.cases if name in counts}
     proof = {}
     reference = {}
+    populations = {}
     for kind in READERS:
         with sl.context(transport="native", memory_bytes=2048 << 20,
                         max_parallelism=4, timeout=150) as ctx:
@@ -381,9 +419,18 @@ def main():
             expected = reference.setdefault(name, table)
             require(table.schema.equals(expected.schema), f"{kind} {name} schema differs")
             require(table.equals(expected), f"{kind} {name} ordered result differs")
+            if name in contributions:
+                check_contributions(kind, name, work, contributions[name])
+            if opts.observed:
+                counts = work["completed"]["counts"]
+                rows = (work["join_direct_aggregate_aggregate_rows"], counts["ordinary_join_rows"],
+                        counts["aggregate_value_rows"], counts["finalized_groups"])
+                require(rows == populations.setdefault(name, rows),
+                        f"{kind} {name} completed operator populations differ")
             proof[kind][name] = work
     verify(files)
-    write_result(opts, installed, proof, requests=digest(opts.requests), oracle=digest(opts.oracle))
+    write_result(opts, installed, proof, requests=digest(opts.requests), oracle=digest(opts.oracle),
+                 contributions=contributions)
 
 
 if __name__ == "__main__":

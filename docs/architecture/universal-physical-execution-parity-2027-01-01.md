@@ -963,6 +963,51 @@ The [shared dictionary checks](../../shardloom-vortex/src/local_primitives/nativ
 own code bounds. A text reference bitmap cannot bound all integer gathers.
 Account for any temporary decoding at the underlying extent.
 
+#### Carried dictionary and decimal keys
+
+In 4D all four readers grouped returned orders through assembled rows.
+The first refusal came from a small take into a larger dictionary.
+A 2,048-row gather can legally reference 8,192 labels. The bounds-only visitor now checks the referenced codes
+against the original label domain, independently of the text bitmap.
+The admitted sequence or complete primitive child, outer gather, local
+selection and backing owner stay together. A sliced required record
+can supply its unmasked field only when the held child covers the whole
+interval with the same dtype and no record-level mask. The match source
+retains the parent. Other projections keep their existing validity checks.
+
+[Carried keys](../../shardloom-vortex/src/local_primitives/native_relational_match_carry.rs)
+bind only the positions in the current gather. The existing selected text
+reader checks the original offset and token domains, including one- and
+two-byte OnPair codes. It produces checked strings for the referenced
+positions. Narrow decimal parts reuse the Vortex take on admitted integer
+storage. Invalid, deferred or unfunded optional proofs leave the original
+ordered match evaluation responsible for the values. A proved gather
+cannot extend validation to unused labels.
+
+#### Restricted positions and multiplicity
+
+[Join output](../../shardloom-vortex/src/local_primitives/native_relational_join_output.rs)
+now applies the same restriction to a row pair and a pair of borrowed
+positions. Before compacting, the first join checks the hidden probe
+fields on the original matches. Later frames lack that probe batch and
+decline such a restriction. A sealed semi or anti stage may lend a
+probe coordinate only. Its witness cannot enter the grouping key.
+[Match frames](../../shardloom-vortex/src/local_primitives/native_relational_matches.rs)
+take repeated build positions in terminal order. Proving that each
+physical decimal segment can supply coefficients leaves every selected
+value check in force. The engine does not prepare an entire dimension
+for a sparse gather.
+
+The controls check full-domain code bounds, unused invalid labels,
+nested text, compressed token widths, nonzero slice offsets, repeated
+matches, hidden invalid values before filtering, unsupported tails, denied
+credit, cancellation and final owner release. The independent
+[pre-group count](../../benchmarks/traditional_analytics/query_surface/parity_join_rows.py)
+uses source rows, quantity sums, exact dimension multiplicity
+and one membership result per order. It runs only on development
+inputs outside native execution. The installed control checks both the
+final ordered answers and the direct contributions before any limit.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

@@ -61,7 +61,7 @@ pub(super) use rows::{
 
 #[path = "native_payload_decimal.rs"]
 mod decimal;
-pub(super) use decimal::narrow_coefficients;
+pub(super) use decimal::{narrow_coefficients, selected_parts as selected_decimal_parts};
 #[path = "native_payload_storage.rs"]
 mod storage;
 pub(super) use storage::decimal_key;
@@ -88,8 +88,9 @@ pub(super) use sizing::gather_scratch_per_row;
 #[path = "native_payload_validation.rs"]
 mod validation;
 pub(super) use validation::{
-    carried_key_workspace, covers_packed_integers, covers_values, expose_dictionary_codes,
-    integer_dictionary_scratch, prove_resident_record, validate_record, validate_typed_column,
+    carried_key_workspace, covers_narrow_decimals, covers_packed_integers, covers_values,
+    expose_dictionary_codes, integer_dictionary_scratch, prove_resident_record, validate_record,
+    validate_typed_column, visit_required_codes,
 };
 
 #[cfg(all(test, feature = "vortex-write"))]

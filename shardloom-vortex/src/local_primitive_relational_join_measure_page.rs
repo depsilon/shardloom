@@ -75,14 +75,13 @@ impl Execution {
             return Ok(());
         }
         decision!(context, considered);
-        let Some(spec) = program.plain_measures() else {
+        let Some(spec) = program
+            .plain_measures()
+            .filter(|spec| supports_measures(spec))
+        else {
             decision!(context, measure);
             return Ok(());
         };
-        if !supports_measures(spec) {
-            decision!(context, measure);
-            return Ok(());
-        }
         let (source, expressions) = projection(node);
         if !matches!(source.kind, NodeKind::Join { .. }) {
             decision!(context, source);
@@ -99,13 +98,25 @@ impl Execution {
             decision!(context, frames);
             return Ok(());
         }
-        for (stage, active) in stages.values.iter().zip(&self.stages.values) {
-            if stage.spec.kind != Kind::Inner || stage.spec.condition.is_some() {
+        for (index, (stage, active)) in stages.values.iter().zip(&self.stages.values).enumerate() {
+            // A sealed membership stage emits only a probe coordinate.
+            // Its witness must never appear as a group key or measure.
+            if !matches!(
+                stage.spec.kind,
+                Kind::Inner | Kind::LeftSemi | Kind::LeftAnti
+            ) || stage.spec.condition.is_some()
+            {
                 decision!(context, shape);
                 return Ok(());
             }
-            if !active.join.lends_unrestricted_positions() {
+            if !active.join.supplies_positions() {
                 decision!(context, restricted);
+                return Ok(());
+            }
+            // Only the original probe batch can discharge the selection's
+            // validation obligations before the next frame borrows positions.
+            if index != 0 && !active.join.lends_unrestricted_positions() {
+                decision!(context, covered);
                 return Ok(());
             }
         }
@@ -183,7 +194,17 @@ pub(super) fn carry_groups(
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
     for group in groups.iter().filter(|group| group.source == source) {
-        if measures.contains(group) || !owner.carry_key(group.column, rows, context)? {
+        if measures.contains(group) {
+            return Ok(false);
+        }
+        if source != 0 && owner.select_build_group(group.column, rows, context)? {
+            continue;
+        }
+        if !owner.carry_key(group.column, rows, context)? {
+            #[cfg(feature = "native-plan-observation")]
+            if source == 0 {
+                owner.observe_group_decline(group.column, context)?;
+            }
             return Ok(false);
         }
     }
@@ -345,6 +366,80 @@ mod tests {
         dtype::DecimalDType,
     };
     use vortex::extension::datetime::{Date, TimeUnit};
+
+    #[test]
+    fn carried_domains_keep_proved_narrow_build_coefficients_for_selection() {
+        use crate::native_provider_memory::decimal::parts_fixture;
+        use vortex::{
+            array::{VortexSessionExecute as _, arrays::SliceArray},
+            encodings::fastlanes::BitPackedData,
+        };
+
+        let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let dtype = DecimalDType::new(15, 2);
+                let mut execution = context.native_session().create_execution_ctx();
+                let part = |array| {
+                    StructArray::from_fields(&[("price", array)])
+                        .unwrap()
+                        .into_array()
+                };
+                let packed = BitPackedData::encode(
+                    &PrimitiveArray::from_iter((0..8192_i32).map(|x| x % 29)).into_array(),
+                    5,
+                    &mut execution,
+                )
+                .unwrap()
+                .into_array();
+                let domain = parts_fixture(packed, dtype);
+                let first = part(
+                    SliceArray::try_new(domain.clone(), 37..44)
+                        .unwrap()
+                        .into_array(),
+                );
+                let second = part(
+                    SliceArray::try_new(domain.clone(), 8000..8002)
+                        .unwrap()
+                        .into_array(),
+                );
+                let fields = [("price".to_owned(), domain.dtype().clone())];
+                let mut build =
+                    Source::try_new(&fields, &[&first, &second].into_iter(), context, |_| false)?
+                        .unwrap();
+                let group = Origin {
+                    source: 1,
+                    column: 0,
+                };
+                let before = context.memory().snapshot().reserved_bytes;
+                assert!(!carry_groups(&[group], &[], 1, &mut build, 10, context)?);
+                assert!(!carry_groups(
+                    &[group],
+                    &[group],
+                    1,
+                    &mut build,
+                    9,
+                    context
+                )?);
+                assert!(!carry_groups(
+                    &[Origin {
+                        source: 0,
+                        column: 0
+                    }],
+                    &[],
+                    0,
+                    &mut build,
+                    9,
+                    context
+                )?);
+                assert!(carry_groups(&[group], &[], 1, &mut build, 9, context)?);
+                assert!(build.validated(0, 9).is_none());
+                assert_eq!(before, context.memory().snapshot().reserved_bytes);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
 
     #[test]
     fn only_repeated_group_keys_need_borrowable_storage_on_this_source() {

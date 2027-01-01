@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Structural checks for the operator experiments. No query execution."""
+from datetime import date
 from pathlib import Path
 import sys
 import unittest
@@ -9,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks" / "traditional_analytics"))
 
 from query_surface.datasets import DatasetSpec, RowGenerator
+from query_surface.parity_join_rows import contribution_rows
 from query_surface.operator_inputs import (
     group_seams, input_facts, inspect, read_manifest, set_seams, source_indices, text_layout, window_runs,
 )
@@ -24,6 +26,24 @@ class OperatorInputTests(unittest.TestCase):
             with patch("query_surface.operator_inputs.read_manifest", return_value=manifest):
                 with self.assertRaisesRegex(ValueError, "request inventory"):
                     inspect(ROOT)
+
+    def test_pre_group_counts_preserve_duplicates_nulls_and_semijoin_membership(self):
+        boundary = date(1995, 3, 15)
+        after = date(1995, 3, 16)
+        start = date(1993, 10, 1)
+        rows = {
+            "nation": [(9,), (9,), (None,)],
+            "customer": [(3, "BUILDING", 9), (3, "AUTO", None), (None, "BUILDING", 9)],
+            "orders": [(1, 3, start), (1, 3, start), (2, 3, date(1994, 1, 1)),
+                       (3, None, start), (None, 3, start)],
+            "lineitem": [(1, after, "R", 300), (1, after, None, 1), (1, boundary, "R", None),
+                         (2, None, "R", 300), (3, after, "R", 301), (None, after, "R", 301)],
+        }
+        with patch("query_surface.parity_join_rows._rows",
+                   side_effect=lambda tables, name, *_: iter(tables[name])):
+            # Order 1 has two order rows. The semi-join retains all three
+            # lines once per matching order and customer, including the NULL.
+            self.assertEqual(contribution_rows(rows), {"q03": 4, "q10": 8, "q18": 12})
 
     def test_partition_runs_keep_stable_ties_and_late_inversions(self):
         rows = [(None, 1), (3, 2), (None, 1), (None, 5), (3, -2), (None, 0)]

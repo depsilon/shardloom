@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Count pre-group rows independently of the four development readers."""
+
+from collections import Counter
+from datetime import date
+
+
+def _rows(files, name, *columns):
+    from pyarrow.parquet import ParquetFile
+
+    path, _, expected = files[name]
+    seen = 0
+    with ParquetFile(path) as source:
+        for batch in source.iter_batches(columns=list(columns), batch_size=32_768,
+                                         use_threads=False):
+            seen += batch.num_rows
+            yield from zip(*(batch.column(i).to_pylist() for i in range(len(columns))), strict=True)
+    if seen != expected:
+        raise ValueError(f"{name} has an incomplete reference population")
+
+
+def contribution_rows(files):
+    """Count the inputs to grouping before ordering, aggregation or LIMIT.
+
+    These three shapes use the independent eight-table corpus. An order
+    contributes once per matching line and matching dimension combination.
+    Membership in the quantity subquery contributes at most once per order.
+    """
+    nations = Counter(key for (key,) in _rows(files, "nation", "n_nationkey") if key is not None)
+    customers, building, with_nation = Counter(), Counter(), Counter()
+    for customer, market, nation in _rows(
+            files, "customer", "c_custkey", "c_mktsegment", "c_nationkey"):
+        if customer is not None:
+            customers[customer] += 1
+            if market == "BUILDING":
+                building[customer] += 1
+            with_nation[customer] += nations[nation]
+
+    cutoff = date(1995, 3, 15)
+    start, end = date(1993, 10, 1), date(1994, 1, 1)
+    before, quarter, joined = Counter(), Counter(), Counter()
+    for order, customer, placed in _rows(files, "orders", "o_orderkey", "o_custkey", "o_orderdate"):
+        if order is None or customer not in customers:
+            continue
+        joined[order] += customers[customer]
+        if placed is not None and placed < cutoff and customer in building:
+            before[order] += building[customer]
+        if placed is not None and start <= placed < end:
+            quarter[order] += with_nation[customer]
+
+    shipped = returned = 0
+    quantity, lines = Counter(), Counter()
+    for order, sent, flag, amount in _rows(
+            files, "lineitem", "l_orderkey", "l_shipdate", "l_returnflag", "l_quantity"):
+        if order is None:
+            continue
+        if sent is not None and sent > cutoff:
+            shipped += before[order]
+        if flag == "R":
+            returned += quarter[order]
+        if order in joined:
+            lines[order] += 1
+            if amount is not None:
+                quantity[order] += amount
+    large = sum(joined[order] * lines[order] for order, total in quantity.items() if total > 300)
+    return {"q03": shipped, "q10": returned, "q18": large}

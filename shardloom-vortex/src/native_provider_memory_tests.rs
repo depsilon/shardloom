@@ -1019,7 +1019,7 @@ fn native_fsst_metadata_nullability_casts_preserve_checked_errors() {
     .into_array();
     assert_eq!(integer_workspace(&narrowed, 0).unwrap().bytes, 0);
     let mut ctx = VortexSession::default().create_execution_ctx();
-    assert!(decode_integer(&narrowed, &mut ctx, 0).is_err());
+    assert!(decode_integer(&narrowed, &mut ctx, 0, None).is_err());
     let changed = Cast::try_new(
         child,
         DType::Primitive(PType::I64, Nullability::NonNullable),

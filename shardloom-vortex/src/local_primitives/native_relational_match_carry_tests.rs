@@ -184,6 +184,57 @@ fn carried_domains_prove_decimal_precision_only_for_complete_immutable_keys() {
 }
 
 #[test]
+fn carried_domains_check_selected_packed_decimal_coefficients_at_original_width() {
+    use crate::native_provider_memory::decimal::parts_fixture;
+    use vortex::array::dtype::DecimalDType;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let physical = PrimitiveArray::from_iter((0..8192_i32).map(|v| v % 45)).into_array();
+            let packed = BitPackedData::encode(&physical, 6, &mut execution)
+                .unwrap()
+                .into_array();
+            let signed = FoR::try_new(packed, (-18_i32).into()).unwrap().into_array();
+            let dtype = DecimalDType::new(15, 2);
+            let labels = parts_fixture(signed, dtype);
+            let selected = |last| {
+                field(
+                    labels
+                        .take(PrimitiveArray::from_iter([8191_u16, 0, 22, 0, last]).into_array())
+                        .unwrap(),
+                )
+            };
+            let mut build = source(&[selected(8191)], ctx)?;
+            let before = ctx.memory().snapshot();
+            // Five visible rows cannot hide the cost of unpacking the page.
+            let pressure = ctx
+                .memory()
+                .reserve(before.limit_bytes - before.reserved_bytes - 65_536)?;
+            assert!(!build.carry_key(0, 5, ctx)?);
+            drop(pressure);
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            assert!(build.carry_key(0, 5, ctx)?);
+            let bound = build.validated(0, 5).unwrap();
+            for (i, at) in [8191, 0, 22, 0, 8191].into_iter().enumerate() {
+                let (key, position) = bound.locate(i)?;
+                assert_eq!(key.cell(position)?, Cell::Decimal(at % 45 - 18, dtype));
+            }
+            let mut invalid = source(&[selected(8192)], ctx)?;
+            assert!(!invalid.carry_key(0, 5, ctx)?);
+            assert!(invalid.validated(0, 5).is_none());
+            assert!(invalid.column(0)?.selected().is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn carried_domains_bind_widened_decimal_storage_only_for_selected_values() {
     use crate::local_primitives::native_local_selection::Take;
     use vortex::{
@@ -280,6 +331,218 @@ fn carried_domains_validate_numeric_dictionaries_before_publication() {
         })
         .unwrap();
     assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn carried_domains_validate_small_gathers_against_the_original_integer_domain() {
+    use vortex::{array::arrays::DictArray, encodings::sequence::Sequence};
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let plain = PrimitiveArray::from_iter(0..8192_i64).into_array();
+            let single = parts(vec![plain.clone()]);
+            let sequence = Sequence::try_new_typed(0_i64, 1, Nullability::NonNullable, 8192)
+                .unwrap()
+                .into_array();
+            for labels in [plain, single, sequence] {
+                let gather = |last| {
+                    let codes = PrimitiveArray::from_option_iter([
+                        Some(8191_u16),
+                        None,
+                        Some(0),
+                        Some(4097),
+                        Some(8191),
+                        Some(last),
+                    ])
+                    .into_array();
+                    field(
+                        DictArray::try_new(codes, labels.clone())
+                            .unwrap()
+                            .into_array(),
+                    )
+                };
+                let before = ctx.memory().snapshot().reserved_bytes;
+                {
+                    let mut invalid = source(&[gather(8192)], ctx)?;
+                    assert!(!invalid.carry_key(0, 6, ctx)?);
+                    assert!(invalid.column(0)?.selected().is_some());
+                    assert!(invalid.validated(0, 6).is_none());
+                }
+                assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+                let mut table = source(&[gather(3)], ctx)?;
+                let snap = ctx.memory().snapshot();
+                let pressure = ctx
+                    .memory()
+                    .reserve(snap.limit_bytes - snap.reserved_bytes - 128)?;
+                assert!(!table.carry_key(0, 6, ctx)?);
+                assert!(table.column(0)?.selected().is_some());
+                drop(pressure);
+                assert_eq!(ctx.memory().snapshot().reserved_bytes, snap.reserved_bytes);
+                assert!(table.carry_key(0, 6, ctx)?);
+                let keys = table.validated(0, 6).unwrap();
+                for (row, value) in [Some(8191), None, Some(0), Some(4097), Some(8191), Some(3)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (key, pos) = keys.locate(row)?;
+                    assert_eq!(key.exact_i64(pos)?, value);
+                }
+                drop(table);
+                assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn carried_domains_only_prove_referenced_decimal_and_nested_text_values() {
+    use crate::native_provider_memory::decimal::option_fixture;
+    use vortex::array::{
+        arrays::{VarBinViewArray, varbinview::VarBinViewArrayExt as _},
+        dtype::DecimalDType,
+        memory::HostMemorySessionExt as _,
+    };
+
+    let dtype = DecimalDType::new(6, 2);
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let decimal = parts(vec![option_fixture(
+                [Some(17), None, Some(1_000_000), Some(-6)],
+                dtype,
+            )]);
+            let views = VarBinViewArray::from_iter_str(["red", "blue"]);
+            let text = VarBinViewArray::try_new_handle_in(
+                views.views_handle().clone(),
+                views.data_buffers().iter().cloned(),
+                views.dtype().clone(),
+                views.varbinview_validity(),
+                &ctx.native_session().host_allocator(),
+            )
+            .unwrap()
+            .into_array()
+            .take(PrimitiveArray::from_iter([0_u8, 1, 2, 1]).into_array())
+            .unwrap();
+            for values in [decimal, parts(vec![text])] {
+                for last in [4, 2, 0] {
+                    let indices = PrimitiveArray::from_iter([3_u16, 0, 1, 3, last]).into_array();
+                    let record = field(values.take(indices).unwrap());
+                    let mut table = source(&[record], ctx)?;
+                    let before = ctx.memory().snapshot();
+                    assert!(table.column(0)?.selected().is_some());
+                    let pressure = ctx
+                        .memory()
+                        .reserve(before.limit_bytes - before.reserved_bytes - 128)?;
+                    assert!(!table.carry_key(0, 5, ctx)?);
+                    drop(pressure);
+                    assert_eq!(
+                        table.carry_key(0, 5, ctx)?,
+                        last == 0,
+                        "{:?}, last={last}",
+                        values.dtype()
+                    );
+                    if last != 0 {
+                        assert!(table.validated(0, 5).is_none());
+                        assert!(table.column(0)?.selected().is_some());
+                        assert_eq!(
+                            ctx.memory().snapshot().reserved_bytes,
+                            before.reserved_bytes
+                        );
+                        continue;
+                    }
+                    let bound = table.validated(0, 5).unwrap();
+                    assert!(bound.single().is_none());
+                    for (row, expected) in [3, 0, 1, 3, 0].into_iter().enumerate() {
+                        let (key, index) = bound.locate(row)?;
+                        assert_eq!(index, expected);
+                        if matches!(values.dtype(), DType::Decimal(..)) {
+                            assert_eq!(
+                                key.cell(index)?,
+                                match index {
+                                    1 => Cell::Null,
+                                    3 => Cell::Decimal(-6, dtype),
+                                    _ => Cell::Decimal(17, dtype),
+                                }
+                            );
+                        } else {
+                            let Cell::Utf8(bytes) = key.cell(index)? else {
+                                panic!("text key changed type")
+                            };
+                            assert_eq!(
+                                bytes.as_slice(),
+                                if index == 0 {
+                                    &b"red"[..]
+                                } else {
+                                    &b"blue"[..]
+                                }
+                            );
+                        }
+                    }
+                    assert!(bound.locate(5).is_err());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn carried_domains_use_the_owned_projection_for_sliced_record_chunks() {
+    use crate::native_provider_memory::decimal::option_fixture;
+    use vortex::array::dtype::DecimalDType;
+    let dtype = DecimalDType::new(6, 2);
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let block = || {
+                field(option_fixture(
+                    [Some(101), None, Some(-2), Some(303)],
+                    dtype,
+                ))
+            };
+            let input = parts(vec![block(), block()]);
+            let selected = view(input, 1..3);
+            let fields = [(
+                "field".to_owned(),
+                option_fixture([Some(0)], dtype).dtype().clone(),
+            )];
+            let table = Source::try_new(&fields, &[selected].iter(), ctx, |_| true)?.unwrap();
+            let take = crate::local_primitives::native_local_selection::Take::indexed(
+                2,
+                3,
+                false,
+                ctx,
+                |i| Ok(Some(i % 2)),
+            )?;
+            table.column(0)?.validate_hidden(&take, true, ctx)?;
+            let before = ctx.memory().snapshot().reserved_bytes;
+            let lease = std::sync::Arc::new(ctx.memory().reserve(4096)?);
+            let live = std::sync::Arc::downgrade(&lease);
+            let leased = parts(vec![block(), block()])
+                .with_retained_owner(lease)
+                .unwrap();
+            let selected = view(leased, 1..3);
+            let projected = Source::try_new(&fields, &[selected].iter(), ctx, |_| true)?.unwrap();
+            assert!(live.upgrade().is_some());
+            projected.column(0)?.validate_hidden(&take, true, ctx)?;
+            drop(projected);
+            assert!(live.upgrade().is_none());
+            assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+
+            // The held input crosses two children. A single resident field
+            // cannot certify it or ignore a parent mask.
+            let held = parts(vec![block(), block()])
+                .with_retained_owner(std::sync::Arc::new(ctx.memory().reserve(4096)?))
+                .unwrap();
+            let cross = view(held, 3..5);
+            assert!(Source::try_new(&fields, &[cross].iter(), ctx, |_| true)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]

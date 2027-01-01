@@ -215,12 +215,18 @@ impl Execution {
             return consume(array);
         };
         stage.before.apply(array, context, &mut |array| {
-            stage
+            #[cfg(feature = "native-plan-observation")]
+            let input = array.len();
+            let output = stage
                 .join
                 .consume_shared(array, context, batch_rows, &mut |array| {
                     Self::ordinary(rest, array, context, batch_rows, consume)
-                })
-                .map(|_| ())
+                })?;
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| work.ordinary_stage(rest.len(), input, output))?;
+            #[cfg(not(feature = "native-plan-observation"))]
+            let _ = output;
+            Ok(())
         })
     }
 
@@ -372,12 +378,6 @@ impl Reduction {
                 context,
             )?
         {
-            #[cfg(feature = "native-plan-observation")]
-            if let Some(group) = self.groups.values.iter().find(|group| {
-                group.source == 0 && fact.validated(group.column, array.len()).is_none()
-            }) {
-                fact.observe_group_decline(group.column, context)?;
-            }
             return Ok(Some(array));
         }
         work.merge(NativeJoinAggregateWork {
