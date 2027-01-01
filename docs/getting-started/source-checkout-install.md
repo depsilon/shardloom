@@ -113,17 +113,19 @@ contains ShardLoom afterward. To try the maintained
 retained wheel in a separate environment. This development example uses native
 execution and retained ShardLoom results without optional Arrow dependencies.
 
-The published API includes an explicit native delivery option:
-`query.iter_batches(output_window_bytes=4194304)`. Omission or zero keeps ordinary
-demand. Eligible immutable memory scans and single projections can keep two
-unacknowledged batches within a 4-MiB referenced-byte window. Admission is limited
-to 65,536 rows and 1–64 Int64 output fields; files, producer inputs, filtering,
-sorting, limits and spill keep ordinary delivery. Subprocess transport rejects a
-nonzero request before work begins.
+To overlap native production with consumption, request
+`query.iter_batches(output_window_bytes=4194304)`. Omission or zero keeps
+ordinary demand. Eligible immutable memory scans and single projections
+support up to 65,536 rows and 1–64 Int64 output fields. This source build
+also supports direct fixed-width projections from a single held file with
+a verified full row count above 2,048 and sufficient credit. Both use
+the same two-batch, 4 MiB limit. Producer inputs, filtering, sorting,
+limits, replay and spill keep ordinary delivery. Subprocess transport
+rejects a nonzero request before work begins.
 
-Admission checks the actual native plan. A composed DataFrame projection can
-retain a nested SELECT and therefore keep ordinary delivery; the final policy
-field records that decision.
+Admission uses the [actual native plan](../reference/resident-native-results.md).
+A composed DataFrame projection can retain a nested SELECT and therefore
+keep ordinary delivery. The final report records that decision.
 
 Use a context manager when stopping early. Batches remain provisional until the
 iterator's final report appears. Retained native buffers remain charged to the
@@ -132,7 +134,7 @@ original memory grant until their last owner is released. The final report's
 `columnar_output_window_selected_policy` fields distinguish `two_batch_window`,
 `ordinary_ineligible` and `ordinary_not_requested`. See the
 [integration and acceptance boundary](../architecture/native-output-window-integration-2026-10-19.md)
-for this finite delivery contract.
+for the original memory delivery contract.
 The [embedding guide](https://shardloom.io/field-guide/embedding/) covers direct
 typed native integration. The proof publishes nothing
 and does not change the caller's existing Python environment.

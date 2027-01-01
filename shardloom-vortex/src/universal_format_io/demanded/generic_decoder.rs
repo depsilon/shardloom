@@ -16,18 +16,113 @@ use std::{
 
 pub(super) enum Decoder {
     Parquet(super::super::parquet_reader::PhysicalReader),
-    Orc(orc_rust::ArrowReader<OwnedLocalRead>),
+    Orc(OrcReader),
     Avro(Box<arrow_avro::reader::Reader<AvroInput>>),
     Text(crate::universal_format_io::text_stream::TextReader),
     // IPC messages are physically framed. Text owns its per-record controller.
     Ipc(super::super::ipc::Reader),
 }
 
+/// Can only be issued for unmodified output from a decoder holding a
+/// per-allocation lease from the receiving pool. No Arrow capacity inference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExactPayload {
+    multiple: std::num::NonZeroUsize,
+    metadata_per_buffer: u64,
+}
+
+impl ExactPayload {
+    pub(crate) const fn allocation_multiple(self) -> std::num::NonZeroUsize {
+        self.multiple
+    }
+
+    pub(crate) fn retained_metadata(self, buffers: u64) -> Option<u64> {
+        buffers.checked_mul(self.metadata_per_buffer)
+    }
+
+    pub(in crate::universal_format_io::demanded) fn for_batch(
+        batch: &RecordBatch,
+        multiple: usize,
+        metadata_per_buffer: u64,
+    ) -> Option<Self> {
+        use arrow_schema::DataType;
+        batch
+            .columns()
+            .iter()
+            .all(|column| {
+                column.offset() == 0
+                    && matches!(
+                        column.data_type(),
+                        DataType::Boolean
+                            | DataType::Int8
+                            | DataType::Int16
+                            | DataType::Int32
+                            | DataType::Int64
+                            | DataType::Float32
+                            | DataType::Float64
+                            | DataType::Date32
+                            | DataType::Timestamp(..)
+                            | DataType::Decimal128(..)
+                            | DataType::Utf8
+                            | DataType::Binary
+                    )
+            })
+            .then_some(Self {
+                multiple: std::num::NonZeroUsize::new(multiple)?,
+                metadata_per_buffer,
+            })
+    }
+}
+
+pub(super) struct OrcReader {
+    reader: orc_rust::ArrowReader<OwnedLocalRead>,
+    memory: LiveMemoryPool,
+}
+
 impl Decoder {
+    pub(super) fn orc(
+        builder: orc_rust::ArrowReaderBuilder<OwnedLocalRead>,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Self> {
+        let reader = builder
+            .with_decoder_memory(orc_memory(memory, cancellation))
+            .with_batch_size(super::super::batch_work::MAX_ROWS)
+            .try_build()
+            .map_err(|error| source_error(error.into()))?;
+        Ok(Self::Orc(OrcReader {
+            reader,
+            memory: memory.clone(),
+        }))
+    }
+
+    /// The proof belongs to this read. In particular, one compressed frame
+    /// gives no permission to reuse the following frame in the same file.
+    pub(super) fn next_physical(
+        &mut self,
+        memory: &LiveMemoryPool,
+    ) -> Result<Option<(OwnedBatch, Option<ExactPayload>)>> {
+        if let Self::Ipc(reader) = self {
+            return reader.next_physical(memory);
+        }
+        let Some(batch) = self.next().transpose().map_err(source_error)? else {
+            return Ok(None);
+        };
+        // The pinned decoded_values::Values owner verifies exact capacity
+        // and charges the payload alone in each lease.
+        let proof = match self {
+            Self::Orc(owner) if memory.owns_same_pool(&owner.memory) => {
+                ExactPayload::for_batch(&batch, 1, 0)
+            }
+            _ => None,
+        };
+        Ok(Some((batch, proof)))
+    }
+
     pub(super) fn set_batch_size(&mut self, rows: usize) -> Result<()> {
         match self {
             Self::Parquet(reader) => reader.batches.set_batch_size(rows).map_err(failed),
-            Self::Orc(reader) => reader.set_batch_size(rows).map_err(failed),
+            Self::Orc(reader) => reader.reader.set_batch_size(rows).map_err(failed),
             Self::Avro(reader) => reader.set_batch_size(rows).map_err(source_error),
             Self::Text(reader) => reader.limit_next_batch(rows),
             Self::Ipc(_) => Err(failed("source provider has no next-batch control")),
@@ -55,7 +150,7 @@ impl Decoder {
     pub(super) fn select_region(&mut self, index: usize) -> Result<bool> {
         match self {
             Self::Ipc(reader) => reader.select_batch(index)?,
-            Self::Orc(reader) => reader.select_stripe(index).map_err(source_error)?,
+            Self::Orc(reader) => reader.reader.select_stripe(index).map_err(source_error)?,
             Self::Parquet(_) | Self::Avro(_) | Self::Text(_) => return Ok(false),
         }
         Ok(true)
@@ -83,6 +178,7 @@ impl Decoder {
     pub(super) fn prepare_rows(&mut self) -> Result<Option<u64>> {
         match self {
             Self::Orc(reader) => reader
+                .reader
                 .prepare_next_stripe()
                 .map(|ready| (!ready).then_some(0))
                 .map_err(source_error),
@@ -104,7 +200,10 @@ impl Iterator for Decoder {
                 .batches
                 .next()
                 .map(|batch| batch.map(OwnedBatch::from)),
-            Self::Orc(reader) => reader.next().map(|batch| batch.map(OwnedBatch::from)),
+            Self::Orc(reader) => reader
+                .reader
+                .next()
+                .map(|batch| batch.map(OwnedBatch::from)),
             Self::Avro(reader) => reader.next().map(|batch| batch.map(OwnedBatch::from)),
             Self::Text(reader) => reader.next_owned(),
             Self::Ipc(reader) => reader

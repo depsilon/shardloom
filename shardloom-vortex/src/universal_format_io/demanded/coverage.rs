@@ -9,6 +9,16 @@ use super::{
 use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
 use vortex::array::ArrayRef;
 
+impl From<SourceGroup> for Region {
+    fn from(group: SourceGroup) -> Self {
+        Self {
+            index: group.index,
+            first_row: group.first_row,
+            rows: group.rows,
+        }
+    }
+}
+
 impl PreparedColumnarSource {
     pub(crate) fn prefers_dictionary(&self) -> bool {
         self.prefer_dictionary_on_miss
@@ -40,8 +50,25 @@ impl PreparedColumnarSource {
 }
 
 impl super::LocalColumnarSource {
+    /// An invalid prepared binding can fail before opening a reader. Retire
+    /// only its exact generation, even if a replacement has already run.
+    pub(crate) fn validate_for_session(
+        &self,
+        session: &ResidentVortexSession,
+        cancellation: &super::CancellationToken,
+    ) -> Result<()> {
+        self.validate_generation_controlled(cancellation)
+            .inspect_err(|_| {
+                if self.invalidated.load(std::sync::atomic::Ordering::Acquire) {
+                    for (_, identity) in self.inventory() {
+                        session.invalidate_columnar_generation(identity);
+                    }
+                }
+            })
+    }
+
     fn can_realize_columns(&self) -> bool {
-        self.physical_parquet && self.files.len() == 1 && self.collection.is_single_file()
+        self.direct_chunks() && self.files.len() == 1 && self.collection.is_single_file()
     }
 
     /// Realize and validate selected columns through the ordinary native reader.
@@ -80,7 +107,7 @@ impl super::LocalColumnarSource {
             while let Some(source) = reader.next_native(session, context)? {
                 drop(source);
             }
-            self.validate_generation_controlled(cancellation)?;
+            self.validate_for_session(session, cancellation)?;
             reader.report()
         })
     }
@@ -106,11 +133,7 @@ impl ReaderCoverage {
         }
         let (store, operation) = context.columnar_coverage()?;
         let identity = &prepared.source.files[group.file].identity;
-        let region = Region {
-            index: group.index,
-            first_row: group.first_row,
-            rows: group.rows,
-        };
+        let region = Region::from(group);
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
         // Keep complete and partial hits. When every field is missing,
         // avoid expanding a dictionary solely for speculative publication.
@@ -384,44 +407,6 @@ fn eligible_fields(prepared: &PreparedColumnarSource) -> bool {
 }
 
 impl ColumnarReader {
-    fn next_selected_group(&mut self) -> Option<SourceGroup> {
-        let logical_schema = self.prepared.source.schema();
-        while self.next_group < self.end_group {
-            let Some(&group) = self.prepared.row_groups.get(self.next_group) else {
-                break;
-            };
-            let file = self.prepared.source.parquet_file(group.file);
-            if let Some((pred, _)) = &self.mandatory_predicate
-                && super::statistics::excluded(
-                    file.metadata,
-                    group.index,
-                    pred,
-                    &logical_schema,
-                    super::statistics::Mapping::File(file.partitions),
-                )
-            {
-                self.row_groups_pruned += 1;
-                self.next_group += 1;
-                continue;
-            }
-            if let Some(pred) = &self.runtime_predicate
-                && super::statistics::excluded(
-                    file.metadata,
-                    group.index,
-                    pred,
-                    &logical_schema,
-                    super::statistics::Mapping::File(file.partitions),
-                )
-            {
-                self.row_groups_pruned += 1;
-                self.next_group += 1;
-                continue;
-            }
-            return Some(group);
-        }
-        None
-    }
-
     #[allow(clippy::too_many_lines)]
     pub(super) fn next_parquet_native(
         &mut self,
@@ -448,20 +433,22 @@ impl ColumnarReader {
                         "staged payload cannot publish complete column coverage",
                     ));
                 }
-                if let Some((batch, selection)) = active.next(&mut self.sizing, context)? {
+                if let Some((batch, selection)) = active.next(&mut self.cursor.sizing, context)? {
                     let first_row = selection.first_row();
                     if let Some(staged) = active.staged.as_mut() {
                         let rows = batch.num_rows();
-                        self.rows = self
-                            .rows
+                        self.cursor.decoded_rows = self
+                            .cursor
+                            .decoded_rows
                             .checked_add(rows as u64)
                             .ok_or_else(|| failed("source row count overflow"))?;
                         self.payload_rows_decoded = self
                             .payload_rows_decoded
                             .checked_add(rows as u64)
                             .ok_or_else(|| failed("payload decoded row count overflow"))?;
-                        self.served_rows = self
-                            .served_rows
+                        self.cursor.rows = self
+                            .cursor
+                            .rows
                             .checked_add(rows as u64)
                             .ok_or_else(|| failed("served source rows overflow"))?;
                         let payload_source = ResidentMemorySource::from_local_arrow_with_ownership(
@@ -479,8 +466,9 @@ impl ColumnarReader {
                         }));
                     }
                     let rows = batch.num_rows();
-                    self.rows = self
-                        .rows
+                    self.cursor.decoded_rows = self
+                        .cursor
+                        .decoded_rows
                         .checked_add(rows as u64)
                         .ok_or_else(|| failed("source row count overflow"))?;
                     let source = if let Some(alignment) = active.wrapped_alignment.as_ref() {
@@ -527,7 +515,10 @@ impl ColumnarReader {
                         .ok_or_else(|| failed("native coverage accounting lock is poisoned"))?,
                 );
             }
-            let Some(group) = self.next_selected_group() else {
+            let Some(group) = self
+                .cursor
+                .next_selected_group(&self.prepared, context.cancellation())?
+            else {
                 self.input.take();
                 return Ok(None);
             };
@@ -549,7 +540,7 @@ impl ColumnarReader {
             let remaining = self
                 .prepared
                 .max_rows
-                .map_or(u64::MAX, |limit| limit.saturating_sub(self.served_rows));
+                .map_or(u64::MAX, |limit| limit.saturating_sub(self.cursor.rows));
             let mut coverage = ReaderCoverage::acquire(&self.prepared, group, remaining, context);
             // A complete earlier region can serve the selected rows without
             // I/O. Partial and cold regions use the same sparse decoder. A
@@ -566,51 +557,21 @@ impl ColumnarReader {
                 .as_ref()
                 .is_some_and(|cov| cov.acquired.missing.is_empty());
             if !all_covered
-                && !self.early_filter_disabled
-                && let Some(early_plan) = super::early_filter::plan(
-                    &self.prepared,
-                    file,
-                    group.rows,
-                    self.mandatory_predicate
-                        .as_ref()
-                        .map(|(pred, complete)| (pred, *complete)),
-                    self.runtime_predicate.as_ref(),
-                    &self.probe_filters,
-                    self.residual_present,
-                    context.float_policy(),
-                )
+                && let Some(columns) = self.prepared.input_columns(group)
+                && let Some(plan) = self.filter_plan(group.rows, columns, context.float_policy())
             {
                 drop(coverage);
-                let stage1 =
-                    super::early_filter::run_stage1(self, early_plan, group, session, context)?;
-                self.key_filter_rows_decoded = self
-                    .key_filter_rows_decoded
-                    .checked_add(group.rows)
-                    .ok_or_else(|| failed("key filter decoded rows overflow"))?;
-                self.key_filter_rows_selected = self
-                    .key_filter_rows_selected
-                    .checked_add(stage1.positions.count())
-                    .ok_or_else(|| failed("key filter selected rows overflow"))?;
-                self.early_filter_groups_evaluated += 1;
-                if self.early_filter_groups_evaluated >= 2
-                    && self.key_filter_rows_decoded >= 32_768
-                    && (u128::from(self.key_filter_rows_selected) * 100)
-                        > (u128::from(self.key_filter_rows_decoded) * 85)
-                {
-                    self.early_filter_disabled = true;
-                }
+                let stage1 = self.stage_keys(group, plan, session, context)?;
                 if stage1.positions.count() == 0 {
-                    self.decoded_groups += 1;
+                    self.cursor.row_groups_read += 1;
                     self.payload_columns_skipped_row_groups = self
                         .payload_columns_skipped_row_groups
                         .checked_add(1)
                         .ok_or_else(|| failed("payload skipped row groups overflow"))?;
-                    self.next_group += 1;
                     continue;
                 }
                 self.active = Some(Decoder::open(self, group, Read::Payload(stage1), context)?);
-                self.decoded_groups += 1;
-                self.next_group += 1;
+                self.cursor.row_groups_read += 1;
                 continue;
             }
             if hit_fields > 0 {
@@ -627,7 +588,7 @@ impl ColumnarReader {
                 match Decoder::open(self, group, Read::Demand, context) {
                     Ok(decoder) => {
                         self.active = Some(decoder);
-                        self.decoded_groups += 1;
+                        self.cursor.row_groups_read += 1;
                     }
                     Err(error) => {
                         if let Some(mut cov) = self.coverage.take()
@@ -640,7 +601,6 @@ impl ColumnarReader {
                     }
                 }
             }
-            self.next_group += 1;
         }
     }
 
@@ -728,8 +688,9 @@ impl ColumnarReader {
     }
 
     fn record_served(&mut self, rows: usize, hit_fields: usize) -> Result<()> {
-        self.served_rows = self
-            .served_rows
+        self.cursor.rows = self
+            .cursor
+            .rows
             .checked_add(rows as u64)
             .ok_or_else(|| failed("served source rows overflow"))?;
         self.coverage_field_rows = (rows as u64)

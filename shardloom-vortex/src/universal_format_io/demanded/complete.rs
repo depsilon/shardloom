@@ -157,7 +157,7 @@ impl LocalColumnarSource {
         native_ingest: bool,
     ) -> Result<(FlatLocalColumnarStreamSource, CompleteReader)> {
         cancellation.check()?;
-        if !memory.owns(&self.metadata_credit) || self.physical_parquet {
+        if !memory.owns(&self.metadata_credit) || self.direct_chunks() {
             return Err(failed(
                 "complete stream requires its own full-source admission and memory owner",
             ));
@@ -193,6 +193,7 @@ impl LocalColumnarSource {
             projection: (0..header.len()).collect(),
             row_groups: self.prepare_row_groups(None, &[], &[], cancellation)?,
             indexed_file_batches: None,
+            scope: crate::universal_format_io::demanded::evidence::Scope::Scan,
             max_rows: None,
             metadata,
             region_selection: None,

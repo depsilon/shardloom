@@ -2,8 +2,9 @@
 //! chooses worker width or schedules work over those units.
 use super::{
     Arc, CancellationToken, NativeExecutionContext, PreparedColumnarSource, ResidentVortexSession,
-    Result, SourceGroup, failed, ipc,
+    Result, SourceGroup, evidence::IndependentRegions, failed, ipc,
 };
+use crate::native_work_sizing::ReaderCost;
 use arrow_ipc::Block;
 use std::mem::size_of;
 
@@ -12,7 +13,7 @@ mod records;
 
 pub(crate) struct IndependentRead {
     pub(crate) source: Arc<PreparedColumnarSource>,
-    pub(crate) workspace: u64,
+    pub(crate) workspace: ReaderCost,
 }
 
 /// An execution-time index is billed by its requesting operator. A
@@ -23,47 +24,44 @@ pub(super) struct BatchDirectory {
     pub(super) total: usize,
     pub(super) bytes: u64,
     workspace: Option<u64>,
+    pub(super) coordinates: Coordinates,
 }
 
-impl From<usize> for BatchDirectory {
-    fn from(total: usize) -> Self {
+/// Validated message lengths establish cumulative populations. Framing
+/// offsets alone only establish where a decoder can start checking records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Coordinates {
+    Validated,
+    Framing,
+}
+
+impl BatchDirectory {
+    pub(super) fn messages(total: usize) -> Self {
         Self {
             total,
             bytes: 0,
             workspace: None,
+            coordinates: Coordinates::Validated,
+        }
+    }
+
+    fn records(total: usize) -> Self {
+        Self {
+            total,
+            bytes: 0,
+            workspace: None,
+            coordinates: Coordinates::Framing,
         }
     }
 }
 
 impl PreparedColumnarSource {
-    /// Never interpret an unopened directory as an empty source.
-    pub(crate) fn bound_extent(&self) -> Option<u64> {
-        (self.has_bound_regions() || self.indexed_file_batches.is_some())
-            .then(|| self.total_selected_rows())
-    }
-
-    /// Ordered replay needs complete coordinates, including a global
-    /// origin for every batch. A sample or a table snapshot cannot supply
-    /// the same completion evidence as an unrestricted physical source.
-    pub(crate) fn supports_ordered_replay(&self) -> bool {
-        self.max_rows.is_none()
-            && self.source.table.is_none()
-            && (self.has_bound_regions() || self.indexed_group_count().is_some())
-    }
-
-    pub(super) fn independent_group_count(&self) -> Option<usize> {
-        if self.max_rows.is_some() || self.indexed_file_batches.is_some() {
-            return None;
-        }
-        if self.has_bound_regions() {
-            return Some(self.row_groups.len()).filter(|&n| n > 1);
-        }
-        self.indexed_group_count().filter(|&n| n > 1)
-    }
-
-    fn indexed_group_count(&self) -> Option<usize> {
+    pub(super) fn indexed_group_count(&self) -> Option<usize> {
         let source = &self.source;
-        if source.format != "arrow-ipc" || source.table.is_some() {
+        let super::source::RegionAccess::Indexed(count) = source.regions else {
+            return None;
+        };
+        if count == 0 || source.table.is_some() {
             return None;
         }
         // The directory uses physical root ordinals. Virtual columns and
@@ -79,7 +77,7 @@ impl PreparedColumnarSource {
         }) {
             return None;
         }
-        ipc::file_batch_count(&source.files).filter(|&n| n != 0)
+        Some(count)
     }
 
     /// Only a complete static demand can hold row coordinates. Unknown
@@ -137,6 +135,7 @@ impl PreparedColumnarSource {
                 total: count,
                 bytes,
                 workspace,
+                coordinates: Coordinates::Validated,
             });
             Ok(Some(source.total_selected_rows()))
         })
@@ -190,26 +189,26 @@ impl PreparedColumnarSource {
             }
             return Ok(directory.workspace.map(|workspace| IndependentRead {
                 source: Arc::clone(self),
-                workspace,
+                workspace: workspace.into(),
             }));
         }
-        if matches!(self.source.format, "avro" | "csv" | "tsv") {
+        if self.source.regions == super::source::RegionAccess::Records {
             return self.record_ranges(context, directory_bytes, can_open);
         }
-        let Some(count) = self.independent_group_count() else {
+        let Some(regions) = self.evidence().independent_regions() else {
             return Ok(None);
         };
         if !context.memory().owns(&self.metadata) {
             return Err(failed("independent input changed its memory owner"));
         }
-        if self.has_bound_regions() {
+        let IndependentRegions::Indexed(count) = regions else {
             // These files already have an immutable directory after pruning.
             let workspace = self.bound_workspace(context)?;
             return Ok(Some(IndependentRead {
                 source: Arc::clone(self),
                 workspace,
             }));
-        }
+        };
         // No coordinates are inferred from a footer. Reject an unproductive
         // directory before opening it. Reserve the projected declaration
         // and the exact number of additional group slots together.
@@ -237,25 +236,29 @@ impl PreparedColumnarSource {
                 source: Arc::clone(&self.source),
                 projection: self.projection.clone(),
                 row_groups,
-                indexed_file_batches: Some(count.into()),
+                indexed_file_batches: Some(BatchDirectory::messages(count)),
+                scope: self.scope,
                 max_rows: None,
                 metadata,
                 region_selection: self.region_selection,
                 prefer_dictionary_on_miss: false,
             }),
-            workspace,
+            workspace: workspace.into(),
         }))
     }
 
     /// A bound cursor can lend decoded batches without opening the same
     /// region twice. Use exactly the physical range owner's memory estimate.
-    pub(crate) fn bound_workspace(&self, context: &NativeExecutionContext<'_>) -> Result<u64> {
+    pub(crate) fn bound_workspace(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ReaderCost> {
         context.check_cancelled()?;
         if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
             return Err(failed("bound input changed its directory or memory owner"));
         }
-        if self.is_parquet() {
-            Ok(self.max_selected_row_group_workspace_estimate())
+        if self.source.chunks.is_some() {
+            super::batch_work::column_chunks(self, context.cancellation())
         } else {
             super::orc::range_workspace(self, context.cancellation())
         }

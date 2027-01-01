@@ -3,7 +3,7 @@
 //!
 //! Projection is applied by IPC/ORC/Avro providers and by text construction.
 //! The reader advances over admitted regions, including selected ORC stripes.
-//! Parquet applies row-group exclusions in its own decoder.
+//! Region exclusion uses the same policy before either physical read.
 //! Provider workspaces and retained batches have independent lifetimes.
 
 use super::{
@@ -68,13 +68,8 @@ impl LocalColumnarSource {
         let mut rows = 0_u64;
         for file in &self.files {
             cancellation.check()?;
-            let count = if let Some(metadata) = &file.parquet {
-                Some(super::metadata_count::file_rows(
-                    metadata.metadata(),
-                    cancellation,
-                )?)
-            } else if let Some(metadata) = &file.orc {
-                metadata.exact_number_of_rows().map_err(failed)?
+            let count = if let Some(held) = file.held_facts() {
+                held.count(cancellation)?
             } else {
                 file.text.as_ref().map(|text| text.rows() as u64)
             };
@@ -82,6 +77,97 @@ impl LocalColumnarSource {
             rows = add(rows, count)?;
         }
         usize::try_from(rows).map(Some).map_err(failed)
+    }
+}
+
+/// A provider lends already validated metadata; a name-mapped projection
+/// still needs to prove each field against every file in the collection.
+#[derive(Clone, Copy)]
+pub(super) enum HeldFacts<'a> {
+    Chunks(&'a super::ArrowReaderMetadata),
+    Stripes(&'a orc_rust::reader::metadata::FileMetadata),
+}
+
+impl HeldFacts<'_> {
+    pub(super) fn regions(self) -> usize {
+        match self {
+            Self::Chunks(metadata) => metadata.metadata().num_row_groups(),
+            Self::Stripes(metadata) => metadata.stripe_metadatas().len(),
+        }
+    }
+
+    pub(super) fn region_rows(self, index: usize) -> Result<u64> {
+        match self {
+            Self::Chunks(metadata) => {
+                u64::try_from(metadata.metadata().row_group(index).num_rows()).map_err(failed)
+            }
+            Self::Stripes(metadata) => Ok(metadata.stripe_metadatas()[index].number_of_rows()),
+        }
+    }
+
+    pub(super) fn stats(
+        self,
+        index: usize,
+        schema: &arrow_schema::Schema,
+        name: &str,
+        rows: u64,
+    ) -> Option<shardloom_core::SegmentStats> {
+        match self {
+            Self::Chunks(metadata) => super::statistics::chunk_stats(metadata, index, name, rows),
+            Self::Stripes(metadata) => super::orc::stripe_stats(metadata, index, schema, name),
+        }
+    }
+
+    pub(super) fn count(self, cancellation: &CancellationToken) -> Result<Option<u64>> {
+        match self {
+            Self::Chunks(metadata) => {
+                super::metadata_count::file_rows(metadata.metadata(), cancellation).map(Some)
+            }
+            Self::Stripes(metadata) => metadata.exact_number_of_rows().map_err(failed),
+        }
+    }
+
+    pub(super) fn integer(
+        self,
+        field: &arrow_schema::Field,
+        needs_sum: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<super::IntegerFacts>> {
+        match self {
+            Self::Chunks(metadata) => {
+                super::statistics::integer_facts(metadata, field, needs_sum, cancellation)
+            }
+            Self::Stripes(metadata) => super::orc::integer_facts(metadata, field, cancellation),
+        }
+    }
+}
+
+impl File {
+    pub(super) fn held_facts(&self) -> Option<HeldFacts<'_>> {
+        self.parquet
+            .as_ref()
+            .map(HeldFacts::Chunks)
+            .or_else(|| self.orc.as_deref().map(HeldFacts::Stripes))
+    }
+
+    pub(super) fn has_count_directory(&self) -> bool {
+        self.ipc
+            .as_ref()
+            .and_then(|m| m.independent_batches())
+            .is_some()
+    }
+
+    /// Admission validated the ORC footer against the stripes. Parquet
+    /// keeps a separate declared file count. Never visit the footer again
+    /// to qualify a scan for an optional delivery window.
+    pub(super) fn confirms_rows(&self, rows: u64) -> bool {
+        if let Some(meta) = &self.parquet {
+            u64::try_from(meta.metadata().file_metadata().num_rows()).ok() == Some(rows)
+        } else {
+            self.orc
+                .as_ref()
+                .is_some_and(|meta| rows > 0 && meta.number_of_rows() == rows)
+        }
     }
 }
 
@@ -129,7 +215,7 @@ pub(in crate::universal_format_io::demanded) fn preparation_layout_with_row_coun
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<LocalColumnarSource>> {
-    if !source.is_parquet() || source.physical_parquet {
+    if source.chunks.is_none() || source.direct_chunks() {
         return Ok(source);
     }
     cancellation.check()?;
@@ -264,22 +350,38 @@ pub(super) fn schema_bytes(
     })
 }
 
+/// Keep the decoder's evidence attached to this one delivered batch.
+pub(super) struct Decoded {
+    pub(super) batch: OwnedBatch,
+    pub(super) first: u64,
+    pub(super) ownership: crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy,
+}
+
+impl Decoded {
+    fn ordinary(self) -> (OwnedBatch, u64) {
+        (self.batch, self.first)
+    }
+}
+
 pub(super) struct Reader {
     active: Option<Decoder>,
-    binding: schema::Binding,
+    pub(super) binding: schema::Binding,
     cost: Option<WorkCost>,
-    sizing: super::batch_work::Sizing,
+    pub(super) sizing: super::batch_work::Sizing,
     next_file: usize,
     pub(super) next_group: usize,
-    group_end: usize,
+    pub(super) group_end: usize,
     batch_rows: usize,
     active_region: Option<super::SourceGroup>,
     region_rows: u64,
-    row_groups_read: usize,
-    rows: u64,
-    decoded_rows: u64,
+    pub(super) row_groups_read: usize,
+    pub(super) rows: u64,
+    pub(super) decoded_rows: u64,
     owned_parquet_handoff: bool,
-    ended: bool,
+    pub(super) ended: bool,
+    pub(super) mandatory_predicate: Option<(super::PredicateExpr, bool)>,
+    pub(super) runtime_predicate: Option<super::PredicateExpr>,
+    pub(super) row_groups_pruned: u64,
 }
 
 impl Reader {
@@ -298,6 +400,9 @@ impl Reader {
             row_groups_read: 0,
             rows: 0,
             decoded_rows: 0,
+            mandatory_predicate: None,
+            runtime_predicate: None,
+            row_groups_pruned: 0,
             owned_parquet_handoff: false,
             ended: false,
         }
@@ -335,12 +440,24 @@ impl Reader {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn next(
         &mut self,
         prepared: &PreparedColumnarSource,
         metrics: &Arc<LocalReadMetrics>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(OwnedBatch, u64)>> {
+        Ok(self
+            .next_query(prepared, metrics, context)?
+            .map(Decoded::ordinary))
+    }
+
+    pub(super) fn next_query(
+        &mut self,
+        prepared: &PreparedColumnarSource,
+        metrics: &Arc<LocalReadMetrics>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Decoded>> {
         self.next_with(
             prepared,
             true,
@@ -371,6 +488,7 @@ impl Reader {
             },
             &mut |_| {},
         )
+        .map(|batch| batch.map(Decoded::ordinary))
     }
 
     /// The scheduler hands out contiguous groups. One decoder owns the
@@ -413,7 +531,8 @@ impl Reader {
         cancellation: &CancellationToken,
         open: &mut impl FnMut(Arc<SourceIdentity>) -> Result<OwnedLocalRead>,
         record: &mut impl FnMut(WorkShape),
-    ) -> Result<Option<(OwnedBatch, u64)>> {
+    ) -> Result<Option<Decoded>> {
+        use crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy;
         let source = &prepared.source;
         loop {
             cancellation.check()?;
@@ -458,8 +577,7 @@ impl Reader {
                 if let Some(selected) = selected {
                     active.set_batch_size(usize::try_from(selected.units()).map_err(failed)?)?;
                 }
-                if let Some(batch) = active.next() {
-                    let batch = batch.map_err(decoder::source_error)?;
+                if let Some((batch, payload)) = active.next_physical(memory)? {
                     let actual_rows = batch.num_rows();
                     // A zero-column table batch advances physical positions
                     // without decoding any data pages.
@@ -504,6 +622,21 @@ impl Reader {
                     let target = Arc::clone(&bound.schema);
                     let partitions =
                         &prepared.source.collection.files[self.next_file - 1].partitions;
+                    // Only an untouched physical batch may carry its own allocation
+                    // proof across alignment. In particular a prefix can keep a
+                    // much larger allocation alive, even when its offset is zero.
+                    let handoff = if native_query
+                        && source.table.is_none()
+                        && partitions.is_empty()
+                        && prepared.max_rows.is_none()
+                        && rows == actual_rows
+                        && batch.schema_ref() == &target
+                        && let Some(proof) = payload
+                    {
+                        schema::Handoff::PrivateLeased(proof)
+                    } else {
+                        handoff
+                    };
                     let batch = if let Some(table) = &source.table {
                         let mapping = source.files[self.next_file - 1]
                             .table
@@ -547,7 +680,17 @@ impl Reader {
                     if batch.num_rows() == 0 {
                         continue;
                     }
-                    return Ok(Some((batch.retain(prepared.source.clone()), first)));
+                    let ownership = match handoff {
+                        schema::Handoff::PrivateLeased(proof) => {
+                            ArrowOwnershipPolicy::Leased(proof)
+                        }
+                        _ => ArrowOwnershipPolicy::ControlledOwnedReader,
+                    };
+                    return Ok(Some(Decoded {
+                        batch: batch.retain(prepared.source.clone()),
+                        first,
+                        ownership,
+                    }));
                 }
                 if self
                     .active_region
@@ -557,45 +700,35 @@ impl Reader {
                         "decoder did not complete its admitted source extent",
                     ));
                 }
-                // One file reader owns the decoder and its credits across
-                // adjacent or discontiguous selected batches of that file.
-                if let Some(previous) = self.active_region
-                    && let Some(&next) = prepared.row_groups.get(self.next_group)
-                    && self.next_group < self.group_end
-                    && next.file == previous.file
-                    && active.select_region(next.index)?
-                {
-                    self.row_groups_read = self
-                        .row_groups_read
-                        .checked_add(1)
-                        .ok_or_else(|| failed("read group count overflow"))?;
-                    self.next_group += 1;
-                    self.active_region = Some(next);
-                    self.region_rows = 0;
-                    continue;
-                }
-                self.active.take();
             }
-            self.active_region = if matches!(source.format, "parquet" | "orc")
-                || prepared.indexed_file_batches.is_some()
-            {
-                let Some(&region) = prepared
-                    .row_groups
-                    .get(self.next_group)
-                    .filter(|_| self.next_group < self.group_end)
-                else {
+            // Selection advances once per region, including when a decoder can
+            // move between discontiguous regions without reopening its file.
+            let region = if source.regions.held() || prepared.indexed_file_batches.is_some() {
+                let Some(region) = self.next_selected_group(prepared, cancellation)? else {
+                    self.active.take();
                     self.ended = true;
-                    prepared
-                        .source
-                        .validate_generation_controlled(cancellation)?;
+                    source.validate_generation_controlled(cancellation)?;
                     return Ok(None);
                 };
-                self.next_group += 1;
                 Some(region)
             } else {
                 None
             };
             self.region_rows = 0;
+            if let (Some(previous), Some(next), Some(active)) =
+                (self.active_region, region, &mut self.active)
+                && previous.file == next.file
+                && active.select_region(next.index)?
+            {
+                self.row_groups_read = self
+                    .row_groups_read
+                    .checked_add(1)
+                    .ok_or_else(|| failed("read group count overflow"))?;
+                self.active_region = region;
+                continue;
+            }
+            self.active.take();
+            self.active_region = region;
             let file_index = self
                 .active_region
                 .map_or(self.next_file, |region| region.file);
@@ -613,7 +746,7 @@ impl Reader {
                 schema::local_projection(&file.schema, &source.schema, &prepared.projection)
             };
             let input = open(Arc::clone(&file.identity))?;
-            let record_range = if file.text.is_some() || source.format == "avro" {
+            let record_range = if source.regions == super::source::RegionAccess::Records {
                 self.record_range(prepared, &input)?
             } else {
                 None
@@ -621,7 +754,7 @@ impl Reader {
             let target = self
                 .binding
                 .target(prepared, &prepared.projection, memory)?;
-            self.cost = if matches!(source.format, "parquet" | "orc" | "avro") {
+            self.cost = if file.parquet.is_some() || file.orc.is_some() || file.avro.is_some() {
                 let cost = super::batch_work::projected_cost(
                     &file.schema,
                     &projection,
@@ -704,8 +837,7 @@ impl Reader {
                     let mut builder = orc_rust::ArrowReaderBuilder::new_with_metadata(
                         input,
                         Arc::clone(metadata),
-                    )
-                    .with_decoder_memory(decoder::orc_memory(memory, cancellation));
+                    );
                     // A complete projection uses the provider's identity mask.
                     // Otherwise bind names once, including nested root columns.
                     if projection.len() != file.schema.fields().len() {
@@ -719,12 +851,7 @@ impl Reader {
                         );
                         builder = builder.with_projection(mask);
                     }
-                    Decoder::Orc(
-                        builder
-                            .with_batch_size(super::batch_work::MAX_ROWS)
-                            .try_build()
-                            .map_err(|error| decoder::source_error(error.into()))?,
-                    )
+                    Decoder::orc(builder, memory, cancellation)?
                 }
                 "csv" | "tsv" | "json" | "jsonl" => {
                     let text = file
@@ -770,10 +897,6 @@ impl Reader {
         }
     }
 
-    pub(super) fn mark_ended(&mut self) {
-        self.ended = true;
-    }
-
     pub(super) fn report(
         &self,
         prepared: &PreparedColumnarSource,
@@ -783,21 +906,27 @@ impl Reader {
             return Err(failed("source did not reach its declared end"));
         }
         let source = &prepared.source;
-        let physical_leaf_columns = source.files.iter().try_fold(0, |maximum, file| {
-            let projection = if let Some(mapping) = &file.table {
-                mapping.projection(&file.schema, &prepared.projection)?
-            } else {
-                schema::local_projection(&file.schema, &source.schema, &prepared.projection)
-            };
-            Ok::<_, shardloom_core::ShardLoomError>(
-                maximum.max(
-                    projection
-                        .iter()
-                        .map(|&index| schema::physical_leaves(file.schema.field(index).data_type()))
-                        .sum(),
-                ),
-            )
-        })?;
+        let physical_leaf_columns = if source.chunks.is_some() {
+            prepared.projected_chunk_leaves()
+        } else {
+            source.files.iter().try_fold(0, |maximum, file| {
+                let projection = if let Some(mapping) = &file.table {
+                    mapping.projection(&file.schema, &prepared.projection)?
+                } else {
+                    schema::local_projection(&file.schema, &source.schema, &prepared.projection)
+                };
+                Ok::<_, shardloom_core::ShardLoomError>(
+                    maximum.max(
+                        projection
+                            .iter()
+                            .map(|&index| {
+                                schema::physical_leaves(file.schema.field(index).data_type())
+                            })
+                            .sum(),
+                    ),
+                )
+            })?
+        };
         Ok(ColumnarReadReport {
             format: source.format,
             table_snapshot: source
@@ -835,11 +964,11 @@ impl Reader {
             schema_discovery_read_bytes: source.schema_discovery_read_bytes,
             data_read_bytes: metrics.bytes.load(Ordering::Relaxed),
             data_read_requests: metrics.requests.load(Ordering::Relaxed),
-            parquet_selected_chunks: false,
+            parquet_selected_chunks: source.chunks.is_some(),
             key_filter_rows_decoded: 0,
             key_filter_rows_selected: 0,
             payload_rows_decoded: 0,
-            row_groups_pruned: 0,
+            row_groups_pruned: self.row_groups_pruned,
             payload_columns_skipped_row_groups: 0,
             selected_chunk_bytes_read: 0,
             adaptive_decode: self.sizing.report(),

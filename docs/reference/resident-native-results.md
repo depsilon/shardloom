@@ -169,17 +169,30 @@ builds prepare admitted compatibility inputs to Vortex using this transaction's
 cancellation token and native allocation. See the
 [composition contract](../architecture/native-stream-input-composition-2026-10-13.md).
 
-Current source builds accept `output_window_bytes=4194304` on native SQL and
-DataFrame iterators for an explicit two-batch output window. Admission requires
-an actual immutable memory scan or one projection, at most 65,536 rows and
-1–64 Int64 output fields. A composed DataFrame projection can lower to a nested
-plan and remain ineligible. Other plans retain ordinary demand and report
-`columnar_output_window_selected_policy=ordinary_ineligible`; zero keeps ordinary
-demand without requesting the policy. Other values and a nonzero subprocess
-request fail before input demand. Logical acknowledgments never release retained
-payload leases or certify a provisional prefix. See the
-[integration contract](../architecture/native-output-window-integration-2026-10-19.md)
-for source, lifetime and completion boundaries. This is not a package-release claim.
+Native SQL and DataFrame iterators accept `output_window_bytes=4194304`.
+The default of zero keeps ordinary demand. An explicit request lets the
+reader produce the next batch while you consume the previous one. At most
+two batches can await acknowledgment, with up to 2 MiB of referenced
+buffers per batch and 4 MiB in total.
+
+The bound plan must be a scan or a single eligible projection with 1–64 fields.
+
+- Immutable memory supports up to 65,536 rows with Int64 output fields.
+- A single held file needs a verified complete row count above 2,048, direct
+  Boolean or primitive numeric columns and sufficient memory. Physical
+  boundaries can yield short batches. A file extension alone cannot establish
+  eligibility.
+
+Filters, sorting, limits, replay, spill, one-shot producers and nested
+projections keep ordinary demand. The report records
+`columnar_output_window_selected_policy` as `two_batch_window`,
+`ordinary_ineligible` or `ordinary_not_requested`. Other byte values
+and nonzero subprocess requests fail before input demand. Iterate to
+completion to get the final report. Success requires every acknowledgment,
+the exact row total and final source validation. Retaining a batch or a
+slice keeps the backing allocation charged even after acknowledgment.
+See the [original memory contract](../architecture/native-output-window-integration-2026-10-19.md)
+and the [file extension in the source build](../architecture/phased-execution-plan.md#series-3--physical-representation-and-throughput).
 
 The native `with_batch_inputs` callback receives the source URI and its batch
 ordinal, starting at zero independently for each source. The existing

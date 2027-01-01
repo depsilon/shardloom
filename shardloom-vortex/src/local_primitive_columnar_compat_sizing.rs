@@ -30,6 +30,22 @@ pub(super) fn canonical_metadata(
     })
 }
 
+/// Admission must leave the same conversion envelope available at encoder
+/// selection and when an actual Arrow batch is about to be created.
+pub(super) fn required_bytes(
+    buffered: u64,
+    conversion: u64,
+    metadata: u64,
+    overhead: u64,
+) -> Result<u64> {
+    buffered
+        .checked_add(conversion)
+        .and_then(|bytes| bytes.checked_mul(8))
+        .and_then(|bytes| bytes.checked_add(metadata))
+        .and_then(|bytes| bytes.checked_add(overhead))
+        .ok_or_else(|| error("writer admission overflow"))
+}
+
 pub(super) struct ConversionWindow<'a> {
     export: &'a PreparedCompatibilityExport,
     initial: u64,
@@ -42,14 +58,14 @@ pub(super) struct ConversionWindow<'a> {
 impl<'a> ConversionWindow<'a> {
     pub(super) fn new(
         export: &'a PreparedCompatibilityExport,
-        initial: u64,
+        writer: &Writer<'_>,
         source_rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         Ok(Self {
             export,
-            initial,
-            overhead: export.writer_overhead()?,
+            initial: writer.initial,
+            overhead: writer.overhead,
             source_rows,
             schema_bytes: crate::native_payload_schema::schema_bytes(&export.plan.dtype, context)?,
             gather_scratch: crate::local_primitives::native_payload::gather_scratch_per_row(
@@ -60,13 +76,7 @@ impl<'a> ConversionWindow<'a> {
     }
 
     pub(super) fn required(&self, buffered: u64, conversion: u64, metadata: u64) -> Result<u64> {
-        buffered
-            .checked_add(conversion)
-            .and_then(|bytes| bytes.checked_mul(8))
-            .and_then(|bytes| bytes.checked_add(metadata))
-            .and_then(|bytes| bytes.checked_add(self.overhead))
-            .map(|bytes| bytes.max(self.initial))
-            .ok_or_else(|| error("writer admission overflow"))
+        Ok(required_bytes(buffered, conversion, metadata, self.overhead)?.max(self.initial))
     }
 
     #[allow(clippy::too_many_arguments)] // All inputs identify the one retained writer envelope.
@@ -156,9 +166,7 @@ impl<'a> ConversionWindow<'a> {
         rows: usize,
         width: u64,
     ) -> Result<WorkCost> {
-        let metadata = self
-            .export
-            .footer_metadata(writer.pending_units(batches, rows)?)?;
+        let metadata = self.export.footer_metadata(writer, batches, rows)?;
         let conversion = width
             .checked_mul(usize_to_u64(rows)?)
             .ok_or_else(|| error("conversion estimate overflow"))?;

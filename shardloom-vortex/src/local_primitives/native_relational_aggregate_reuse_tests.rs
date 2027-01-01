@@ -117,6 +117,268 @@ fn aggregate_reuse_scalar_count_uses_checked_batch_addition_without_row_sized_st
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+fn encoded_measure(function: Function) -> Measure {
+    let output = match function {
+        Function::Count => DType::Primitive(PType::U64, Nullability::NonNullable),
+        Function::Min | Function::Max => DType::Primitive(PType::I64, Nullability::Nullable),
+        _ => DType::Primitive(PType::F64, Nullability::Nullable),
+    };
+    let mut next = measure(function, Some("n"), output);
+    next.input_ptype = Some(PType::I64);
+    next
+}
+
+#[test]
+fn encoded_integer_sharing_stops_at_filter_and_preserves_first_error() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let mut count = encoded_measure(Function::Count);
+    count.filter_column = Some("keep".into());
+    let binding = spec(vec![
+        encoded_measure(Function::Max),
+        encoded_measure(Function::Count),
+        encoded_measure(Function::Min),
+        count,
+    ]);
+    let input = |last| {
+        let values = DictArray::try_new(
+            PrimitiveArray::from_iter([0_u8, 1, 1, last]).into_array(),
+            PrimitiveArray::from_iter([5_i64, -9]).into_array(),
+        )
+        .unwrap()
+        .into_array();
+        StructArray::new(
+            FieldNames::from(["n", "keep"]),
+            vec![
+                values,
+                BoolArray::from_iter([true, false, false, true]).into_array(),
+            ],
+            4,
+            Validity::NonNullable,
+        )
+        .into_array()
+    };
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut aggregate = Program::new(binding).start(context.memory())?;
+            let credited = pool.snapshot().reserved_bytes;
+            aggregate.states.values[1].count = u64::MAX - 3;
+            // A bad final code fails MAX before the later COUNT can overflow.
+            let bad = aggregate.consume(&input(2), context, 2).unwrap_err();
+            assert!(bad.to_string().contains("dictionary code"), "{bad}");
+            assert_eq!(aggregate.states.values[0].extreme, None);
+            assert_eq!(aggregate.states.values[0].count, 0);
+            assert_eq!(pool.snapshot().reserved_bytes, credited);
+            // Once the codes are valid the failing measure still owns its
+            // position. Do not publish a later MIN or the filtered population.
+            let batch = input(0);
+            let overflow = aggregate.consume(&batch, context, 2).unwrap_err();
+            assert!(
+                overflow.to_string().contains("aggregate count overflow"),
+                "{overflow}"
+            );
+            assert_eq!(aggregate.states.values[0].count, 4);
+            assert_eq!(aggregate.states.values[1].count, u64::MAX - 3);
+            assert_eq!(aggregate.states.values[2].extreme, None);
+            assert_eq!(aggregate.states.values[3].count, 0);
+            aggregate.states.values[1].count = 0;
+            aggregate.consume(&batch, context, 2)?;
+            assert_eq!(aggregate.states.values[1].count, 4);
+            assert_eq!(
+                aggregate.states.values[2].extreme,
+                Some(Cell::NegativeInteger(-9))
+            );
+            assert_eq!(aggregate.states.values[3].count, 2);
+            assert_eq!(pool.snapshot().reserved_bytes, credited);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn encoded_integer_consumes_only_visible_native_runs_for_all_scalar_measures() {
+    use vortex::encodings::runend::RunEnd;
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let plan = Program::new(spec(
+        [
+            Function::Sum,
+            Function::Min,
+            Function::Max,
+            Function::Count,
+            Function::Avg,
+        ]
+        .into_iter()
+        .map(encoded_measure)
+        .collect(),
+    ));
+    let values = PrimitiveArray::from_option_iter([
+        Some(-99_i64),
+        Some(i64::MIN),
+        None,
+        Some(i64::MAX),
+        Some(88),
+    ])
+    .into_array();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            for ends in [
+                PrimitiveArray::from_iter([2_u8, 5, 10, 16, 22]).into_array(),
+                PrimitiveArray::from_iter([2_u16, 5, 10, 16, 22]).into_array(),
+                PrimitiveArray::from_iter([2_u32, 5, 10, 16, 22]).into_array(),
+                PrimitiveArray::from_iter([2_u64, 5, 10, 16, 22]).into_array(),
+            ] {
+                let column =
+                    RunEnd::try_new_offset_length(ends, values.clone(), 2, 12, &mut execution)
+                        .unwrap()
+                        .into_array();
+                let batch = StructArray::new(
+                    FieldNames::from(["n"]),
+                    vec![column],
+                    12,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                let mut aggregate = plan.start(context.memory())?;
+                let credited = pool.snapshot().reserved_bytes;
+                #[cfg(debug_assertions)]
+                let observer = super::super::native_relational_observation::Session::start();
+                aggregate.consume(&batch, context, 2)?;
+                #[cfg(debug_assertions)]
+                {
+                    let stats = observer.finish();
+                    assert_eq!(
+                        (stats.encoded_integer_rows, stats.encoded_integer_values),
+                        (12, 7)
+                    );
+                    assert_eq!(stats.aggregate_value_preparations, 0);
+                }
+                let states = &aggregate.states.values;
+                assert_eq!(aggregate.canonical_slot(4), 0);
+                assert!(states[..4].iter().all(|state| state.count == 7));
+                assert_eq!(states[1].extreme, Some(Cell::NegativeInteger(i64::MIN)));
+                assert_eq!(
+                    states[2].extreme,
+                    Some(Cell::NonnegativeInteger(i64::MAX as u64))
+                );
+                let NumericAggregateSum::ExactInteger(total) = states[0].sum else {
+                    panic!("expected exact run total")
+                };
+                assert_eq!(total.into_i128(), i128::from(i64::MAX) - 3);
+                assert_eq!(pool.snapshot().reserved_bytes, credited);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn encoded_integer_shares_referenced_bounds_and_totals_until_the_input_changes() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let binding = spec(
+        [
+            Function::Max,
+            Function::Min,
+            Function::Sum,
+            Function::Count,
+            Function::Avg,
+        ]
+        .into_iter()
+        .map(encoded_measure)
+        .collect(),
+    );
+    let plan = Program::new(binding);
+    let input = |column: ArrayRef| {
+        let len = column.len();
+        StructArray::new(
+            FieldNames::from(["n"]),
+            vec![column],
+            len,
+            Validity::NonNullable,
+        )
+        .into_array()
+    };
+    let coded = |a, b| {
+        let labels = PrimitiveArray::from_option_iter([
+            Some(a),
+            None,
+            Some(b),
+            Some(a),
+            Some(i64::MAX),
+            Some(i64::MIN),
+        ])
+        .into_array();
+        let codes = PrimitiveArray::from_option_iter([
+            Some(4u16),
+            Some(3),
+            Some(1),
+            None,
+            Some(2),
+            Some(0),
+            Some(5),
+        ])
+        .into_array();
+        DictArray::try_new(codes, labels)
+            .unwrap()
+            .into_array()
+            .slice(1..6)
+            .unwrap()
+    };
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut aggregate = plan.start(context.memory())?;
+            let credited = pool.snapshot().reserved_bytes;
+            #[cfg(debug_assertions)]
+            let observer = super::super::native_relational_observation::Session::start();
+            for column in [
+                coded(7, -3),
+                coded(-25, 19),
+                ConstantArray::new(Scalar::from(11_i64), 1030).into_array(),
+                ConstantArray::new(
+                    Scalar::null(DType::Primitive(PType::I64, Nullability::Nullable)),
+                    3,
+                )
+                .into_array(),
+            ] {
+                aggregate.consume(&input(column), context, 128)?;
+            }
+            #[cfg(debug_assertions)]
+            {
+                let actual = observer.finish();
+                assert_eq!(actual.encoded_integer_rows, 1043);
+                assert_eq!(actual.encoded_integer_values, 1036);
+                assert_eq!(actual.aggregate_value_preparations, 0);
+            }
+            assert_eq!(
+                aggregate.states.values[0].extreme,
+                Some(Cell::NonnegativeInteger(19))
+            );
+            assert_eq!(
+                aggregate.states.values[1].extreme,
+                Some(Cell::NegativeInteger(-25))
+            );
+            for i in 0..4 {
+                assert_eq!(aggregate.states.values[i].count, 1036);
+            }
+            assert_eq!(aggregate.canonical_slot(4), 2);
+            let NumericAggregateSum::ExactInteger(total) = aggregate.states.values[2].sum else {
+                panic!("missing exact total")
+            };
+            assert_eq!(total.into_i128(), 11310);
+            assert_eq!(pool.snapshot().reserved_bytes, credited);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn scalar_column_count_uses_native_validity_cardinality_across_encodings() {
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();

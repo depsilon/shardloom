@@ -1,9 +1,8 @@
 //! Held ORC metadata supplies exact totals and conservative early stripe exclusion.
 //! ORC remains a codec: residual evaluation belongs to native operators.
 
-use super::{
-    LocalColumnarSource, OwnedLocalRead, PredicateExpr, Result, SourceGroup, failed, statistics,
-};
+use super::{OwnedLocalRead, Result, failed};
+use crate::native_work_sizing::ReaderCost;
 use arrow_schema::{DataType, Schema};
 use orc_rust::{
     reader::metadata::FileMetadata,
@@ -43,58 +42,6 @@ fn source_error(error: orc_rust::error::OrcError) -> ShardLoomError {
     super::generic::decoder::source_error(error.into())
 }
 
-pub(super) fn prepare_groups(
-    source: &LocalColumnarSource,
-    max_rows: Option<u64>,
-    predicates: &[Option<PredicateExpr>],
-    cancellation: &CancellationToken,
-) -> Result<Vec<SourceGroup>> {
-    let mut groups = Vec::new();
-    let mut source_rows = 0_u64;
-    'files: for (file_index, file) in source.files.iter().enumerate() {
-        let metadata = file
-            .orc
-            .as_ref()
-            .ok_or_else(|| failed("ORC metadata owner missing"))?;
-        let partitions = &source.collection.files[file_index].partitions;
-        for (index, stripe) in metadata.stripe_metadatas().iter().enumerate() {
-            cancellation.check()?;
-            if max_rows.is_some_and(|limit| source_rows >= limit) {
-                break 'files;
-            }
-            let first_row = source_rows;
-            let rows = stripe.number_of_rows();
-            source_rows = source_rows
-                .checked_add(rows)
-                .ok_or_else(|| failed("source row count overflow"))?;
-            if predicates.is_empty()
-                || predicates.iter().any(|predicate| {
-                    predicate.as_ref().is_none_or(|predicate| {
-                        !excluded(
-                            metadata,
-                            index,
-                            predicate,
-                            &file.schema,
-                            &source.schema,
-                            partitions,
-                        )
-                    })
-                })
-            {
-                groups.try_reserve(1).map_err(failed)?;
-                groups.push(SourceGroup {
-                    file: file_index,
-                    index,
-                    first_row,
-                    rows,
-                });
-            }
-        }
-    }
-    cancellation.check()?;
-    Ok(groups)
-}
-
 /// Estimate a reader's largest surviving stripe plus one decoded batch.
 /// Stream selection happens inside the provider. Charge the entire physical
 /// stripe here, including indexes and footer, without reading it to plan.
@@ -102,9 +49,9 @@ pub(super) fn prepare_groups(
 pub(super) fn range_workspace(
     prepared: &super::PreparedColumnarSource,
     cancellation: &CancellationToken,
-) -> Result<u64> {
+) -> Result<ReaderCost> {
     let source = &prepared.source;
-    let mut peak = 0;
+    let mut peak = super::batch_work::RegionCosts::default();
     for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
         let index = groups[0].file;
         let file = &source.files[index];
@@ -112,83 +59,62 @@ pub(super) fn range_workspace(
             .orc
             .as_ref()
             .ok_or_else(|| failed("ORC metadata owner missing"))?;
-        // A projected file and the aligned result can differ under union
-        // by name or Hive partitions. Include both schema widths.
-        let Ok(cost) = super::batch_work::cost(
+        let fixed = super::batch_work::fixed_projection(prepared, index);
+        let cost = if let Some(cost) = fixed {
+            cost
+        } else if let Ok(cost) = super::batch_work::cost(
             &file.schema,
             &source.schema,
             &source.collection.files[index].partitions,
-        ) else {
-            // Unselected fields can exceed the estimator's depth or width
-            // limits. Decline extra workers and price the real projection
-            // when opening the ordered reader.
+        ) {
+            cost
+        } else {
             cancellation.check()?;
-            return Ok(u64::MAX);
+            return Ok(u64::MAX.into());
         };
         for group in groups {
             cancellation.check()?;
             let stripe = &metadata.stripe_metadatas()[group.index];
-            let rows = group.rows.min(super::batch_work::MAX_ROWS as u64);
             let bytes = stripe
                 .data_length()
                 .saturating_add(stripe.index_length())
-                .saturating_add(stripe.footer_length())
-                .saturating_add(cost.fixed_bytes)
-                .saturating_add(rows.saturating_mul(cost.bytes_per_unit));
-            peak = peak.max(bytes);
+                .saturating_add(stripe.footer_length());
+            if fixed.is_some() {
+                peak.include(bytes, cost, group.rows);
+            } else {
+                // Unproven retention keeps the entire old envelope per owner.
+                let rows = group.rows.min(super::batch_work::MAX_ROWS as u64);
+                peak.opaque(
+                    bytes
+                        .saturating_add(cost.fixed_bytes)
+                        .saturating_add(rows.saturating_mul(cost.bytes_per_unit)),
+                );
+            }
         }
     }
-    Ok(peak)
+    Ok(peak.finish())
 }
 
-fn excluded(
+pub(super) fn stripe_stats(
     metadata: &FileMetadata,
     index: usize,
-    predicate: &PredicateExpr,
     physical: &Schema,
-    logical: &Schema,
-    partitions: &[(String, Option<String>)],
-) -> bool {
-    match predicate {
-        PredicateExpr::AlwaysFalse => return true,
-        PredicateExpr::And(children) => {
-            return children
-                .iter()
-                .any(|child| excluded(metadata, index, child, physical, logical, partitions));
-        }
-        _ => {}
-    }
-    let Some(column) = predicate.column() else {
-        return false;
-    };
-    let stripe = &metadata.stripe_metadatas()[index];
-    let rows = stripe.number_of_rows();
-    if let Some(stats) =
-        statistics::mapped_stats(column.as_str(), physical, logical, partitions, rows)
-    {
-        return statistics::excluded_by_stats(predicate, &stats);
-    }
-    let Some(field) = metadata
+    name: &str,
+) -> Option<SegmentStats> {
+    let stripe = metadata.stripe_metadatas().get(index)?;
+    let field = metadata
         .root_data_type()
         .children()
         .iter()
-        .find(|field| field.name() == column.as_str())
-    else {
-        return false;
-    };
-    let Some(stats) = stripe
+        .find(|field| field.name() == name)?;
+    let stats = stripe
         .column_statistics()
-        .get(field.data_type().column_index())
-    else {
-        return false;
-    };
-    let Ok(physical) = physical.field_with_name(column.as_str()) else {
-        return false;
-    };
-    let Some(stats) = primitive_stats(stats, rows, physical.data_type()) else {
-        return false;
-    };
-    statistics::excluded_by_stats(predicate, &stats)
+        .get(field.data_type().column_index())?;
+    primitive_stats(
+        stats,
+        stripe.number_of_rows(),
+        physical.field_with_name(name).ok()?.data_type(),
+    )
 }
 
 /// A file total alone cannot prove agreement across physical stripes.

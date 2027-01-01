@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Shared decisions on the numeric values already held by a writer.
+//! A provider can lower an unfavorable dictionary to its own representation.
+//! No compressed input is decoded to make this optional decision.
+
+use std::hash::{BuildHasher as _, Hash};
+#[cfg(not(feature = "vortex-local-primitives"))]
+use vortex::array::arrays::{Decimal, decimal::DecimalArrayExt as _};
+#[cfg(feature = "vortex-write")]
+use vortex::array::validity::Validity;
+use vortex::array::{
+    ArrayRef,
+    arrays::{Slice, slice::SliceArraySlotsExt as _},
+    dtype::DecimalType,
+};
+use vortex::array::{arrays::Primitive, match_each_integer_ptype};
+use vortex::error::VortexResult;
+
+/// Dictionary probes see a complete sample chosen by the native writer.
+/// A persisted file choice binds at the first validated batch and can use
+/// only a bounded prefix. It never establishes facts for subsequent rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    #[cfg(feature = "vortex-write")]
+    CompleteProbe,
+    #[cfg(all(
+        feature = "universal-format-io",
+        feature = "vortex-local-primitives",
+        unix
+    ))]
+    FirstBatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Objective {
+    Existing,
+    /// More than half the supplied values are distinct in the probe.
+    #[cfg(feature = "vortex-write")]
+    AvoidDictionary,
+    /// A dense prefix fits in a small, exactly observed dictionary.
+    #[cfg(all(
+        feature = "universal-format-io",
+        feature = "vortex-local-primitives",
+        unix
+    ))]
+    PreferDictionary,
+    /// More than half are distinct across the prefix and its component
+    /// windows. At least two high bytes are cheap sign extension.
+    #[cfg(all(
+        feature = "universal-format-io",
+        feature = "vortex-local-primitives",
+        unix
+    ))]
+    SeparateBytes,
+}
+
+const BITS: usize = 8192;
+
+/// One KiB on the stack. Collisions only weaken the bound. Nothing about
+/// source uniqueness, constraints or future populations follows from it.
+struct Occupancy {
+    bits: [u64; BITS / 64],
+    distinct: usize,
+}
+
+impl Occupancy {
+    fn new() -> Self {
+        Self {
+            bits: [0; BITS / 64],
+            distinct: 0,
+        }
+    }
+
+    fn observe<T: Hash>(&mut self, value: T) {
+        let [a, b, ..] = rustc_hash::FxBuildHasher.hash_one(value).to_le_bytes();
+        let index = usize::from(u16::from_le_bytes([a, b])) & (BITS - 1);
+        let word = &mut self.bits[index / 64];
+        let bit = 1_u64 << (index % 64);
+        self.distinct += usize::from(*word & bit == 0);
+        *word |= bit;
+    }
+}
+
+#[cfg(feature = "vortex-write")]
+fn dictionary_objective(valid: usize, distinct_lower_bound: usize) -> Objective {
+    if distinct_lower_bound > valid / 2 {
+        Objective::AvoidDictionary
+    } else {
+        Objective::Existing
+    }
+}
+
+#[cfg(feature = "vortex-write")]
+pub(crate) fn more_than_half_distinct<T: Hash>(values: &[T]) -> bool {
+    if !(64..=BITS).contains(&values.len()) {
+        return false;
+    }
+    let mut occupied = Occupancy::new();
+    for value in values {
+        occupied.observe(value);
+        if dictionary_objective(values.len(), occupied.distinct) == Objective::AvoidDictionary {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(all(
+    feature = "universal-format-io",
+    feature = "vortex-local-primitives",
+    unix
+))]
+mod prefix;
+#[cfg(all(
+    feature = "universal-format-io",
+    feature = "vortex-local-primitives",
+    unix
+))]
+#[cfg(feature = "vortex-write")]
+pub(crate) use prefix::{ReplayProfile, ReplaySamples};
+
+// One dispatch per physical leaf. No owned array or per-value virtual call.
+trait NumericVisitor {
+    fn observe<T: Copy + Hash + Into<i128>>(
+        &mut self,
+        values: &[T],
+        origin: usize,
+        leaf: &ArrayRef,
+    ) -> VortexResult<bool>;
+}
+
+#[cfg(feature = "vortex-write")]
+struct CompleteProbe;
+
+#[cfg(feature = "vortex-write")]
+impl NumericVisitor for CompleteProbe {
+    fn observe<T: Copy + Hash + Into<i128>>(
+        &mut self,
+        values: &[T],
+        _origin: usize,
+        leaf: &ArrayRef,
+    ) -> VortexResult<bool> {
+        Ok(
+            matches!(leaf.validity()?, Validity::AllValid | Validity::NonNullable)
+                && more_than_half_distinct(values),
+        )
+    }
+}
+
+pub(crate) fn numeric_objective(chunk: &ArrayRef, scope: Scope) -> VortexResult<Objective> {
+    match scope {
+        #[cfg(all(
+            feature = "universal-format-io",
+            feature = "vortex-local-primitives",
+            unix
+        ))]
+        Scope::FirstBatch => {
+            if chunk.len() >= 512 {
+                let mut sample = prefix::Sample::new(chunk.len());
+                if visit(chunk, &mut sample)? {
+                    return Ok(sample.facts().objective());
+                }
+            }
+            Ok(Objective::Existing)
+        }
+        #[cfg(feature = "vortex-write")]
+        Scope::CompleteProbe => Ok(if visit(chunk, &mut CompleteProbe)? {
+            Objective::AvoidDictionary
+        } else {
+            Objective::Existing
+        }),
+    }
+}
+
+/// Borrow the exact held range at its physical width. Never expand an
+/// encoded array or narrow a coefficient to select a writer strategy.
+fn visit(chunk: &ArrayRef, visitor: &mut impl NumericVisitor) -> VortexResult<bool> {
+    if !chunk.is_host() {
+        return Ok(false);
+    }
+    let (leaf, range) = chunk.as_opt::<Slice>().map_or_else(
+        || (chunk, 0..chunk.len()),
+        |slice| (slice.child(), slice.slice_range().clone()),
+    );
+    if let Some(array) = leaf.as_opt::<Primitive>()
+        && array.data().ptype().is_int()
+    {
+        return match_each_integer_ptype!(array.data().ptype(), |P| {
+            visitor.observe(&array.as_slice::<P>()[range.clone()], range.start, leaf)
+        });
+    }
+    #[cfg(feature = "vortex-local-primitives")]
+    let Some(decimal) = crate::native_provider_memory::decimal::Leaf::bind(leaf).filter(|d| {
+        d.buffer_handle().as_host_opt().is_some_and(|bytes| {
+            leaf.len().checked_mul(d.values_type().byte_width()) == Some(bytes.len())
+        })
+    }) else {
+        return Ok(false);
+    };
+    #[cfg(not(feature = "vortex-local-primitives"))]
+    let Some(decimal) = leaf.as_opt::<Decimal>() else {
+        return Ok(false);
+    };
+    match decimal.values_type() {
+        DecimalType::I8 => {
+            visitor.observe(&decimal.buffer::<i8>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I16 => {
+            visitor.observe(&decimal.buffer::<i16>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I32 => {
+            visitor.observe(&decimal.buffer::<i32>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I64 => {
+            visitor.observe(&decimal.buffer::<i64>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I128 => {
+            visitor.observe(&decimal.buffer::<i128>()[range.clone()], range.start, leaf)
+        }
+        DecimalType::I256 => Ok(false),
+    }
+}
+
+/// The writer binds on the caller and can run the compressor on a worker.
+/// Carry that invocation's witness into the closure, never a global counter.
+#[cfg(all(test, feature = "vortex-write"))]
+pub(crate) mod observation {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    thread_local! {
+        static WITNESS: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn capture() -> Option<Arc<AtomicBool>> {
+        WITNESS.with_borrow(Clone::clone)
+    }
+
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(crate) fn require_dictionary_omission<T>(write: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                WITNESS.replace(None);
+            }
+        }
+        let witness = Arc::new(AtomicBool::new(false));
+        WITNESS.replace(Some(witness.clone()));
+        let _reset = Reset;
+        let output = write();
+        assert!(
+            witness.load(std::sync::atomic::Ordering::Relaxed),
+            "no eligible numeric writer avoided its dictionary"
+        );
+        output
+    }
+}

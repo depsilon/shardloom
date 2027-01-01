@@ -27,6 +27,43 @@ enum Output {
     Multiple,
 }
 
+/// Physical signed owners use the same tagged integer hash as `KeyColumn`.
+/// Wider, segmented, or fallible representations keep the ordinary probe.
+struct SignedKeys<'a> {
+    first: IntegerKey<'a>,
+    second: Option<IntegerKey<'a>>,
+}
+
+impl<'a> SignedKeys<'a> {
+    fn bind(left: &'a impl ProbeRows, arity: usize) -> Option<Self> {
+        let (first, second) = left.probe_pair()?;
+        if arity != 1 + usize::from(second.is_some()) {
+            return None;
+        }
+        // A failed optional shape proof must leave validation and its first
+        // error to the original, ordered lookup.
+        let bind = |view| IntegerKey::from_view(view, left.len()).ok().flatten();
+        Some(Self {
+            first: bind(first)?,
+            second: match second {
+                Some(view) => Some(bind(view)?),
+                None => None,
+            },
+        })
+    }
+
+    fn hash(&self, row: usize) -> Option<u64> {
+        use super::super::native_relational_keys::hash_integer;
+        use std::hash::Hasher as _;
+        let mut hash = rustc_hash::FxHasher::default();
+        hash_integer(i128::from(self.first.value(row)?), &mut hash);
+        if let Some(second) = &self.second {
+            hash_integer(i128::from(second.value(row)?), &mut hash);
+        }
+        Some(hash.finish())
+    }
+}
+
 impl Join<'_> {
     fn probe_output(&self, probe_only: bool) -> Output {
         if probe_only || self.spec.short_circuit() {
@@ -123,6 +160,48 @@ impl Join<'_> {
                 };
                 apply(row, entry)
             });
+        }
+        self.consume_index(left, rows, context, apply)
+    }
+
+    // Real prefix matches pay for admission. Every row is consumed exactly
+    // once, even when a dense prefix gives way to misses or a short tail.
+    fn consume_index(
+        &self,
+        left: &impl ProbeRows,
+        mut rows: Range<usize>,
+        context: &NativeExecutionContext<'_>,
+        mut apply: impl FnMut(usize, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
+        const SAMPLE: usize = 64;
+        const WINDOW: usize = 16;
+        if rows.len() >= SAMPLE * 4
+            && self.build_finished
+            && self.summary.is_none()
+            && self.spec.unique_inner(&self.index)
+            && let Some(index) = self.index.independent_probes()
+            && let Some(keys) = SignedKeys::bind(left, self.spec.left_keys.len())
+        {
+            let mut hits = 0;
+            let split = rows.start + SAMPLE;
+            visit_rows(rows.start..split, context, |row| {
+                let entry = self.lookup(left, row, context)?;
+                hits += usize::from(entry.is_some());
+                apply(row, entry)
+            })?;
+            rows.start = split;
+            if hits >= SAMPLE * 7 / 8 {
+                return index.visit::<WINDOW>(
+                    rows,
+                    context.cancellation(),
+                    |row| keys.hash(row),
+                    |row, right| {
+                        let (batch, local) = self.right.locate_batch(right)?;
+                        left.equal_batch(row, batch, local, false)
+                    },
+                    apply,
+                );
+            }
         }
         visit_rows(rows, context, |row| {
             apply(row, self.lookup(left, row, context)?)

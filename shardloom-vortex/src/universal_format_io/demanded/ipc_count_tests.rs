@@ -45,11 +45,19 @@ fn native_owned_ipc_count_proves_only_headers_across_grants_and_reuse() {
             &token,
         )
         .unwrap();
+        assert_eq!(
+            source.regions,
+            crate::universal_format_io::demanded::source::RegionAccess::Indexed(2)
+        );
         let adapter = &source;
         assert_eq!(adapter.row_count_hint(&token).unwrap(), None);
         let full = source
             .prepare(&SourceDemand::default(), &session, &token)
             .unwrap();
+        assert!(!full.has_bound_regions());
+        assert_eq!(full.bound_extent(), None);
+        assert!(!full.can_stage_payload());
+        assert!(full.supports_ordered_replay());
         let prefix = source
             .prepare(
                 &SourceDemand {
@@ -157,7 +165,10 @@ fn native_owned_ipc_count_declines_dictionary_and_stream_before_reader_admission
         let pool = session.shared_memory_pool();
         let token = CancellationToken::default();
         let source = LocalColumnarSource::admit(&fixture.0, "arrow-ipc", &pool, &token).unwrap();
-        assert_eq!(file_batch_count(&source.files), None);
+        assert_eq!(
+            source.regions,
+            crate::universal_format_io::demanded::source::RegionAccess::Sequential
+        );
         let prepared = source
             .prepare(&SourceDemand::default(), &session, &token)
             .unwrap();

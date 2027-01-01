@@ -948,6 +948,13 @@ impl ResidentVortexSession {
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    pub(crate) fn invalidate_columnar_generation(&self, source: &SourceIdentity) {
+        if let Some(store) = self.0.source_segments.columnar_coverage() {
+            store.invalidate(source);
+        }
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
     pub(crate) fn register_discovery(
         &self,
         source: &Arc<SourceIdentity>,
@@ -1162,6 +1169,20 @@ impl PreparedVortexSource {
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn has_file_generation(&self) -> bool {
         self.0.identity.is_some()
+    }
+
+    /// Offer overlap only for one immutable file and its own generation.
+    /// Explicit preparations have additional publication dependencies.
+    #[cfg(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        feature = "universal-format-io",
+        unix
+    ))]
+    pub(crate) fn complete_output_rows(&self) -> Option<usize> {
+        (self.has_file_generation() && self.0.preparation.is_none())
+            .then(|| usize::try_from(self.file().row_count()).ok())
+            .flatten()
     }
 
     /// Retain explicit compatibility preparation generations on this native owner.

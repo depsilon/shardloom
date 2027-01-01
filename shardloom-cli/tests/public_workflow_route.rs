@@ -556,6 +556,14 @@ mod columnar_compatibility {
                 );
                 if format == "parquet" {
                     assert!(number(&envelope, "max_observed_parquet_in_progress_bytes") > 0);
+                    assert_eq!(number(&envelope, "parquet_physical_columns"), 3);
+                    assert_eq!(number(&envelope, "parquet_dictionary_columns"), 3);
+                    assert_eq!(number(&envelope, "parquet_byte_stream_split_columns"), 0);
+                    assert!((1024..=65_536).contains(&number(&envelope, "parquet_page_bytes")));
+                    assert!(
+                        number(&envelope, "parquet_encoder_reserved_bytes")
+                            <= number(&envelope, "writer_reserved_bytes")
+                    );
                 } else {
                     assert_eq!(
                         number(&envelope, "max_observed_parquet_in_progress_bytes"),

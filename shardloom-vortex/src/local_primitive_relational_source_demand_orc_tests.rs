@@ -181,6 +181,60 @@ fn orc_source_demand_missing_stats_retain_stripes_and_exact_stats_skip_before_op
 }
 
 #[test]
+fn runtime_regions_use_only_the_current_held_statistics() -> Result<()> {
+    use shardloom_plan::SourceDemand;
+    let token = CancellationToken::default();
+    for statistics in [false, true] {
+        let orc = Fixture::new(16, statistics);
+        let parquet = ParquetFixture::with_batch(
+            ParquetFixture::batch(),
+            if statistics {
+                EnabledStatistics::Chunk
+            } else {
+                EnabledStatistics::None
+            },
+        );
+        for (path, format) in [(&orc.path, "orc"), (&parquet.path(), "parquet")] {
+            let session = crate::resident_session::ResidentVortexSession::new(32 << 20, 1)?;
+            let pool = session.shared_memory_pool();
+            let local = LocalColumnarSource::admit(path, format, &pool, &token)?;
+            let source = local.prepare(&SourceDemand::default(), &session, &token)?;
+            for (from, to, key) in [(0, 4, 5), (1, 4, 1), (0, 4, 15)] {
+                session.with_native_execution_context(&token, |ctx| {
+                    let mut reader = source.open_row_group_range(
+                        from..to,
+                        Some(equal("n", key)),
+                        false,
+                        true,
+                        ctx,
+                    )?;
+                    let mut delivered = Vec::new();
+                    while let Some((batch, first)) = reader.next_native_located(&session, ctx)? {
+                        delivered.extend(first..first + batch.row_count() as u64);
+                    }
+                    let expected = (from as u64 * 4..to as u64 * 4)
+                        .filter(|i| !statistics || i / 4 == u64::try_from(key).unwrap() / 4)
+                        .collect::<Vec<_>>();
+                    assert_eq!(delivered, expected, "{format}, statistics={statistics}");
+                    let report = reader.report()?;
+                    assert_eq!(
+                        report.row_groups_pruned,
+                        (to - from - expected.len() / 4) as u64
+                    );
+                    if expected.is_empty() {
+                        assert_eq!((report.row_groups_read, report.data_read_bytes), (0, 0));
+                    }
+                    Ok(())
+                })?;
+            }
+            drop((source, local, session));
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn orc_source_demand_shared_consumers_union_stripes_and_prefix_has_exact_end() {
     let fixture = Fixture::new(16, true);
     let plan = VortexRelationalPlan::Set(Box::new(VortexRelationalSet {

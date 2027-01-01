@@ -8,6 +8,46 @@ use shardloom_exec::adaptive_work::{
 };
 use vortex::array::dtype::DType;
 
+/// Extra bytes for a live reader and each simultaneously held batch.
+/// Keep a combined estimate per owner unless the provider can distinguish
+/// cursor storage from batches that outlive its next read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReaderCost {
+    Combined(u64),
+    #[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
+    Separate {
+        cursor: u64,
+        batch: u64,
+    },
+}
+
+impl ReaderCost {
+    pub(crate) fn live(self, owners: u64) -> u64 {
+        match self {
+            Self::Combined(bytes) => bytes.saturating_mul(owners),
+            #[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
+            Self::Separate { cursor, batch } => cursor.saturating_add(batch.saturating_mul(owners)),
+        }
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(crate) fn with_minimum_batch(self, bytes: u64) -> Self {
+        match self {
+            Self::Combined(batch) => Self::Combined(batch.max(bytes)),
+            Self::Separate { cursor, batch } => Self::Separate {
+                cursor,
+                batch: batch.max(bytes),
+            },
+        }
+    }
+}
+
+impl From<u64> for ReaderCost {
+    fn from(batch: u64) -> Self {
+        Self::Combined(batch)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
     Scan,

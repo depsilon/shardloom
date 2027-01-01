@@ -2,18 +2,12 @@
 
 use super::super::{DType, Nullability, ReservedVec, batch_input, replay};
 use super::{
-    ArrayRef, CancellationToken, ExecutedVortexRelational, NativeExecutionContext,
-    PreparedVortexRelational, Result, VortexLocalPrimitiveRowExportFormat,
-    VortexLocalPrimitiveRowExportReport, failed, vortex_error,
+    CancellationToken, ExecutedVortexRelational, PreparedVortexRelational, Result,
+    VortexLocalPrimitiveRowExportFormat, VortexLocalPrimitiveRowExportReport, failed, vortex_error,
 };
 use crate::local_primitives::{completed_result, output_fanout};
 use shardloom_core::native_io_decisions::NativeIoCapabilityDecisions;
 use std::{cell::RefCell, path::PathBuf};
-
-// Replay merging overlaps the producing operator's final reader. Bound both
-// the producer handoff and stored replay blocks before that overlap, rather
-// than slicing a larger block only when an output adapter consumes it.
-const OUTPUT_REPLAY_ROWS: usize = 256;
 
 /// Native result retention used only when one execution feeds several writers.
 /// Buffer bytes count copied native buffers, not capacity, decoded bytes or RSS.
@@ -151,87 +145,81 @@ impl PreparedVortexRelational {
             ));
         }
         let sampling_call = self.begin_sampling_call()?;
-        let (mut execution, (staged, mut replay)) = self.session.with_sources_execution(
-            &self.sources, cancellation, |context| {
-                self.with_bound_root(context, input, |root, metrics| {
-                    let (_declaration_metadata, request) = self.writer_request(root, context)?;
-                    let dtype = DType::struct_(root.fields.clone(), Nullability::NonNullable);
-                    let receipt = std::sync::Arc::new(
-                        crate::local_primitives::collect::serialize_result_schema(&dtype, context)?,
-                    );
-                    let mut writers = ReservedVec::new(context.memory())?;
-                    for (_, format) in targets {
-                        writers.push(completed_result::prepare_stream(
-                            self.writer_plan(root)?, &request, *format, self.policy, cancellation,
-                        )?)?;
-                    }
-                    let schema = replay::Schema::new(&dtype, context)?;
-                    let recorder = RefCell::new(Some(replay::Recorder::with_batch_rows(
-                        &schema, metrics, context, OUTPUT_REPLAY_ROWS,
-                    )?));
-                    let copied = RefCell::new(replay::CopyStats::default());
-                    let (execution, completed) = self.consume_bound_with_completion(
-                        root, context, metrics, OUTPUT_REPLAY_ROWS,
-                        &mut |array| {
-                            recorder.try_borrow_mut().map_err(|_| failed("output replay is active"))?
-                                .as_mut().ok_or_else(|| failed("output replay is already complete"))?
-                                .build(&array, &mut copied.borrow_mut(), context)
-                        },
-                        || {
-                            let replay = recorder.try_borrow_mut().map_err(|_| failed("output replay is active"))?
-                                .take().ok_or_else(|| failed("output replay is absent"))?.finish(context)?;
-                            let copied = copied.borrow();
-                            let mut report = VortexRelationalOutputReplay {
-                                batches_detached: copied.batches,
-                                rows_detached: copied.rows,
-                                buffer_bytes_copied: copied.buffer_bytes,
-                                spilled: replay.is_spilled(), replays: targets.len(),
-                                spill: None, shared_spill_peak_disk_bytes: None,
-                                capability_decisions: NativeIoCapabilityDecisions::default(),
-                            };
-                            report.record_capture()?;
-                            let (writers, _writer_metadata) = writers.into_parts();
-                            let mut writers = writers.into_iter();
-                            let staged = output_fanout::stage_owned(
-                                targets, overwrite,
-                                |path| self.validate_writer_destination(path, cancellation),
-                                |path, _| {
-                                    let writer = writers.next().ok_or_else(|| failed("prepared output adapter is absent"))?;
-                                    let mut invoked = false;
-                                    let mut producer = |context: &NativeExecutionContext<'_>, batch_rows: usize, consume: &mut dyn FnMut(ArrayRef) -> Result<bool>| {
-                                        if std::mem::replace(&mut invoked, true) {
-                                            return Err(failed("output replay was invoked twice"));
-                                        }
-                                        // Native run merging can combine small producer
-                                        // batches. Preserve their bound at the adapter so
-                                        // replay does not amplify its transient reservation.
-                                        let batch_rows = batch_rows.min(copied.max_batch_rows.max(1));
-                                        replay.produce(&dtype, metrics, context, batch_rows, report.rows_detached, consume)
-                                    };
-                                    let output = writer.stage(&request, path, false, self.policy, Some(&mut producer), cancellation, Some(context))?;
-                                    if !invoked || output.result.rows_written != report.rows_detached {
-                                        return Err(failed("output adapter did not consume the complete replay"));
-                                    }
-                                    report.record_delivery()?;
-                                    Ok(output)
+        let (mut execution, (staged, mut replay)) =
+            self.session
+                .with_sources_execution(&self.sources, cancellation, |context| {
+                    self.with_bound_root(context, input, |root, metrics| {
+                        let (_declaration_metadata, request) =
+                            self.writer_request(root, context)?;
+                        let dtype = DType::struct_(root.fields.clone(), Nullability::NonNullable);
+                        let receipt = std::sync::Arc::new(
+                            crate::local_primitives::collect::serialize_result_schema(
+                                &dtype, context,
+                            )?,
+                        );
+                        let mut writers = ReservedVec::new(context.memory())?;
+                        for (_, format) in targets {
+                            writers.push(completed_result::prepare_stream(
+                                self.writer_plan(root)?,
+                                &request,
+                                *format,
+                                self.policy,
+                                cancellation,
+                            )?)?;
+                        }
+                        let schema = replay::Schema::new(&dtype, context)?;
+                        let recorder = RefCell::new(Some(replay::Output::new(
+                            &schema, &dtype, metrics, targets, context,
+                        )?));
+                        let (execution, (staged, mut replay)) = self
+                            .consume_bound_with_completion(
+                                root,
+                                context,
+                                metrics,
+                                replay::OUTPUT_ROWS,
+                                &mut |array| {
+                                    recorder
+                                        .try_borrow_mut()
+                                        .map_err(|_| failed("output replay is active"))?
+                                        .as_mut()
+                                        .ok_or_else(|| failed("output replay is already complete"))?
+                                        .build(&array, context)
+                                },
+                                |_, _| {
+                                    recorder
+                                        .try_borrow_mut()
+                                        .map_err(|_| failed("output replay is active"))?
+                                        .take()
+                                        .ok_or_else(|| failed("output replay is absent"))?
+                                        .stage(
+                                            writers,
+                                            &dtype,
+                                            metrics,
+                                            context,
+                                            &request,
+                                            self.policy,
+                                            targets,
+                                            overwrite,
+                                            |path| {
+                                                self.validate_writer_destination(path, cancellation)
+                                            },
+                                        )
                                 },
                             )?;
-                            // Readers and payload owners disappear before State::finish cleans
-                            // the shared native runs and issues the execution certificate.
-                            drop(replay);
-                            Ok((staged, report))
-                        },
-                    )?;
-                    let (staged, mut replay) = completed;
-                    replay.shared_spill_peak_disk_bytes = metrics.spill.as_ref()
-                        .map(|spill| spill.shared_quota_snapshot().map(|quota| quota.peak_live_bytes))
-                        .transpose()?;
-                    let mut execution = execution.finish_file_evidence(context)?;
-                    execution.written_schema = Some(receipt);
-                    Ok((execution, (staged, replay)))
-                })
-            },
-        )?;
+                        replay.shared_spill_peak_disk_bytes = metrics
+                            .spill
+                            .as_ref()
+                            .map(|spill| {
+                                spill
+                                    .shared_quota_snapshot()
+                                    .map(|quota| quota.peak_live_bytes)
+                            })
+                            .transpose()?;
+                        let mut execution = execution.finish_file_evidence(context)?;
+                        execution.written_schema = Some(receipt);
+                        Ok((execution, (staged, replay)))
+                    })
+                })?;
         execution.runtime = self.snapshot();
         replay.spill.clone_from(&execution.spill);
         let reports = prepare_reports(&execution)?;

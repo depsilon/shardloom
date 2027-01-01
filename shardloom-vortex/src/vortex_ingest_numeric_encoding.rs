@@ -178,69 +178,26 @@ pub(super) fn restricted_compressor(
         .build()
 }
 
-/// `DictStrategy` uses only the root encoding of a discarded probe. In the
-/// pinned provider, `IntDictScheme` cannot win above half distinct non-nulls.
-/// Count occupied bits as a lower bound: collisions can only defer to the
-/// original compressor. Never infer eligibility from approximate statistics.
-fn more_than_half_distinct<T: std::hash::Hash>(values: &[T]) -> bool {
-    use std::hash::BuildHasher as _;
-
-    // One KiB of stack, independent of the row count and key width. Restrict
-    // this to the ordinary bounded writer's samples.
-    const BITS: usize = 8192;
-    if !(64..=BITS).contains(&values.len()) {
-        return false;
-    }
-    let mut occupied = [0_u64; BITS / 64];
-    let mut count = 0;
-    let threshold = values.len() / 2;
-    for value in values {
-        let [a, b, ..] = rustc_hash::FxBuildHasher.hash_one(value).to_le_bytes();
-        let index = usize::from(u16::from_le_bytes([a, b])) & (BITS - 1);
-        let word = &mut occupied[index / 64];
-        let bit = 1_u64 << (index % 64);
-        count += usize::from(*word & bit == 0);
-        *word |= bit;
-        if count > threshold {
-            return true;
-        }
-    }
-    false
-}
-
-fn excludes_integer_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
-    use vortex::array::{match_each_integer_ptype, validity::Validity};
-
-    use vortex::array::arrays::{Slice, slice::SliceArraySlotsExt as _};
-
-    // A lazy slice carries the same integer proof only over its actual
-    // range. Inspect the child without executing any encoded expression.
-    let (leaf, range) = chunk.as_opt::<Slice>().map_or_else(
-        || (chunk, 0..chunk.len()),
-        |slice| (slice.child(), slice.slice_range().clone()),
-    );
-    let Some(array) = leaf.as_opt::<Primitive>() else {
-        return Ok(false);
-    };
-    let ptype = array.data().ptype();
-    if !ptype.is_int()
-        || !chunk.is_host()
-        || !matches!(
-            chunk.validity()?,
-            Validity::AllValid | Validity::NonNullable
-        )
-    {
-        return Ok(false);
-    }
-    Ok(match_each_integer_ptype!(ptype, |P| {
-        more_than_half_distinct(&array.as_slice::<P>()[range])
-    }))
+/// Only the root encoding of the provider probe is used. The pinned
+/// integer and decimal dictionary schemes both skip a population whose
+/// distinct lower bound exceeds half its non-NULL values.
+fn excludes_numeric_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
+    use crate::writer_physical::{Objective, Scope, numeric_objective};
+    Ok(numeric_objective(chunk, Scope::CompleteProbe)? == Objective::AvoidDictionary)
 }
 
 #[path = "vortex_ingest_layout_probe.rs"]
 mod layout_probe;
 
-pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
+pub(super) fn has_numeric_fields(dtype: &DType) -> bool {
+    dtype.as_struct_fields_opt().is_some_and(|fields| {
+        fields
+            .fields()
+            .any(|field| field.is_int() || field.is_decimal())
+    })
+}
+
+fn known_dictionary_rules(session: &VortexSession) -> bool {
     use vortex_compressor::builtins::{
         BinaryDictScheme, DecimalDictScheme, FloatDictScheme, IntDictScheme, StringDictScheme,
     };
@@ -252,12 +209,72 @@ pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPl
         StringDictScheme.id(),
         BinaryDictScheme.id(),
     ];
-    let known_dictionary_rules = session.compression().schemes().iter().all(|scheme| {
+    session.compression().schemes().iter().all(|scheme| {
         known.contains(&scheme.id()) || !scheme.produced_encodings().contains(&Dict.id())
-    });
+    })
+}
+
+/// A layout probe only needs the root dictionary decision. A real data
+/// writer must still let the other admitted compression schemes compete.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) struct NumericCompression {
+    ordinary: BtrBlocksCompressor,
+    without_dictionary: Option<BtrBlocksCompressor>,
+    #[cfg(test)]
+    omission: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+impl NumericCompression {
+    pub(crate) fn new(session: &VortexSession) -> Self {
+        use vortex_compressor::builtins::{DecimalDictScheme, IntDictScheme};
+        Self {
+            ordinary: BtrBlocksCompressor::from_session(session),
+            #[cfg(test)]
+            omission: crate::writer_physical::observation::capture(),
+            without_dictionary: known_dictionary_rules(session).then(|| {
+                BtrBlocksCompressorBuilder::from_session(session)
+                    .exclude_schemes([IntDictScheme.id(), DecimalDictScheme.id()])
+                    .build()
+            }),
+        }
+    }
+
+    pub(crate) fn compress(
+        &self,
+        chunk: &ArrayRef,
+        ctx: &mut ExecutionCtx,
+        complete: Option<(usize, crate::writer_physical::Objective)>,
+    ) -> VortexResult<ArrayRef> {
+        if let Some(compressor) = &self.without_dictionary
+            && match complete {
+                Some((rows, objective)) if rows == chunk.len() => {
+                    objective == crate::writer_physical::Objective::AvoidDictionary
+                }
+                _ => excludes_numeric_dictionary(chunk)?,
+            }
+        {
+            #[cfg(test)]
+            if let Some(witness) = &self.omission {
+                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return compressor.compress(chunk, ctx);
+        }
+        self.ordinary.compress(chunk, ctx)
+    }
+}
+
+pub(crate) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
+    let known_dictionary_rules = known_dictionary_rules(session);
     let provider = layout_probe::compressor(session);
+    #[cfg(test)]
+    let omission = crate::writer_physical::observation::capture();
     move |chunk: &ArrayRef, ctx: &mut ExecutionCtx| {
-        if known_dictionary_rules && excludes_integer_dictionary(chunk)? {
+        if known_dictionary_rules && excludes_numeric_dictionary(chunk)? {
+            #[cfg(test)]
+            if let Some(witness) = &omission {
+                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             Ok(chunk.clone())
         } else {
             provider.compress(chunk, ctx)

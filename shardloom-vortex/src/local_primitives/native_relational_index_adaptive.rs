@@ -76,7 +76,7 @@ pub(in super::super) enum JoinKeys {
 
 #[derive(Default)]
 pub(super) struct State {
-    sealed: bool,
+    pub(super) sealed: bool,
     pub(super) consecutive_rows: usize,
     filter: Option<Arc<ProbeMembership>>,
     directory: Directory,

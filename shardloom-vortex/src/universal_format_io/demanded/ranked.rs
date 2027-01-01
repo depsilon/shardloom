@@ -11,13 +11,19 @@ use crate::local_primitives::native_capacity::ReservedVec;
 #[path = "ranked_admission.rs"]
 mod admission;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Retrieval {
+    Regions,
+    SelectedRows,
+}
+
 /// One admitted copy of the demand serves both phases. Only groups that
 /// actually deliver rows need an overlap observation. A zero-row group can
 /// never qualify for the payload phase.
 pub(crate) struct Ranking<'a> {
     demand: &'a PreparedColumnarSource,
     pub(crate) phase: Arc<PreparedColumnarSource>,
-    pub(crate) reuse_keys: bool,
+    retrieval: Retrieval,
     winners: Option<Arc<ReservedVec<u64>>>,
     visits: Vec<Visit>,
     next_group: usize,
@@ -46,11 +52,8 @@ pub(crate) struct RangeVisits {
 }
 
 fn observation(reader: &ColumnarReader) -> (usize, Visit) {
-    let next = reader
-        .import_reader
-        .as_ref()
-        .map_or(reader.next_group, |r| r.next_group);
-    let decoded = reader.active.is_some() || reader.import_reader.is_some();
+    let next = reader.cursor.next_group;
+    let decoded = reader.active.is_some() || reader.prepared.source.chunks.is_none();
     let covered = reader
         .coverage
         .as_ref()
@@ -99,6 +102,10 @@ impl RangeVisits {
 }
 
 impl Ranking<'_> {
+    pub(crate) fn reuses_keys(&self) -> bool {
+        self.retrieval == Retrieval::SelectedRows
+    }
+
     pub(crate) fn ranges(&self) -> RankRanges {
         RankRanges {
             phase: Arc::clone(&self.phase),
@@ -158,6 +165,7 @@ impl Ranking<'_> {
         self.demand
             .source
             .validate_generation_controlled(context.cancellation())?;
+        let reuse_keys = self.reuses_keys();
         let phase = Arc::get_mut(&mut self.phase)
             .ok_or_else(|| failed("ranked selection requires closing the rank reader"))?;
         let groups = &mut phase.row_groups;
@@ -197,7 +205,7 @@ impl Ranking<'_> {
         )?);
         groups.truncate(kept);
         self.visits.truncate(kept);
-        if self.reuse_keys {
+        if reuse_keys {
             let mut winners = ReservedVec::new(context.memory())?;
             winners.reserve(positions.len())?;
             winners.values.extend_from_slice(positions);
@@ -228,7 +236,7 @@ impl Ranking<'_> {
         mut payload: ColumnarReadReport,
     ) -> Result<ColumnarReadReport> {
         payload.merge_range(rank)?;
-        if self.reuse_keys {
+        if self.reuses_keys() {
             // Both projections consist of disjoint primitive leaves.
             payload.projected_columns = self.demand.projection.len();
             payload.physical_leaf_columns = payload

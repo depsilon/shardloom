@@ -259,8 +259,7 @@ impl Binder<'_> {
             ScanSource::Batch { index, .. } => self.batch_sources.values[*index]
                 .local
                 .as_ref()
-                .filter(|source| source.has_bound_regions())
-                .map(|source| source.total_selected_rows()),
+                .and_then(|source| source.bound_extent()),
             #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
             ScanSource::Batch { .. } => None,
             _ => node.upper_rows(&self.sources.values),

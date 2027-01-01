@@ -8,7 +8,7 @@ use vortex::array::match_each_integer_ptype;
 #[derive(Clone, Copy, Default)]
 pub(in crate::local_primitives) struct IntegerTotal {
     pub(in crate::local_primitives) count: u64,
-    sum: i128,
+    pub(super) sum: i128,
 }
 
 impl IntegerTotal {

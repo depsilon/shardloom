@@ -28,7 +28,48 @@ pub(super) struct Decoder {
     pub(super) staged: Option<StagedKeyStream>,
 }
 
+impl ColumnarReader {
+    /// Commit to this group's physical reads once the projected layout
+    /// satisfies every key, projection and validation obligation.
+    pub(super) fn stage_keys(
+        &mut self,
+        group: SourceGroup,
+        plan: super::early_filter::EarlyFilterPlan,
+        session: &super::ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Stage1Result> {
+        let mut keys = Decoder::open(self, group, Read::Keys(&plan.key_indices), context)?;
+        super::early_filter::run_stage1(self, plan, group, session, context, |sizing| {
+            keys.next_keys(sizing, session, context)
+        })
+    }
+}
+
 impl Decoder {
+    fn next_keys(
+        &mut self,
+        sizing: &mut batch_work::Sizing,
+        session: &super::ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<(super::ResidentMemorySource, u64)>> {
+        loop {
+            let Some((batch, positions)) = self.next(sizing, context)? else {
+                return Ok(None);
+            };
+            let first = positions.contiguous_first()?;
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let source = super::ResidentMemorySource::from_local_arrow_with_ownership(
+                session,
+                batch,
+                context,
+                crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledParquet,
+            )?;
+            return Ok(Some((source, first)));
+        }
+    }
+
     pub(super) fn open(
         source: &mut ColumnarReader,
         group: SourceGroup,
@@ -55,17 +96,18 @@ impl Decoder {
                         context,
                     )?)
                 } else {
-                    Rows::for_limit(source.prepared.max_rows, source.served_rows)
+                    Rows::for_limit(source.prepared.max_rows, source.cursor.rows)
                 };
                 let requested = source.coverage.as_ref().map_or(
                     source.prepared.projection.as_slice(),
                     super::coverage::ReaderCoverage::missing,
                 );
-                if !source.prepared.source.physical_parquet {
-                    let target =
-                        source
-                            .binding
-                            .target(&source.prepared, requested, context.memory())?;
+                if !source.prepared.source.direct_chunks() {
+                    let target = source.cursor.binding.target(
+                        &source.prepared,
+                        requested,
+                        context.memory(),
+                    )?;
                     wrapped_alignment = Some(WrappedAlignment {
                         target,
                         file_index: group.file,
@@ -98,7 +140,8 @@ impl Decoder {
                     .filter(|(index, _)| *index == group.file)
                     .ok_or_else(|| failed("selected file reader does not match its group"))?
                     .1;
-                let chunks = chunks::SelectedChunks::read(input, physical, mask, context.memory())?;
+                let chunks =
+                    chunks::SelectedChunks::read(input, physical, mask, group, context, false)?;
                 source.selected_chunk_bytes_read = source
                     .selected_chunk_bytes_read
                     .checked_add(chunks.total_bytes())

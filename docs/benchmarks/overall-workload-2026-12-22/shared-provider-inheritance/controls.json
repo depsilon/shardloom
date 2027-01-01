@@ -1,0 +1,949 @@
+{
+  "arm64": {
+    "both_builds": {
+      "codes": {
+        "branches": 12,
+        "instructions": 76,
+        "matched": 1,
+        "ops": {
+          "adc": 1,
+          "adcs": 0,
+          "adds": 1,
+          "addv": 0,
+          "and": 2,
+          "bl": 1,
+          "blr": 0,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 5,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 3,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 4
+      },
+      "codes_extrema": {
+        "branches": 12,
+        "instructions": 93,
+        "matched": 1,
+        "ops": {
+          "adc": 1,
+          "adcs": 0,
+          "adds": 1,
+          "addv": 0,
+          "and": 2,
+          "bl": 1,
+          "blr": 0,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 8,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 6,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 8
+      },
+      "copy": {
+        "branches": 404,
+        "instructions": 3435,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 18,
+          "bl": 206,
+          "blr": 39,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 156,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 137,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":8,"copies":0,"mul":0,"operand":0},
+        "stack": 414
+      },
+      "decimal": {
+        "branches": 153,
+        "instructions": 1444,
+        "matched": 1,
+        "ops": {
+          "adc": 12,
+          "adcs": 1,
+          "adds": 13,
+          "addv": 0,
+          "and": 11,
+          "bl": 100,
+          "blr": 10,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 10,
+          "ldp": 64,
+          "madd": 6,
+          "mul": 25,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 5,
+          "stp": 67,
+          "uaddlv": 0,
+          "umulh": 14
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":2,"copies":0,"mul":0,"operand":4},
+        "stack": 231
+      },
+      "decimal_literal": {
+        "branches": 78,
+        "instructions": 855,
+        "matched": 1,
+        "ops": {
+          "adc": 12,
+          "adcs": 1,
+          "adds": 13,
+          "addv": 0,
+          "and": 5,
+          "bl": 48,
+          "blr": 5,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 8,
+          "ldp": 42,
+          "madd": 2,
+          "mul": 21,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 5,
+          "stp": 44,
+          "uaddlv": 0,
+          "umulh": 11
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":1,"copies":0,"mul":0,"operand":1},
+        "stack": 144
+      },
+      "dictionary": {
+        "branches": 165,
+        "instructions": 2114,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 1,
+          "addv": 0,
+          "and": 15,
+          "bl": 211,
+          "blr": 8,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 77,
+          "madd": 10,
+          "mul": 2,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 72,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":2,"copies":0,"mul":0,"operand":0},
+        "stack": 395
+      },
+      "hash": {
+        "branches": 61,
+        "instructions": 776,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 1,
+          "bl": 39,
+          "blr": 0,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 5,
+          "ldp": 26,
+          "madd": 18,
+          "mul": 10,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 36,
+          "uaddlv": 0,
+          "umulh": 1
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":3,"copies":0,"mul":0,"operand":0},
+        "stack": 73
+      },
+      "integer": {
+        "branches": 500,
+        "instructions": 4832,
+        "matched": 1,
+        "ops": {
+          "adc": 80,
+          "adcs": 0,
+          "adds": 152,
+          "addv": 0,
+          "and": 123,
+          "bl": 101,
+          "blr": 8,
+          "clz": 8,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 113,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 8,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 29,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":2,"copies":0,"mul":0,"operand":0},
+        "stack": 302
+      },
+      "lookup": {
+        "branches": 46,
+        "instructions": 356,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 9,
+          "bl": 13,
+          "blr": 0,
+          "clz": 3,
+          "cnt": 0,
+          "eor": 1,
+          "ldp": 17,
+          "madd": 2,
+          "mul": 1,
+          "rbit": 3,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 17,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":6,"copies":0,"mul":0,"operand":0},
+        "stack": 64
+      },
+      "operand": {
+        "branches": 19,
+        "instructions": 185,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 1,
+          "bl": 9,
+          "blr": 0,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 2,
+          "ldp": 7,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 11,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":5,"copies":0,"mul":0,"operand":0},
+        "stack": 17
+      },
+      "page": {
+        "branches": 126,
+        "instructions": 1240,
+        "matched": 1,
+        "ops": {
+          "adc": 44,
+          "adcs": 0,
+          "adds": 44,
+          "addv": 0,
+          "and": 10,
+          "bl": 41,
+          "blr": 8,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 52,
+          "madd": 4,
+          "mul": 4,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 55,
+          "uaddlv": 0,
+          "umulh": 4
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":1,"mul":0,"operand":0},
+        "stack": 130
+      },
+      "predicate": {
+        "branches": 77,
+        "instructions": 382,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 4,
+          "bl": 29,
+          "blr": 0,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 7,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 8,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 19
+      },
+      "selection": {
+        "branches": 63,
+        "instructions": 623,
+        "matched": 1,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 8,
+          "bl": 48,
+          "blr": 8,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 2,
+          "ldp": 30,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 24,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":1,"copies":0,"mul":0,"operand":0},
+        "stack": 74
+      },
+      "validity": {
+        "branches": 4,
+        "instructions": 54,
+        "matched": 6,
+        "ops": {
+          "adc": 0,
+          "adcs": 0,
+          "adds": 0,
+          "addv": 0,
+          "and": 1,
+          "bl": 1,
+          "blr": 0,
+          "clz": 0,
+          "cnt": 0,
+          "eor": 0,
+          "ldp": 3,
+          "madd": 0,
+          "mul": 0,
+          "rbit": 0,
+          "rev": 0,
+          "saddlp": 0,
+          "saddlv": 0,
+          "smulh": 0,
+          "stp": 3,
+          "uaddlv": 0,
+          "umulh": 0
+        },
+        "simd_lanes": 0,
+        "sites": {"bounds":0,"copies":0,"mul":0,"operand":0},
+        "stack": 8
+      }
+    },
+    "muloti4_symbols": []
+  },
+  "artifacts": {
+    "G223": {
+      "cli": "2455269a2501b4e76494544b3e74262fbf303d5cc1a8e301e95c87748eaaa68e",
+      "library": "17fde3f362c8ed19a6494c9168f89e47c562b9edbd23fca6de058bbe36acf020"
+    },
+    "G243": {
+      "cli": "658efd11a716b56ec0dc2ac4eb74aaf39ae599840d578464e139551e477a3b40",
+      "library": "791202d10a30995852cfb65318ef5fb4f9aa22fa87173d9764b114214b01012a"
+    },
+    "G244": {
+      "cli": "9503da7e7efea83b5a5f3cf6c998359090399d261c53832cde8e2bef94efff1d",
+      "library": "1c1f548c017e729cea15fbb7e390e4f5ddc93daac1c3e5b49742280af46fca09",
+      "wheel": "967839834ce652b49a92c41352690e7a4ec20e5435412cd6676ca1e23dc07fa1"
+    }
+  },
+  "checks": {
+    "cli": {"ignored":0,"passed":2},
+    "cliintake": {"ignored":0,"passed":33},
+    "docs": 37,
+    "nat": {"ignored":42,"passed":5882},
+    "nativefocus": {"ignored":0,"passed":31},
+    "obsrust": {"ignored":0,"passed":52},
+    "package": {"focused":5,"harness":94,"joins":26,"ordered":1,"verify":72},
+    "test": {"ignored":0,"passed":3453},
+    "unit": {"ignored":0,"passed":67},
+    "window": 14
+  },
+  "decimal_peak": {"G244":6601107,"baseline":6601107},
+  "delivery": {
+    "source.arrow/lz4": {
+      "batches": 33,
+      "requested_policy": "ordinary_ineligible",
+      "sha256": "b5872fd73a22fc15d9368a4b43707cb4f4900339679bd5f8430489e3c1331cd4"
+    },
+    "source.arrow/uncompressed": {
+      "batches": 33,
+      "requested_policy": "ordinary_ineligible",
+      "sha256": "aadb2f37d7d1cf2aaf7486749a6dfebf6363be07eb1f98df3d90c173c0ef5c43"
+    },
+    "source.orc/lz4": {
+      "batches": 65,
+      "requested_policy": "two_batch_window",
+      "sha256": "8e60bb80ed0f1ec739ac827db13e000c7a71afbb122a37412edc1d2922ed44a6"
+    },
+    "source.orc/uncompressed": {
+      "batches": 65,
+      "requested_policy": "two_batch_window",
+      "sha256": "80f3ec288aff8a391e3031c5c352ab3077da7da754f17b936ea5a188929a8ae4"
+    },
+    "source.parquet/lz4": {
+      "batches": 43,
+      "requested_policy": "two_batch_window",
+      "sha256": "68d84ed3ac1c4211a1f0e1223fef4171aa55a53ea056dc1887b3d827cb3d33c8"
+    },
+    "source.parquet/uncompressed": {
+      "batches": 43,
+      "requested_policy": "two_batch_window",
+      "sha256": "c3e15934601e547f1b33edc592a5f3811385653dbabe21c658c5fc47e5070553"
+    }
+  },
+  "earlier_join_controls": {
+    "q03": {},
+    "q05": {},
+    "q07": {},
+    "q08": {},
+    "q09": {"groups":601,"hits":261393,"interleaved":222929,"prefix":38464,"probes":261393},
+    "q10": {},
+    "q12": {},
+    "q18": {},
+    "q21": {}
+  },
+  "integer": {
+    "G223": {"batches":1909,"decoded":12137172,"maximum":64175322,"no_batches":0,"read":197987757},
+    "G244": {"batches":337,"decoded":12443649,"maximum":64864994,"no_batches":68,"read":165751780},
+    "higher_peak": 39,
+    "lower_peak": 102,
+    "mixed": {
+      "v1": {
+        "codes": 2052,
+        "entries": 128,
+        "peak": 158569,
+        "plain": 5180,
+        "repeated": 1926,
+        "rows": 8198,
+        "scratch": 10768,
+        "transitions": 2,
+        "valid": 7232,
+        "wire": 22974,
+        "workspace": 118611
+      },
+      "v2": {
+        "codes": 2052,
+        "entries": 128,
+        "peak": 160127,
+        "plain": 5180,
+        "repeated": 1926,
+        "rows": 8198,
+        "scratch": 10768,
+        "transitions": 2,
+        "valid": 7232,
+        "wire": 24494,
+        "workspace": 119409
+      }
+    }
+  },
+  "movement": {
+    "G243": {
+      "delivered_rows": {
+        "q01": [4812139,4812139,4812139,4812139],
+        "q02": [1347883,1341202,1347883,1347883],
+        "q03": [3253874,3253874,3253874,3253874],
+        "q04": [4923762,4927602,4927602,4927602],
+        "q05": [5139300,5198968,5198968,5198968],
+        "q06": [4881060,4881060,4881060,4881060],
+        "q07": [1596607,2712249,2841325,2841325],
+        "q08": [4990090,5282499,5387306,5387306],
+        "q09": [6782270,6782270,6782270,6782270],
+        "q10": [1373248,1373248,1373248,1373248],
+        "q11": [1344602,1328650,1344602,1344602],
+        "q12": [1431218,1431218,1431218,1431218],
+        "q13": [1344500,1344500,1344500,1344500],
+        "q14": [227938,227938,227938,227938],
+        "q15": [191877,191877,191877,191877],
+        "q16": [266037,831653,831653,831653],
+        "q17": [9762287,9762287,9762287,9762287],
+        "q18": [10982168,11106620,11106620,11106620],
+        "q19": [180458,340578,180458,180458],
+        "q20": [756174,1413194,1413194,1413194],
+        "q21": [10355425,10363379,10363379,10363379],
+        "q22": [1469000,1469000,1469000,1469000]
+      },
+      "same_scan_population": ["q01","q03","q06","q09","q10","q12","q13","q14","q15","q17","q22"],
+      "totals": {
+        "i": {
+          "copied": 2731100,
+          "copied_regions": 22,
+          "delivered": 80472401,
+          "out": 19147,
+          "peak": 335382341,
+          "retained": 4359506679,
+          "transferred": 4359506679,
+          "transferred_regions": 7072
+        },
+        "o": {
+          "copied": 4362253723,
+          "copied_regions": 55738,
+          "delivered": 80472401,
+          "out": 19147,
+          "peak": 343133221,
+          "retained": 0,
+          "transferred": 0,
+          "transferred_regions": 0
+        },
+        "p": {
+          "copied": 103004591,
+          "copied_regions": 6490,
+          "delivered": 77411917,
+          "out": 19147,
+          "peak": 368797832,
+          "retained": 3818278351,
+          "transferred": 3818276799,
+          "transferred_regions": 44955
+        },
+        "v": {"delivered":80376005,"out":19147,"peak":203663436}
+      }
+    },
+    "G244": {
+      "delivered_rows": {
+        "q01": [4812139,4812139,4812139,4812139],
+        "q02": [1347883,1341202,1347883,1347883],
+        "q03": [3253874,3253874,3253874,3253874],
+        "q04": [4923762,4927602,4927602,4927602],
+        "q05": [5139300,5198968,5198968,5198968],
+        "q06": [4881060,4881060,4881060,4881060],
+        "q07": [1596607,2712249,2841325,2841325],
+        "q08": [4990090,5282499,5387306,5387306],
+        "q09": [6782270,6782270,6782270,6782270],
+        "q10": [1373248,1373248,1373248,1373248],
+        "q11": [1344602,1328650,1344602,1344602],
+        "q12": [1431218,1431218,1431218,1431218],
+        "q13": [1344500,1344500,1344500,1344500],
+        "q14": [227938,227938,227938,227938],
+        "q15": [191877,191877,191877,191877],
+        "q16": [266037,831653,831653,831653],
+        "q17": [9762287,9762287,9762287,9762287],
+        "q18": [10982168,11106620,11106620,11106620],
+        "q19": [180458,340578,180458,180458],
+        "q20": [756174,1413194,1413194,1413194],
+        "q21": [10355425,10363379,10363379,10363379],
+        "q22": [1469000,1469000,1469000,1469000]
+      },
+      "same_scan_population": ["q01","q03","q06","q09","q10","q12","q13","q14","q15","q17","q22"],
+      "totals": {
+        "i": {
+          "copied": 2731100,
+          "copied_regions": 22,
+          "delivered": 80472401,
+          "out": 19147,
+          "peak": 335274925,
+          "retained": 4359506679,
+          "transferred": 4359506679,
+          "transferred_regions": 7072
+        },
+        "o": {
+          "copied": 0,
+          "copied_regions": 0,
+          "delivered": 80472401,
+          "out": 19147,
+          "peak": 342213349,
+          "retained": 4362253723,
+          "transferred": 4362253723,
+          "transferred_regions": 55738
+        },
+        "p": {
+          "copied": 103004591,
+          "copied_regions": 6490,
+          "delivered": 77411917,
+          "out": 19147,
+          "peak": 368811896,
+          "retained": 3818278351,
+          "transferred": 3818276799,
+          "transferred_regions": 44955
+        },
+        "v": {"delivered":80376005,"out":19147,"peak":203963644}
+      },
+      "reader_examples": {
+        "q16": {
+          "p": {
+            "native_input_parquet_key_filter_rows_decoded": 830000,
+            "native_input_parquet_key_filter_rows_selected": 257737,
+            "native_input_parquet_payload_rows_decoded": 257737,
+            "native_source_demand_rows_decoded": 266037,
+            "relational_scan_rows_delivered": 266037,
+            "native_input_columnar_buffer_bytes_copied": 592880,
+            "native_input_columnar_buffer_bytes_transferred": 3436328
+          },
+          "v": {"relational_scan_rows_delivered":831653},
+          "o": {
+            "native_source_demand_rows_decoded": 838300,
+            "relational_scan_rows_delivered": 831653,
+            "native_input_columnar_buffer_bytes_copied": 0,
+            "native_input_columnar_buffer_bytes_transferred": 19310355
+          },
+          "i": {
+            "native_source_demand_rows_decoded": 838300,
+            "relational_scan_rows_delivered": 831653,
+            "native_input_columnar_buffer_bytes_copied": 0,
+            "native_input_columnar_buffer_bytes_transferred": 19310207
+          }
+        },
+        "q09": {
+          "p": {
+            "native_input_parquet_key_filter_rows_decoded": 174300,
+            "native_input_parquet_key_filter_rows_selected": 17185,
+            "native_input_parquet_payload_rows_decoded": 17185,
+            "native_source_demand_rows_decoded": 6782245,
+            "relational_scan_rows_delivered": 6782270,
+            "native_input_columnar_buffer_bytes_copied": 0,
+            "native_input_columnar_buffer_bytes_transferred": 387461800
+          },
+          "v": {"relational_scan_rows_delivered":6782270},
+          "o": {
+            "native_source_demand_rows_decoded": 6939385,
+            "relational_scan_rows_delivered": 6782270,
+            "native_input_columnar_buffer_bytes_copied": 0,
+            "native_input_columnar_buffer_bytes_transferred": 394852567
+          },
+          "i": {
+            "native_source_demand_rows_decoded": 6939385,
+            "relational_scan_rows_delivered": 6782270,
+            "native_input_columnar_buffer_bytes_copied": 0,
+            "native_input_columnar_buffer_bytes_transferred": 394852495
+          }
+        }
+      }
+    }
+  },
+  "source": "6898b02ed8b56f30091b80241a7cb6da323b7409",
+  "writer": {
+    "G223": {
+      "all_null": {
+        "input": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+        "parquet": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+        "read_peak": 2239608,
+        "rows": 3,
+        "vortex": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+        "write_peak": 2239608
+      },
+      "diverse": {
+        "answers": [{"n":62687,"total":"68017294460.72"},{"n":22795,"total":"24723013910.54"}],
+        "file_bytes": 419981,
+        "full_peak": 10518894,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "640ccc95397f5b939ab3ac8f7d5840d2612e5f95873ff5a18a89d8979ef98a19",
+        "output": "7958afe8514160035e571574a0605c6ab1d73e1fa555a68881d0f55ecc208b25",
+        "read_peak": 10518894,
+        "selective_peak": 10518894,
+        "write_peak": 10518894
+      },
+      "empty": {
+        "input": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+        "parquet": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+        "read_peak": 2175733,
+        "rows": 0,
+        "vortex": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+        "write_peak": 2175733
+      },
+      "entropy": {
+        "answers": [{"n":62687,"total":"-138013114767955983.74"},{"n":22795,"total":"21042974236640427.66"}],
+        "file_bytes": 544847,
+        "full_peak": 10518894,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "15b8b4af4d7bc9b57a2a7d4ed0a59c470027e652e4240915c2a81e3c550e2670",
+        "output": "6dd6477d41835ef455e70d23b85b2e2df5ec331182b2f649772f58b35f5cb22a",
+        "read_peak": 10518894,
+        "selective_peak": 10518894,
+        "write_peak": 10518894
+      },
+      "late_high": {
+        "answers": [{"n":62687,"total":"88245566184.27"},{"n":22795,"total":"32078728161.86"}],
+        "file_bytes": 408977,
+        "full_peak": 10518894,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "6a23fff06a4b26de1f2c2bfbe2092c0ec795e570b08237321aa497f6cc0edb96",
+        "output": "baffead4d2782f8c0f8b93b01032abbd24294e830d6150e1121de126e38775b2",
+        "read_peak": 10518894,
+        "selective_peak": 10518894,
+        "write_peak": 10518894
+      },
+      "late_low": {
+        "answers": [{"n":62687,"total":"-20228268589.20"},{"n":22795,"total":"-7355712313.76"}],
+        "file_bytes": 25235,
+        "full_peak": 10532158,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "533e7bc208055444fe196f0d5e0694377b2e13efb1061006b2b9f9967fa677c1",
+        "output": "533e7bc208055444fe196f0d5e0694377b2e13efb1061006b2b9f9967fa677c1",
+        "read_peak": 10532158,
+        "selective_peak": 10532158,
+        "write_peak": 10532158
+      },
+      "low": {
+        "answers": [{"n":62687,"total":"3134.35"},{"n":22795,"total":"1937.56"}],
+        "file_bytes": 8056,
+        "full_peak": 10518894,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "9712a5b2c74ee5a7b0f6e6bf7d684f7ac5361b9bd7d576360bcf36df4d98c357",
+        "output": "9712a5b2c74ee5a7b0f6e6bf7d684f7ac5361b9bd7d576360bcf36df4d98c357",
+        "read_peak": 10518894,
+        "selective_peak": 10518894,
+        "write_peak": 10518894
+      },
+      "one_row": {
+        "input": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+        "parquet": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+        "read_peak": 2238808,
+        "rows": 1,
+        "vortex": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+        "write_peak": 2238808
+      },
+      "precision19": {
+        "input": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+        "parquet": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+        "read_peak": 2240122,
+        "rows": 3,
+        "vortex": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+        "write_peak": 2240122
+      },
+      "precision9": {
+        "input": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+        "parquet": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+        "read_peak": 2240122,
+        "rows": 3,
+        "vortex": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+        "write_peak": 2240122
+      },
+      "sparse": {
+        "answers": [{"n":6268,"total":"6786502850.28"},{"n":2279,"total":"2483297568.00"}],
+        "file_bytes": 51804,
+        "full_peak": 10532158,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "54ecd9c562828216c8bb17288c9c67fc88aad9552ada55f0f7fbed870ead9ddb",
+        "output": "54ecd9c562828216c8bb17288c9c67fc88aad9552ada55f0f7fbed870ead9ddb",
+        "read_peak": 10532158,
+        "selective_peak": 10532158,
+        "write_peak": 10532158
+      }
+    },
+    "G244": {
+      "all_null": {
+        "input": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+        "parquet": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+        "read_peak": 2243272,
+        "rows": 3,
+        "vortex": "6cb87d0fefd24f4a0f2362b564cdd81162b5c5ae0f852a6d2863db87046e28bd",
+        "write_peak": 2243272
+      },
+      "diverse": {
+        "answers": [{"n":62687,"total":"68017294460.72"},{"n":22795,"total":"24723013910.54"}],
+        "file_bytes": 97457,
+        "full_peak": 10421070,
+        "group_rows": [30720,30720,4097],
+        "groups": [["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"]],
+        "input": "640ccc95397f5b939ab3ac8f7d5840d2612e5f95873ff5a18a89d8979ef98a19",
+        "output": "b0f09dd4ecf03588449c7fdb5128b3820c116df45743fefe7d3f6590e922475d",
+        "read_peak": 10421070,
+        "selective_peak": 10421070,
+        "write_peak": 10421070
+      },
+      "empty": {
+        "input": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+        "parquet": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+        "read_peak": 2153485,
+        "rows": 0,
+        "vortex": "bff5445f4ecaaaf68683eaf5a0fcaf353180cf5a1580a4ed17e7b5885cc91b6e",
+        "write_peak": 2153485
+      },
+      "entropy": {
+        "answers": [{"n":62687,"total":"-138013114767955983.74"},{"n":22795,"total":"21042974236640427.66"}],
+        "file_bytes": 544847,
+        "full_peak": 10519374,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "15b8b4af4d7bc9b57a2a7d4ed0a59c470027e652e4240915c2a81e3c550e2670",
+        "output": "6dd6477d41835ef455e70d23b85b2e2df5ec331182b2f649772f58b35f5cb22a",
+        "read_peak": 10519374,
+        "selective_peak": 10519374,
+        "write_peak": 10519374
+      },
+      "late_high": {
+        "answers": [{"n":62687,"total":"88245566184.27"},{"n":22795,"total":"32078728161.86"}],
+        "file_bytes": 408977,
+        "full_peak": 10519374,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "6a23fff06a4b26de1f2c2bfbe2092c0ec795e570b08237321aa497f6cc0edb96",
+        "output": "baffead4d2782f8c0f8b93b01032abbd24294e830d6150e1121de126e38775b2",
+        "read_peak": 10519374,
+        "selective_peak": 10519374,
+        "write_peak": 10519374
+      },
+      "late_low": {
+        "answers": [{"n":62687,"total":"-20228268589.20"},{"n":22795,"total":"-7355712313.76"}],
+        "file_bytes": 31811,
+        "full_peak": 10421070,
+        "group_rows": [30720,30720,4097],
+        "groups": [["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"],["RLE","BYTE_STREAM_SPLIT"]],
+        "input": "533e7bc208055444fe196f0d5e0694377b2e13efb1061006b2b9f9967fa677c1",
+        "output": "d6c44b22e15f580c19cda0c8e4dde416789231086ba89b6c279cd629553e455f",
+        "read_peak": 10421070,
+        "selective_peak": 10421070,
+        "write_peak": 10421070
+      },
+      "low": {
+        "answers": [{"n":62687,"total":"3134.35"},{"n":22795,"total":"1937.56"}],
+        "file_bytes": 8056,
+        "full_peak": 10532638,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "9712a5b2c74ee5a7b0f6e6bf7d684f7ac5361b9bd7d576360bcf36df4d98c357",
+        "output": "9712a5b2c74ee5a7b0f6e6bf7d684f7ac5361b9bd7d576360bcf36df4d98c357",
+        "read_peak": 10532638,
+        "selective_peak": 10532638,
+        "write_peak": 10532638
+      },
+      "one_row": {
+        "input": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+        "parquet": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+        "read_peak": 2243112,
+        "rows": 1,
+        "vortex": "cea710e031db5cfb145ebf0e71a14c88360fbc7cf796279ad438628f8a01bf8c",
+        "write_peak": 2243112
+      },
+      "precision19": {
+        "input": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+        "parquet": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+        "read_peak": 2243786,
+        "rows": 3,
+        "vortex": "e9bcd50d2bdc680797482e14b6b972b043596dc1b2f2e2cc09ad245661bb3952",
+        "write_peak": 2243786
+      },
+      "precision9": {
+        "input": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+        "parquet": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+        "read_peak": 2243786,
+        "rows": 3,
+        "vortex": "b9119d6baa4e309f934de78726b8dcf8ee070159f2411c94227a7ec5e36ae49b",
+        "write_peak": 2243786
+      },
+      "sparse": {
+        "answers": [{"n":6268,"total":"6786502850.28"},{"n":2279,"total":"2483297568.00"}],
+        "file_bytes": 51804,
+        "full_peak": 10532638,
+        "group_rows": [30720,30720,4097],
+        "groups": [["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"],["PLAIN","RLE","RLE_DICTIONARY"]],
+        "input": "54ecd9c562828216c8bb17288c9c67fc88aad9552ada55f0f7fbed870ead9ddb",
+        "output": "54ecd9c562828216c8bb17288c9c67fc88aad9552ada55f0f7fbed870ead9ddb",
+        "read_peak": 10532638,
+        "selective_peak": 10532638,
+        "write_peak": 10532638
+      }
+    }
+  }
+}

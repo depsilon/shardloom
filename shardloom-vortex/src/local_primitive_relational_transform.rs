@@ -362,7 +362,9 @@ impl PreparedVortexRelational {
         {
             return Ok(());
         }
-        self.run(input, context, metrics, batch_rows, parameter, build)
+        metrics.with_ordered_input(input, parameter.is_none(), || {
+            self.run(input, context, metrics, batch_rows, parameter, build)
+        })
     }
 
     /// One admission and ordered reduction for full rows or keys with source positions.

@@ -3,13 +3,29 @@
 use super::{
     ArrowReaderMetadata, MemoryLease, OwnedLocalRead, ProjectionMask, Result, SourceGroup,
     batch_work, failed,
-    selection::{Cursor, GroupSelection},
+    selection::{Cursor, GroupSelection, Positions},
 };
 use parquet::{
-    arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder},
+    arrow::arrow_reader::{
+        ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder, RowSelection,
+    },
     file::{metadata::RowGroupMetaData, reader::ChunkReader},
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
+
+impl GroupSelection {
+    pub(super) fn into_reader(self, base: u64, rows: u64) -> Result<(RowSelection, Cursor)> {
+        let cursor = self.into_cursor(base, rows)?;
+        let selection = match &cursor.positions {
+            Positions::Runs(runs) => RowSelection::from_consecutive_ranges(
+                runs.values.iter().cloned(),
+                usize::try_from(rows).map_err(failed)?,
+            ),
+            Positions::Bits(bits) => RowSelection::from_boolean_buffer(bits.clone().into()),
+        };
+        Ok((selection, cursor))
+    }
+}
 
 /// The reader releases provider buffers before returning its workspace.
 pub(super) struct PhysicalReader {
@@ -102,5 +118,25 @@ impl Rows {
             expected,
             cursor,
         ))
+    }
+}
+
+impl super::PreparedColumnarSource {
+    pub(super) fn projected_chunk_leaves(&self) -> usize {
+        let file_count = self.source.files.len();
+        let mut physical_leaf_columns = 0usize;
+        for file_index in 0..file_count {
+            let file = self.source.parquet_file(file_index);
+            let physical_projection = self.source.projection_for(&file, &self.projection);
+            let mask = ProjectionMask::roots(
+                file.metadata.parquet_schema(),
+                physical_projection.iter().copied(),
+            );
+            let leaves = (0..file.metadata.parquet_schema().num_columns())
+                .filter(|&i| mask.leaf_included(i))
+                .count();
+            physical_leaf_columns = physical_leaf_columns.max(leaves);
+        }
+        physical_leaf_columns
     }
 }

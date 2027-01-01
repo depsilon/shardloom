@@ -3,10 +3,10 @@
 
 use super::{
     Metrics, NativeExecutionContext, Node, NodeKind, ReservedVec, Result,
-    native_relational_aggregate::{Aggregate, Function, Program},
+    native_relational_aggregate::{Aggregate, Function, Program, Spec},
     source_path,
 };
-use crate::universal_format_io::demanded::IntegerColumn;
+use crate::local_primitives::native_integer::{Completion, IntegerColumn, IntegerFacts};
 use shardloom_core::native_io_decisions::{
     NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason, NativeIoObservedWork,
 };
@@ -63,7 +63,25 @@ fn source_count(
         )?;
         return Ok(None);
     };
-    input.metadata_aggregate(index, &mut [], context)
+    Ok(input
+        .integer_aggregate(index, &mut [], context)?
+        .map(|done| done.rows()))
+}
+
+fn accepts_integer_facts(spec: &Spec) -> bool {
+    spec.groups.is_empty()
+        && spec.group_names.is_empty()
+        && !spec.measures.is_empty()
+        && spec.fields.len() == spec.measures.len()
+        && spec.measures.len() <= super::super::footer_aggregate::MAX_MEASURES
+        && spec.admits_parallel_range_merge()
+        && spec.measures.iter().all(|m| {
+            m.filter_column.is_none()
+                && matches!(
+                    m.function,
+                    Function::Sum | Function::Avg | Function::Count | Function::Min | Function::Max
+                )
+        })
 }
 
 /// Resolve each physical column once, even for SUM, AVG and COUNT of
@@ -80,20 +98,7 @@ fn source_totals<'a>(
     let Some(spec) = program.plain_measures() else {
         return Ok(None);
     };
-    if !spec.groups.is_empty()
-        || !spec.group_names.is_empty()
-        || spec.measures.is_empty()
-        || spec.fields.len() != spec.measures.len()
-        || spec.measures.len() > super::super::footer_aggregate::MAX_MEASURES
-        || !spec.admits_parallel_range_merge()
-        || spec.measures.iter().any(|m| {
-            m.filter_column.is_some()
-                || !matches!(
-                    m.function,
-                    Function::Sum | Function::Avg | Function::Count | Function::Min | Function::Max
-                )
-        })
-    {
+    if !accepts_integer_facts(spec) {
         return Ok(None);
     }
     let Some(index) = source_path::projected_batch(node) else {
@@ -124,9 +129,11 @@ fn source_totals<'a>(
             return Ok(None);
         }
         let needs_sum = matches!(measure.function, Function::Sum | Function::Avg);
+        let needs_bounds = matches!(measure.function, Function::Min | Function::Max);
         *slot = Some(
             if let Some(i) = columns.values.iter().position(|col| col.name == physical) {
                 columns.values[i].needs_sum |= needs_sum;
+                columns.values[i].needs_bounds |= needs_bounds;
                 i
             } else {
                 let i = columns.values.len();
@@ -134,7 +141,8 @@ fn source_totals<'a>(
                     name: physical,
                     ptype,
                     needs_sum,
-                    facts: crate::universal_format_io::demanded::IntegerFacts::default(),
+                    needs_bounds,
+                    facts: IntegerFacts::default(),
                 })?;
                 i
             },
@@ -143,20 +151,23 @@ fn source_totals<'a>(
     if columns.values.is_empty() {
         return Ok(None);
     }
-    let Some(rows) = input.metadata_aggregate(index, &mut columns.values, context)? else {
+    let Some(done) = input.integer_aggregate(index, &mut columns.values, context)? else {
         return Ok(None);
     };
-    let aggregate = Aggregate::from_integer_metadata(
+    let rows = done.rows();
+    if matches!(done, Completion::Metadata(_)) {
+        super::add(
+            &metrics.metadata_integer_columns,
+            columns.values.len() as u64,
+        )?;
+        super::add(&metrics.metadata_integer_rows, rows)?;
+    }
+    Aggregate::from_integer_facts(
         spec,
         rows,
         &columns.values,
         &slots[..spec.measures.len()],
         context,
-    )?;
-    super::add(
-        &metrics.metadata_integer_columns,
-        columns.values.len() as u64,
-    )?;
-    super::add(&metrics.metadata_integer_rows, rows)?;
-    Ok(Some(aggregate))
+    )
+    .map(Some)
 }

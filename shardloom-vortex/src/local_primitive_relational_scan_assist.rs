@@ -55,7 +55,7 @@ fn portions<R>(
     read: impl FnOnce(&mut dyn FnMut(OwnedSourceBatch) -> Result<()>) -> Result<R>,
     send: &mut dyn FnMut(Portion) -> Result<()>,
 ) -> Result<R> {
-    let depth = usize::try_from(ranges::ORDERED_BATCHES_PER_READER).expect("batch depth fits");
+    let depth = usize::try_from(ranges::ASSIST_BATCHES_PER_LANE).expect("batch depth fits");
     let mut portion = Portion::with_capacity(ctx.memory(), depth)?;
     let result = read(&mut |batch| {
         portion.push(batch)?;

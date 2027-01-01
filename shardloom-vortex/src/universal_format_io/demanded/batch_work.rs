@@ -1,10 +1,15 @@
 //! Applied row geometry at compatibility decoder continuation boundaries.
 //! Held chunks, dictionaries and stripe streams retain their separate owners.
 
-use super::{Result, failed};
+use super::{PreparedColumnarSource, Result, chunks::SelectedChunks, failed};
+use crate::native_work_sizing::ReaderCost;
 use arrow_array::RecordBatch;
-use arrow_schema::Schema;
-use parquet::{arrow::ProjectionMask, file::metadata::RowGroupMetaData};
+use arrow_schema::{DataType, Schema};
+use parquet::{
+    arrow::ProjectionMask,
+    file::metadata::{ColumnChunkMetaData, RowGroupMetaData},
+};
+use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_exec::{
     adaptive_work::{AdaptiveWorkReport, AdaptiveWorkSizer, WorkCost, WorkLimits, WorkShape},
     live_memory::LiveMemoryPool,
@@ -139,17 +144,155 @@ pub(super) fn alignment_cost(
     Ok(cost)
 }
 
+/// Reuse the decoder's row cost only where both the physical and logical
+/// ordinals describe the same fixed-width fields. Dictionary children, name
+/// remapping, and partition values may keep additional storage alive.
+pub(super) fn fixed_projection(
+    prepared: &PreparedColumnarSource,
+    index: usize,
+) -> Option<WorkCost> {
+    let source = &prepared.source;
+    let file = &source.files[index];
+    if !source.collection.files[index].partitions.is_empty()
+        || source.table.is_some()
+        || prepared.projection.is_empty()
+        || !prepared.projection.iter().all(|&i| {
+            let Some(field) = file.schema.fields().get(i) else {
+                return false;
+            };
+            let ty = field.data_type();
+            (ty.primitive_width().is_some() || ty == &DataType::Boolean)
+                && source.schema.fields().get(i) == Some(field)
+                && file
+                    .encoded_parquet
+                    .as_ref()
+                    .is_none_or(|encoded| encoded.schema().fields().get(i) == Some(field))
+        })
+    {
+        return None;
+    }
+    projected_cost(&file.schema, &prepared.projection, None, &[]).ok()
+}
+
+/// Adjacent regions can overlap at a blocked send. Keep the largest batch
+/// even when the next cursor opens on a different (larger) region.
+#[derive(Default)]
+pub(super) struct RegionCosts {
+    cursor: u64,
+    batch: u64,
+    combined: Option<u64>,
+}
+
+impl RegionCosts {
+    pub(super) fn include(&mut self, cursor: u64, cost: WorkCost, rows: u64) {
+        let batch = cost.fixed_bytes.saturating_add(
+            cost.bytes_per_unit
+                .saturating_mul(rows.min(MAX_ROWS as u64)),
+        );
+        self.cursor = self.cursor.max(cursor);
+        self.batch = self.batch.max(batch);
+    }
+
+    pub(super) fn opaque(&mut self, bytes: u64) {
+        self.combined = Some(self.combined.unwrap_or(0).max(bytes));
+    }
+
+    pub(super) fn finish(self) -> ReaderCost {
+        // A proof for one file cannot discharge the next file's owners.
+        let separate = ReaderCost::Separate {
+            cursor: self.cursor,
+            batch: self.batch,
+        };
+        match self.combined {
+            Some(bytes) => separate.live(1).max(bytes).into(),
+            None => separate,
+        }
+    }
+}
+
+pub(super) fn column_chunks(
+    prepared: &PreparedColumnarSource,
+    cancellation: &CancellationToken,
+) -> Result<ReaderCost> {
+    let mut peak = RegionCosts {
+        batch: 64 * 1024,
+        ..RegionCosts::default()
+    };
+    for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
+        let index = groups[0].file;
+        let file = prepared.source.parquet_file(index);
+        let projection = prepared.source.projection_for(&file, &prepared.projection);
+        let mask =
+            ProjectionMask::roots(file.metadata.parquet_schema(), projection.iter().copied());
+        let batch = fixed_projection(prepared, index);
+        for group in groups {
+            cancellation.check()?;
+            let physical = file.metadata.metadata().row_group(group.index);
+            let mut wire = 0_u64;
+            let mut count = 0;
+            let Ok(workspace) = selected_workspace(physical, &mask, |column| {
+                wire = wire
+                    .saturating_add(u64::try_from(column.compressed_size()).unwrap_or(u64::MAX));
+                count += 1;
+            }) else {
+                // Preserve the ordinary reader's diagnostic in input order.
+                return Ok(u64::MAX.into());
+            };
+            let held = workspace
+                .saturating_add(wire)
+                .saturating_add(SelectedChunks::directory_bytes(count).unwrap_or(u64::MAX));
+            if let Some(cost) = batch {
+                peak.include(held, cost, group.rows);
+            } else {
+                peak.opaque(held);
+            }
+        }
+    }
+    Ok(peak.finish())
+}
+
 /// Preserve the admitted Parquet page/decode envelope independently of the
 /// next output-row target. Compressed buffers keep their own I/O leases.
 pub(super) fn parquet_workspace(group: &RowGroupMetaData, mask: &ProjectionMask) -> Result<u64> {
+    selected_workspace(group, mask, |_| {})
+}
+
+fn selected_workspace(
+    group: &RowGroupMetaData,
+    mask: &ProjectionMask,
+    mut observe: impl FnMut(&ColumnChunkMetaData),
+) -> Result<u64> {
     group
         .columns()
         .iter()
         .enumerate()
         .filter(|(i, _)| mask.leaf_included(*i))
         .try_fold(8192_u64, |sum, (_, column)| {
+            observe(column);
             let size = u64::try_from(column.uncompressed_size()).map_err(failed)?;
             sum.checked_add(size)
                 .ok_or_else(|| failed("decoder workspace overflow"))
         })
+}
+
+#[test]
+fn mixed_reader_lifetimes_require_proof_for_every_region() {
+    for first in [true, false] {
+        let mut peak = RegionCosts::default();
+        if first {
+            peak.opaque(12);
+        }
+        peak.include(
+            40,
+            WorkCost {
+                fixed_bytes: 10,
+                bytes_per_unit: 1,
+            },
+            50,
+        );
+        if !first {
+            peak.opaque(12);
+        }
+        assert_eq!(peak.finish(), ReaderCost::from(100));
+    }
 }

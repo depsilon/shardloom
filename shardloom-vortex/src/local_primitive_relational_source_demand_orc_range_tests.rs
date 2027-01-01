@@ -43,6 +43,107 @@ fn prepare_lanes(
 }
 
 #[test]
+fn direct_reduction_and_ordered_read_have_different_live_owners() {
+    use super::super::count_tests::{aggregate, measure};
+    const N: usize = STRIPE * 2;
+    let values = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter_values(0..i64::try_from(N).unwrap()))
+            as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let stripes = Fixture::striped(values.clone(), false, STRIPE);
+    let chunks = ParquetFixture::with_batch_rows(values, EnabledStatistics::None, STRIPE);
+    let token = CancellationToken::default();
+    for chunked in [false, true] {
+        for reduce in [true, false] {
+            // Require evaluation of every value on both readers. Neither
+            // metadata nor an unfiltered integer reduction can finish here.
+            let positive = Some(PredicateExpr::Compare {
+                column: ColumnRef::new("n").unwrap(),
+                op: ComparisonOp::GtEq,
+                value: StatValue::Int64(0),
+            });
+            let scan = if chunked {
+                chunks.scan(&["n"], positive)
+            } else {
+                scan(&stripes.path, positive)
+            };
+            let plan = if reduce {
+                aggregate(scan, vec![measure("max", Some("n"), "largest")])
+            } else {
+                scan
+            };
+            let prepared = if chunked {
+                let resources = ExecutionResources::from_bytes(
+                    64 << 20,
+                    2,
+                    ExecutionResourceOrigin::ExecutionCall,
+                )
+                .unwrap();
+                chunks.prepare_with_policy(
+                    &plan,
+                    VortexLocalPrimitiveExecutionPolicy::from_resources(resources).unwrap(),
+                )
+            } else {
+                prepare_lanes(&stripes.path, plan, 2, 64 << 20)
+            };
+            let held = prepared.batch_sources[0].local.as_ref().unwrap();
+            let pool = prepared.session.shared_memory_pool();
+            let cost = prepared
+                .session
+                .with_native_execution_context(&token, |ctx| held.bound_workspace(ctx))
+                .unwrap();
+            assert!(matches!(
+                cost,
+                crate::native_work_sizing::ReaderCost::Separate { .. }
+            ));
+            let idle = pool.snapshot();
+            let available = 2 * cost.live(2);
+            let pressure = pool
+                .reserve(idle.limit_bytes - idle.reserved_bytes - available)
+                .unwrap();
+            let mut count = 0;
+            let completed = prepared
+                .for_each_arrow_batch(&token, |batch| {
+                    let column = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    if reduce {
+                        assert_eq!(column.value(0), i64::try_from(N - 1).unwrap());
+                    } else {
+                        assert!(
+                            column.iter().eq((count..count + batch.num_rows())
+                                .map(|i| Some(i64::try_from(i).unwrap())))
+                        );
+                    }
+                    count += batch.num_rows();
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(count, if reduce { 1 } else { N });
+            let input = completed.execution.input.as_ref().unwrap();
+            assert_eq!(input.parallel_range_workers, if reduce { 2 } else { 0 });
+            assert_eq!(input.columnar_rows_decoded, N as u64);
+            assert_eq!(input.columnar_row_groups_read, 2);
+            assert!(completed.execution.native_io_certificate.is_certified());
+            drop((completed, pressure));
+            let after = prepared.snapshot();
+            assert_eq!(
+                after.memory.reserved_bytes,
+                idle.reserved_bytes + after.columnar_coverage_bytes
+            );
+            pool.reclaim_optional_memory();
+            assert_eq!(pool.snapshot().reserved_bytes, idle.reserved_bytes);
+            drop(prepared);
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
 fn record_then_reduce_stripes_keeps_the_first_predicate_local() {
     use super::super::super::aggregate_tests::{aggregate, measure};
     let fixture = striped();
@@ -330,6 +431,57 @@ fn one_cursor_hands_off_a_single_stripe_without_more_reads() {
 }
 
 #[test]
+fn one_ordered_stripe_can_feed_a_nonmergeable_consumer_without_splitting_it() {
+    use super::super::super::aggregate_tests::{aggregate, measure};
+    use crate::local_primitives::prepared_relational::ranges::observe_handoffs;
+    let rows = 131_081;
+    let batch = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter((0..rows).map(|i| {
+            (i % 19 != 0).then_some(i64::try_from(i % 513).unwrap() - 211)
+        }))) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let fixture = Fixture::striped(batch, true, rows);
+    let run = |lanes| {
+        let input = scan(&fixture.path, None);
+        let plan = aggregate(
+            input,
+            &[],
+            vec![measure("stddev_pop", Some("n"), "deviation")],
+        );
+        let prepared = prepare_lanes(&fixture.path, plan, lanes, 256 << 20);
+        let before = prepared.snapshot().memory.reserved_bytes;
+        let (result, sent) = observe_handoffs(|attempts, _| {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            (result, attempts.try_iter().count())
+        });
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.columnar_rows_decoded, rows as u64);
+        assert_eq!(report.parallel_range_tasks, 0);
+        assert_eq!(report.source_workers, 1);
+        assert_eq!(report.operator_workers, 1);
+        if lanes == 1 {
+            assert_eq!(sent, 0);
+        } else {
+            assert!(sent > 1);
+            assert_eq!(sent as u64, report.payload_batches);
+        }
+        let read = (
+            json_rows(&result),
+            report.columnar_data_read_requests,
+            report.columnar_data_read_bytes,
+        );
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        read
+    };
+    assert_eq!(run(1), run(4));
+}
+
+#[test]
 fn orc_stripe_bytes_do_not_authorize_a_second_top_k_payload_read() {
     use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};
 
@@ -478,8 +630,8 @@ fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
     assert_eq!(json_rows(&single), vec![json!({"n":0})]);
     assert_work(&single, 1, STRIPE as u64);
 
-    // Only the unselected payload is wide. The reader's conservative
-    // per-stripe allowance must decline concurrency without decoding it.
+    // Only the unselected payload is wide. Its wire stripe still counts
+    // once per reader. The queue holds only the numeric projection.
     let rows = 4 * STRIPE;
     let batch = RecordBatch::try_from_iter([
         (
@@ -497,20 +649,40 @@ fn orc_ranges_keep_prefix_single_stripe_and_pressure_on_the_ordered_reader() {
     ])
     .unwrap();
     let wide = Fixture::striped(batch, true, STRIPE);
-    let limited = prepare_lanes(&wide.path, scan(&wide.path, None), 4, 24 << 20);
-    let mut delivered = 0;
-    let result = limited
-        .for_each_batch(&CancellationToken::default(), |batch, _| {
-            delivered += batch.len();
-            Ok(())
-        })
-        .unwrap();
-    let input = result.input.unwrap();
-    assert_eq!(delivered, rows);
-    assert_eq!(input.parallel_range_tasks, 0);
-    assert_eq!(input.parallel_range_declined_sources, 1);
-    assert_eq!(input.columnar_rows_decoded, rows as u64);
-    assert!(input.columnar_data_read_bytes < 1024 * 1024);
+    let mut physical = None;
+    for (limit, tasks, declined) in [(24 << 20, 4, 0), (8 << 20, 0, 1)] {
+        let limited = prepare_lanes(&wide.path, scan(&wide.path, None), 4, limit);
+        let before = limited.snapshot().memory.reserved_bytes;
+        let mut delivered = 0;
+        let result = limited
+            .for_each_batch(&CancellationToken::default(), |batch, context| {
+                let mut execution = context.native_session().create_execution_ctx();
+                let values = crate::local_primitives::logical_field_from_native_array(&batch, "n")?
+                    .execute::<PrimitiveArray>(&mut execution)
+                    .unwrap();
+                for &value in values.as_slice::<i64>() {
+                    assert_eq!(value, i64::try_from(delivered).unwrap());
+                    delivered += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(result.native_io_certificate.is_certified());
+        let input = result.input.as_ref().unwrap();
+        assert_eq!(delivered, rows);
+        assert_eq!(input.parallel_range_tasks, tasks);
+        assert_eq!(input.parallel_range_declined_sources, declined);
+        assert_eq!(input.columnar_rows_decoded, rows as u64);
+        assert!(input.columnar_data_read_bytes < 1024 * 1024);
+        assert_eq!(
+            *physical.get_or_insert(input.columnar_data_read_bytes),
+            input.columnar_data_read_bytes
+        );
+        drop(result);
+        let after = limited.snapshot().memory;
+        assert_eq!(after.reserved_bytes, before);
+        assert!(after.peak_reserved_bytes <= limit);
+    }
 }
 
 #[test]

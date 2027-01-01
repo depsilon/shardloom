@@ -22,14 +22,16 @@ impl Execution<'_, '_> {
     ) -> Result<Option<ColumnarReadReport>> {
         // Exact, disjoint key and payload projections are a reader proof.
         // Retain the serial lifecycle for unpriced groups and richer values.
-        if !source.reuse_keys || context.cpu_lanes() <= 1 || source.phase.row_group_count() < 2 {
+        if !source.reuses_keys() || context.cpu_lanes() <= 1 || source.phase.row_group_count() < 2 {
             return Ok(None);
         }
         let session = &self.prepared.session;
-        let budget = ranges::Budget::ordered(
-            source.phase.max_selected_row_group_workspace_estimate(),
-            u64::MAX,
-        );
+        let cost = source.phase.bound_workspace(context)?;
+        let budget = if payload {
+            ranges::Budget::delivery(cost, u64::MAX)
+        } else {
+            ranges::Budget::direct(cost, u64::MAX)
+        };
         let Some(mut admission) = budget.admit(
             session,
             source.phase.total_selected_rows(),

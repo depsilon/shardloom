@@ -17,6 +17,9 @@ const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 mod adaptive;
 pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership};
 
+#[path = "native_relational_index_pipeline.rs"]
+mod pipeline;
+
 #[path = "native_relational_index_integer.rs"]
 pub(super) mod integer;
 
@@ -223,7 +226,7 @@ impl RowIndex {
             return Ok(Probe::Absent);
         }
         if let Some(controls) = &self.controls {
-            return self.find_with_controls(hash, &controls.values, cancellation, equal);
+            return self.find_with_controls(hash, &controls.values, None, cancellation, equal);
         }
         let mut bucket = compound_count_partial::bucket(hash, self.buckets.len());
         let mut visited = 0usize;
@@ -265,6 +268,7 @@ impl RowIndex {
         &self,
         hash: u64,
         controls: &[u8],
+        mut first: Option<pipeline::Head>,
         cancellation: &CancellationToken,
         mut equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Probe> {
@@ -276,7 +280,12 @@ impl RowIndex {
             if visited != 0 && visited.is_multiple_of(1024) {
                 cancellation.check()?;
             }
-            let (mut matches, empty) = probe_group(controls, bucket, fingerprint);
+            let (mut matches, empty, mut prefetched) = if let Some(head) = first.take() {
+                (head.matches, head.empty, head.position)
+            } else {
+                let (matches, empty) = probe_group(controls, bucket, fingerprint);
+                (matches, empty, EMPTY)
+            };
             #[cfg(all(test, debug_assertions))]
             super::native_relational_observation::record(|counts| {
                 counts.row_index_metadata_groups += 1;
@@ -291,7 +300,11 @@ impl RowIndex {
                     counts.row_index_bucket_reads += 1;
                     consumed = lane + 1;
                 });
-                let position = self.buckets.position((bucket + lane) & mask);
+                let position = if prefetched == EMPTY {
+                    self.buckets.position((bucket + lane) & mask)
+                } else {
+                    std::mem::replace(&mut prefetched, EMPTY)
+                };
                 let entry = self.entries.at(position);
                 #[cfg(all(test, debug_assertions))]
                 super::native_relational_observation::record(|counts| {

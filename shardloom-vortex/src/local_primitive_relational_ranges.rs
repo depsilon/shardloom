@@ -40,6 +40,10 @@ pub(in crate::local_primitives) use budget::Budget;
 /// space and one batch at the consuming operator. Buffer allocations
 /// themselves remain charged to the shared memory pool until release.
 pub(super) const ORDERED_BATCHES_PER_READER: u64 = BOUNDED_CHANNEL_DEPTH as u64 + 2;
+/// A helper can own a complete portion while a reader builds its next
+/// one. Price each lane for a portion independently of queue geometry.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) const ASSIST_BATCHES_PER_LANE: u64 = 4;
 pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 
 /// Each admission chooses one schedule. A cursor, a bounded handoff
@@ -287,7 +291,7 @@ impl Admission {
         context: &NativeExecutionContext<'_>,
     ) -> Result<(usize, Option<MemoryLease>)> {
         let Schedule::Yielding { pages, page_bytes } = self.schedule else {
-            return Ok((BOUNDED_CHANNEL_DEPTH, None));
+            return Ok((self.budget.pending, None));
         };
         if page_bytes == 0 || pages == 0 {
             return Ok((0, None));
@@ -327,7 +331,7 @@ impl Admission {
         if workers < 2 {
             return false;
         }
-        self.budget = budget;
+        self.budget = budget.for_lanes(workers, context);
         if workers < self.workers {
             let units = self
                 .ranges
@@ -386,7 +390,10 @@ impl Admission {
             // No helper builds a private copy, even with a narrow grant.
             None => (Ownership::Move, 0),
         };
-        let budget = self.budget.with_state(fixed.unwrap_or(0), overlap);
+        let budget = self
+            .budget
+            .assisted()
+            .with_state(fixed.unwrap_or(0), overlap);
         let lanes = budget
             .capacity(readers.saturating_mul(2), context)
             .min(self.pool.active_worker_limit().saturating_add(1));
@@ -409,6 +416,10 @@ impl Admission {
             return self.task_count() - extra;
         }
         self.task_count()
+    }
+
+    pub(super) fn ordered_owners(&self) -> u64 {
+        self.budget.pending as u64 + 2
     }
 
     pub(super) fn task_count(&self) -> usize {
@@ -550,6 +561,9 @@ impl Admission {
             + 'static,
     {
         let yielding = matches!(self.schedule, Schedule::Yielding { .. });
+        if !yielding && consume.is_some() && self.budget.pending == 0 {
+            return Err(failed("direct range grant cannot queue output"));
+        }
         if yielding && consume.is_none() {
             return Err(failed("yielding reduction has no consumer"));
         }

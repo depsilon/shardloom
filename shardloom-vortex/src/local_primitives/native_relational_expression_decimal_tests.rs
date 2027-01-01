@@ -17,6 +17,7 @@ use vortex::array::{
 #[cfg(debug_assertions)]
 fn check_preparations(
     left: &ArrayRef,
+    op: BinaryOp,
     right: &ArrayRef,
     admitted: bool,
     counts: &crate::local_primitives::native_relational_observation::Counts,
@@ -29,6 +30,20 @@ fn check_preparations(
     let literal = [left, right]
         .into_iter()
         .find_map(|a| a.as_opt::<vortex::array::arrays::Constant>());
+    let precision = |operand: &ArrayRef| {
+        scalar::decimal_operand(0, operand.dtype())
+            .unwrap()
+            .precision_scale()
+            .0
+    };
+    let bounded = admitted
+        && literal.is_none()
+        && op == BinaryOp::Multiply
+        && precision(left) + precision(right) <= 38;
+    assert_eq!(
+        counts.expression_bounded_product_rows,
+        if bounded { rows } else { 0 }
+    );
     let optimized = admitted && literal.is_some_and(|v| v.scalar().is_valid());
     assert_eq!(
         counts.expression_decimal_literal_rows,
@@ -101,7 +116,7 @@ fn agrees(left: ArrayRef, op: BinaryOp, right: ArrayRef, admitted: bool) {
             let counter = crate::local_primitives::native_relational_observation::Session::start();
             let result = expression.evaluate(&input, context);
             #[cfg(debug_assertions)]
-            check_preparations(&left, &right, admitted, &counter.finish());
+            check_preparations(&left, op, &right, admitted, &counter.finish());
             let _ = admitted;
             match (reference, result) {
                 (Ok(expected), Ok(actual)) => {
@@ -350,6 +365,34 @@ fn decimal_binary_preserves_mixed_scales_slices_signed_order_and_integer_values(
         agrees(rate.clone(), op, integer.clone(), true);
     }
     agrees(rate, BinaryOp::Divide, prices, false);
+}
+
+#[test]
+fn decimal_binary_selects_the_complete_product_domain_before_reading_values() {
+    // Even 37 digits require both halves of an i128. Neither input can be
+    // truncated to the width of the other or to its first observed value.
+    for (p, q) in [(1, 37), (15, 22), (18, 20), (19, 19), (19, 20), (38, 1)] {
+        let a = 10_i128.pow(u32::from(p)) - 1;
+        let b = 10_i128.pow(u32::from(q)) - 1;
+        let values = |v: i128, precision: u8| {
+            DecimalArray::from_option_iter(
+                [Some(0_i128), Some(1), Some(-v), None, Some(v)],
+                DecimalDType::new(precision, i8::from(precision > 1)),
+            )
+            .into_array()
+        };
+        let l = values(a, p);
+        let r = values(b, q);
+        agrees(l.clone(), BinaryOp::Multiply, r.clone(), true);
+        agrees(r, BinaryOp::Multiply, l, true);
+    }
+    let numbers = PrimitiveArray::from_iter([0, 1, u64::MAX]).into_array();
+    let money = DecimalArray::from_option_iter(
+        [Some(1_i128), None, Some(-(10_i128.pow(18) - 1))],
+        DecimalDType::new(18, 2),
+    )
+    .into_array();
+    agrees(numbers, BinaryOp::Multiply, money, true);
 }
 
 #[test]

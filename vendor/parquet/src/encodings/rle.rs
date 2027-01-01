@@ -488,6 +488,26 @@ impl RleDecoder {
         Ok(Some(value))
     }
 
+    /// Return one bounded run for a dictionary visitor. Packed values
+    /// remain in the ordinary bit reader until get_batch consumes them.
+    #[cfg(feature = "arrow")]
+    pub(crate) fn dictionary_run(&mut self, limit: usize) -> Result<(usize, Option<u64>)> {
+        while self.rle_left == 0 && self.bit_packed_left == 0 {
+            if !self.reload()? {
+                return Ok((0, None));
+            }
+        }
+        if self.rle_left != 0 {
+            let n = limit.min(self.rle_left as usize);
+            let value = self
+                .current_value
+                .ok_or_else(|| general_err!("missing RLE value"))?;
+            self.rle_left -= n as u32;
+            return Ok((n, Some(value)));
+        }
+        Ok((limit.min(self.bit_packed_left as usize), None))
+    }
+
     #[inline(never)]
     pub fn get_batch<T: BitPacking + Clone>(&mut self, buffer: &mut [T]) -> Result<usize> {
         assert!(size_of::<T>() <= size_of::<u64>());

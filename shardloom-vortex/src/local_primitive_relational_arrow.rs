@@ -114,7 +114,21 @@ impl PreparedVortexRelational {
             super::BATCH_ROWS,
             super::FileScanBatching::Output,
             input,
-            || initialize(self.output_credit_window(requested())?),
+            || {
+                let admission = self.output_credit_window(requested())?;
+                let completion = admission
+                    .as_ref()
+                    .map(super::OutputCreditWindow::completion);
+                initialize(admission)?;
+                // The callback owns the actual FIFO. Its verification handle
+                // must see the final acknowledgment before certification.
+                Ok(move |rows, batches| {
+                    if let Some(completion) = completion {
+                        completion.verify(rows, batches)?;
+                    }
+                    Ok(())
+                })
+            },
             |array, context| delivery.push(array, context),
         )?;
         let result = finish_delivery(execution, delivery)?;

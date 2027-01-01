@@ -13,95 +13,149 @@ pub(super) enum Mapping<'a> {
     Table(&'a super::generic::FileMapping),
 }
 
-pub(super) fn excluded(
-    metadata: &ArrowReaderMetadata,
-    group: usize,
-    predicate: &PredicateExpr,
-    logical_schema: &arrow_schema::Schema,
-    mapping: Mapping<'_>,
-) -> bool {
-    match predicate {
-        PredicateExpr::AlwaysFalse => true,
-        PredicateExpr::And(children) => children
-            .iter()
-            .any(|child| excluded(metadata, group, child, logical_schema, mapping)),
-        _ => {
-            let Some(column) = predicate.column() else {
-                return false;
+/// Exclusion needs a disproof for each consumer. Predicates, virtual
+/// fields and trusted complete facts have the same meaning for every
+/// physical region, irrespective of its directory and encoding.
+#[derive(Clone, Copy)]
+pub(super) struct Region<'a> {
+    pub(super) facts: super::generic::HeldFacts<'a>,
+    pub(super) physical: &'a arrow_schema::Schema,
+    pub(super) logical: &'a arrow_schema::Schema,
+    pub(super) mapping: Mapping<'a>,
+}
+
+impl super::LocalColumnarSource {
+    pub(super) fn exclusion(&self, index: usize, projection: &[usize]) -> Option<Region<'_>> {
+        let file = &self.files[index];
+        let mapping = match &self.table {
+            Some(_) => Mapping::Table(self.table_mapping(index, projection)?),
+            None => Mapping::File(&self.collection.files[index].partitions),
+        };
+        Some(Region {
+            facts: file.held_facts()?,
+            physical: &file.schema,
+            logical: &self.schema,
+            mapping,
+        })
+    }
+}
+
+impl super::generic::Reader {
+    /// The bound order is shared by every decoder. A prefix is defined over
+    /// source rows, so runtime predicates cannot move its endpoint.
+    pub(super) fn next_selected_group(
+        &mut self,
+        prepared: &super::PreparedColumnarSource,
+        cancellation: &super::CancellationToken,
+    ) -> super::Result<Option<super::SourceGroup>> {
+        while self.next_group < self.group_end {
+            let Some(&group) = prepared.row_groups.get(self.next_group) else {
+                break;
             };
-            let Ok(rows) = u64::try_from(metadata.metadata().row_group(group).num_rows()) else {
-                return false;
-            };
-            let partitions = match mapping {
-                Mapping::Table(file) => {
-                    return logical_schema
-                        .index_of(column.as_str())
-                        .ok()
-                        .and_then(|index| file.constant(index))
-                        .and_then(|value| constant_stats(value, rows))
-                        .is_some_and(|stats| excluded_by_stats(predicate, &stats));
-                }
-                Mapping::File(partitions) => partitions,
-            };
-            // These facts come from admitted schema/partition mapping, not from
-            // an absent statistics entry. Stored columns always use their own
-            // file's physical schema; ordinals can differ across union members.
-            if let Some(stats) = mapped_stats(
-                column.as_str(),
-                metadata.schema(),
-                logical_schema,
-                partitions,
-                rows,
-            ) {
-                return excluded_by_stats(predicate, &stats);
-            }
-            let Ok(index) = metadata.schema().index_of(column.as_str()) else {
-                return false;
-            };
-            let descriptor = metadata.parquet_schema();
-            let leaves: Vec<_> = (0..descriptor.num_columns())
-                .filter(|&leaf| descriptor.get_column_root_idx(leaf) == index)
-                .collect();
-            if leaves.len() != 1 {
-                return false;
-            }
-            let field = metadata.schema().field(index);
-            if !matches!(
-                field.data_type(),
-                DataType::Boolean
-                    | DataType::Int8
-                    | DataType::Int16
-                    | DataType::Int32
-                    | DataType::Date32
-                    | DataType::Int64
-                    | DataType::UInt8
-                    | DataType::UInt16
-                    | DataType::UInt32
-                    | DataType::UInt64
-                    | DataType::Utf8
-                    | DataType::LargeUtf8
-                    | DataType::Utf8View
-            ) {
-                return false;
-            }
-            let group = metadata.metadata().row_group(group);
-            let Some(statistics) = group.column(leaves[0]).statistics() else {
-                return false;
-            };
-            let mut stats = SegmentStats::with_row_count(rows);
-            stats.null_count = statistics.null_count_opt();
-            stats.exactness = StatisticsExactness::Exact;
-            if !statistics.is_min_max_deprecated()
-                && statistics.min_is_exact()
-                && statistics.max_is_exact()
+            cancellation.check()?;
+            self.next_group += 1;
+            if prepared.max_rows.is_none()
+                && (self.mandatory_predicate.is_some() || self.runtime_predicate.is_some())
+                && let Some(region) = prepared.source.exclusion(group.file, &prepared.projection)
+                && (self
+                    .mandatory_predicate
+                    .as_ref()
+                    .is_some_and(|(p, _)| region.excluded(group, p))
+                    || self
+                        .runtime_predicate
+                        .as_ref()
+                        .is_some_and(|p| region.excluded(group, p)))
             {
-                let (min, max) = bounds(statistics, field.data_type());
-                stats.min_value = min;
-                stats.max_value = max;
+                self.row_groups_pruned += 1;
+                continue;
             }
-            excluded_by_stats(predicate, &stats)
+            return Ok(Some(group));
+        }
+        Ok(None)
+    }
+}
+
+impl Region<'_> {
+    pub(super) fn excluded(self, group: super::SourceGroup, predicate: &PredicateExpr) -> bool {
+        match predicate {
+            PredicateExpr::AlwaysFalse => true,
+            PredicateExpr::And(children) => {
+                children.iter().any(|child| self.excluded(group, child))
+            }
+            _ => predicate
+                .column()
+                .and_then(|column| self.field(group, column.as_str()))
+                .is_some_and(|stats| excluded_by_stats(predicate, &stats)),
         }
     }
+
+    fn field(self, group: super::SourceGroup, name: &str) -> Option<SegmentStats> {
+        match self.mapping {
+            Mapping::Table(file) => {
+                let index = self.logical.index_of(name).ok()?;
+                constant_stats(file.constant(index)?, group.rows)
+            }
+            Mapping::File(partitions) => {
+                mapped_stats(name, self.physical, self.logical, partitions, group.rows).or_else(
+                    || {
+                        self.facts
+                            .stats(group.index, self.physical, name, group.rows)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// Read exactly one projected leaf. Nested or uncertain roots cannot
+/// prove a value bound, and no auxiliary leaf list is needed.
+pub(super) fn chunk_stats(
+    metadata: &ArrowReaderMetadata,
+    group: usize,
+    name: &str,
+    rows: u64,
+) -> Option<SegmentStats> {
+    let index = metadata.schema().index_of(name).ok()?;
+    let descriptor = metadata.parquet_schema();
+    let mut leaves =
+        (0..descriptor.num_columns()).filter(|&leaf| descriptor.get_column_root_idx(leaf) == index);
+    let leaf = leaves.next()?;
+    if leaves.next().is_some() || descriptor.column(leaf).max_rep_level() != 0 {
+        return None;
+    }
+    let field = metadata.schema().field(index);
+    if !matches!(
+        field.data_type(),
+        DataType::Boolean
+            | DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Date32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Utf8
+            | DataType::LargeUtf8
+            | DataType::Utf8View
+    ) {
+        return None;
+    }
+
+    let statistics = metadata
+        .metadata()
+        .row_group(group)
+        .column(leaf)
+        .statistics()?;
+    let mut stats = SegmentStats::with_row_count(rows);
+    stats.null_count = statistics.null_count_opt();
+    stats.exactness = StatisticsExactness::Exact;
+    if !statistics.is_min_max_deprecated() && statistics.min_is_exact() && statistics.max_is_exact()
+    {
+        (stats.min_value, stats.max_value) = bounds(statistics, field.data_type());
+    }
+    Some(stats)
 }
 
 fn constant_stats(value: &shardloom_core::ScalarValue, rows: u64) -> Option<SegmentStats> {

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::arrow::physical_values::DictionaryBlock;
 use bytes::Bytes;
 
 use crate::encodings::rle::{MAX_RLE_DICTIONARY_BIT_WIDTH, RleDecoder};
@@ -85,6 +86,42 @@ impl DictIndexDecoder {
         Ok(values_read)
     }
 
+    /// Borrow one physical run or packed tile, respecting V2's value
+    /// bound and any outstanding read-ahead from the ordinary API.
+    pub fn next_block(&mut self, limit: usize) -> Result<Option<DictionaryBlock<'_>>> {
+        let limit = limit
+            .min(self.max_remaining_values)
+            .min(self.index_buf.len());
+        if limit == 0 {
+            return Ok(None);
+        }
+        if self.index_offset == self.index_buf_len {
+            let (len, repeated) = self.decoder.dictionary_run(limit)?;
+            if let Some(value) = repeated {
+                self.max_remaining_values -= len;
+                return Ok(Some(DictionaryBlock::Repeated {
+                    code: value as u32,
+                    count: len,
+                }));
+            }
+            if len == 0 {
+                return Ok(None);
+            }
+            self.index_offset = 0;
+            self.index_buf_len = self.decoder.get_batch(&mut self.index_buf[..len])?;
+            if self.index_buf_len != len {
+                return Err(eof_err!("truncated packed dictionary codes"));
+            }
+        }
+        let first = self.index_offset;
+        let len = limit.min(self.index_buf_len - first);
+        self.index_offset += len;
+        self.max_remaining_values -= len;
+        Ok(Some(DictionaryBlock::Packed(
+            &self.index_buf[first..self.index_offset],
+        )))
+    }
+
     /// Skip up to `to_skip` values, returning the number of values skipped
     pub fn skip(&mut self, to_skip: usize) -> Result<usize> {
         let to_skip = to_skip.min(self.max_remaining_values);
@@ -117,6 +154,53 @@ impl DictIndexDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictionary_blocks_preserve_runs_padding_and_the_shared_cursor() {
+        // Three ones, eight packed codes, then five zeros. Only the first
+        // three zeros are part of the declared value population.
+        let data = Bytes::from_static(&[1, 6, 1, 3, 0b1010_1010, 10, 0]);
+        let mut codes = DictIndexDecoder::new(data.clone(), 17, Some(14)).unwrap();
+        assert!(codes.next_block(0).unwrap().is_none());
+        for count in [2, 1] {
+            assert!(matches!(codes.next_block(2).unwrap(),
+                Some(DictionaryBlock::Repeated { code: 1, count: n }) if n == count));
+        }
+        assert!(matches!(
+            codes.next_block(3).unwrap(),
+            Some(DictionaryBlock::Packed(&[0, 1, 0]))
+        ));
+        assert!(matches!(
+            codes.next_block(99).unwrap(),
+            Some(DictionaryBlock::Packed(&[1, 0, 1, 0, 1]))
+        ));
+        assert!(matches!(
+            codes.next_block(99).unwrap(),
+            Some(DictionaryBlock::Repeated { code: 0, count: 3 })
+        ));
+        assert!(codes.next_block(1).unwrap().is_none());
+        let mut codes = DictIndexDecoder::new(data, 14, None).unwrap();
+        assert_eq!(codes.read(1, |_| Ok(())).unwrap(), 1);
+        assert_eq!(codes.skip(1).unwrap(), 1);
+        assert!(matches!(
+            codes.next_block(3).unwrap(),
+            Some(DictionaryBlock::Packed(&[1, 0, 1]))
+        ));
+        assert_eq!(codes.skip(64).unwrap(), 9);
+        assert!(codes.next_block(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn dictionary_blocks_bound_long_runs_and_reject_short_packed_data() {
+        let mut codes =
+            DictIndexDecoder::new(Bytes::from_static(&[0, 0x82, 0x10]), 1025, None).unwrap();
+        for count in [1024, 1] {
+            assert!(matches!(codes.next_block(2048).unwrap(),
+                Some(DictionaryBlock::Repeated { code: 0, count: n }) if n == count));
+        }
+        let mut codes = DictIndexDecoder::new(Bytes::from_static(&[4, 3, 1]), 8, None).unwrap();
+        assert!(codes.next_block(8).is_err());
+    }
 
     #[test]
     fn test_dict_index_decoder_empty_data() {

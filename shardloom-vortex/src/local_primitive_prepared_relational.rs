@@ -1376,6 +1376,8 @@ struct Metrics<'a> {
     metadata_integer_rows: Cell<u64>,
     table_batch_converted: Cell<bool>,
     file_scan_batching: Cell<FileScanBatching>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    ordered_input: Cell<Option<usize>>,
     residual_batches: Cell<u64>,
     unary_stages: Cell<u64>,
     last_unary: Cell<Option<(super::prepared_unary::StateUsage, usize)>>,
@@ -1678,7 +1680,9 @@ impl PreparedVortexRelational {
         }
         for source in &self.batch_sources {
             if let Some(source) = &source.local {
-                source.source.validate_generation_controlled(cancellation)?;
+                source
+                    .source
+                    .validate_for_session(&self.session, cancellation)?;
             }
         }
         Ok(())
@@ -1747,20 +1751,20 @@ impl PreparedVortexRelational {
             batch_rows,
             file_scan_batching,
             input,
-            || Ok(()),
+            || Ok(|_, _| Ok(())),
             consume,
         )
     }
 
     /// Policy initialization belongs to the complete native call, before any
     /// source or output demand. Ordinary callers have no additional policy.
-    fn for_each_batch_with_input_and_initialize(
+    fn for_each_batch_with_input_and_initialize<C: FnOnce(u64, u64) -> Result<()>>(
         &self,
         cancellation: &CancellationToken,
         batch_rows: usize,
         file_scan_batching: FileScanBatching,
         input: Option<batch_input::Provider<'_>>,
-        initialize: impl FnOnce() -> Result<()>,
+        initialize: impl FnOnce() -> Result<C>,
         mut consume: impl FnMut(ArrayRef, &NativeExecutionContext<'_>) -> Result<()>,
     ) -> Result<ExecutedVortexRelational> {
         #[cfg(feature = "vortex-write")]
@@ -1770,7 +1774,7 @@ impl PreparedVortexRelational {
         let mut observed_engine = crate::output_window_observation::engine_scope();
         cancellation.check()?;
         self.validate_batch_provider(input.is_some())?;
-        initialize()?;
+        let complete = initialize()?;
         let mut execution =
             self.session
                 .with_sources_execution(&self.sources, cancellation, |context| {
@@ -1779,6 +1783,7 @@ impl PreparedVortexRelational {
                         batch_rows,
                         file_scan_batching,
                         input,
+                        complete,
                         &mut |array| {
                             #[cfg(feature = "output-window-observation")]
                             let mut observed_sink =
@@ -1876,13 +1881,17 @@ impl PreparedVortexRelational {
         batch_rows: usize,
         file_scan_batching: FileScanBatching,
         input: Option<batch_input::Provider<'_>>,
+        complete: impl FnOnce(u64, u64) -> Result<()>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<ExecutedVortexRelational> {
         self.with_bound_root(context, input, |root, metrics| {
             // Dynamic schema discovery has its own internal native work units.
             // This policy applies to the now-bound terminal consumption.
             metrics.file_scan_batching.set(file_scan_batching);
-            self.consume_bound(root, context, metrics, batch_rows, consume)
+            self.consume_bound_with_completion(
+                root, context, metrics, batch_rows, consume, complete,
+            )
+            .map(|(execution, ())| execution)
         })
     }
 
@@ -1895,8 +1904,10 @@ impl PreparedVortexRelational {
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<ExecutedVortexRelational> {
-        self.consume_bound_with_completion(root, context, metrics, batch_rows, consume, || Ok(()))
-            .map(|(execution, ())| execution)
+        self.consume_bound_with_completion(root, context, metrics, batch_rows, consume, |_, _| {
+            Ok(())
+        })
+        .map(|(execution, ())| execution)
     }
 
     // Finish provisional consumers while the query's single native spill owner
@@ -1909,7 +1920,7 @@ impl PreparedVortexRelational {
         metrics: &Metrics<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-        complete: impl FnOnce() -> Result<T>,
+        complete: impl FnOnce(u64, u64) -> Result<T>,
     ) -> Result<(ExecutedVortexRelational, T)> {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         self.validate_preparation_sources(context.cancellation())?;
@@ -2028,7 +2039,7 @@ impl PreparedVortexRelational {
             ) => Some(operation.completion(usage, before_limit, rows)?),
             _ => None,
         };
-        let completed = complete()?;
+        let completed = complete(rows, batches)?;
         context.check_cancelled()?;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         self.validate_preparation_sources(context.cancellation())?;
@@ -2588,11 +2599,13 @@ impl PreparedVortexRelational {
             }
         }
         let mut aggregate = spec.start(context.memory())?;
-        produce(&mut |array| {
-            let Some(array) = group_domain::select(domain, array, context)? else {
-                return Ok(());
-            };
-            aggregate.consume_batch(&array, context, batch_rows, count_partial)
+        metrics.with_ordered_input(input, direct && domain.is_none() && !spec.mergeable, || {
+            produce(&mut |array| {
+                let Some(array) = group_domain::select(domain, array, context)? else {
+                    return Ok(());
+                };
+                aggregate.consume_batch(&array, context, batch_rows, count_partial)
+            })
         })?;
         finish(aggregate)
     }

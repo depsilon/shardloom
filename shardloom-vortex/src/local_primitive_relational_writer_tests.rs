@@ -589,6 +589,7 @@ fn native_relational_every_writer_discards_staging_after_second_source_mutation_
                                 batch_rows.min(BATCH_ROWS),
                                 FileScanBatching::Native,
                                 None,
+                                |_, _| Ok(()),
                                 &mut |array| {
                                     assert!(consume(array)?);
                                     if !changed {
@@ -687,6 +688,7 @@ fn native_relational_every_writer_checks_original_preparation_source_through_com
                         batch_rows.min(BATCH_ROWS),
                         FileScanBatching::Native,
                         None,
+                        |_, _| Ok(()),
                         &mut |array| {
                             assert!(consume(array)?);
                             if during_consumption && !changed {

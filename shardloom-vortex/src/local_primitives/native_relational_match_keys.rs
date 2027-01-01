@@ -57,6 +57,10 @@ impl ProbeRows for BoundKeys<'_> {
     fn first_key(&self) -> Result<KeyView<'_>> {
         self.first.ok_or_else(|| failed("probe key is absent"))
     }
+
+    fn probe_pair(&self) -> Option<(KeyView<'_>, Option<KeyView<'_>>)> {
+        (self.input.keys.len() <= 2).then_some((self.first?, self.second))
+    }
 }
 
 impl Rows for BoundKeys<'_> {

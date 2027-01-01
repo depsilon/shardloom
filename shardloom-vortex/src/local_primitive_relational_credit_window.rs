@@ -2,70 +2,141 @@
 //! Payload leases remain with their existing Vortex/Arrow owners.
 
 use super::{
-    BATCH_ROWS, NodeKind, PipelineKind, PipelineStage, PreparedRoot, PreparedVortexRelational,
-    ScanSource, failed,
+    BATCH_ROWS, NodeKind, PreparedRoot, PreparedVortexRelational, ScanSource, failed,
+    source_path::{self, Step},
+    transform,
 };
 use shardloom_core::Result;
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use vortex::array::dtype::{DType, PType};
 
 const WINDOW_BYTES: usize = 4 << 20;
 const BATCH_BYTES: usize = 2 << 20;
 const METADATA_BYTES: u64 = 1024;
+// Two full turns of the credit ledger. Do not change the policy after
+// one short batch or a transient pause between physical regions.
+const READY_STREAK: u8 = 4;
+
+#[derive(Clone, Copy)]
+enum Partition {
+    Native,
+    Physical,
+}
+
+// The producer and the final certification boundary each hold one handle.
+// Only the final acknowledgment publishes a batch count. There is no
+// synchronization on intermediate enqueues or ordinary delivery.
+pub(super) struct Completion {
+    expected_rows: usize,
+    acknowledged: AtomicUsize,
+    metadata: MemoryLease,
+}
+
+impl Completion {
+    pub(super) fn verify(&self, rows: u64, batches: u64) -> Result<()> {
+        let acknowledged = self.acknowledged.load(Ordering::Acquire);
+        if acknowledged == 0 || rows != self.expected_rows as u64 || batches != acknowledged as u64
+        {
+            return Err(failed(
+                "output window lacks exact delivery and final acknowledgment",
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Two ordered, unacknowledged output slots under the original native grant.
 /// Acknowledgment releases only logical credits, never a payload reservation.
 pub struct OutputCreditWindow {
-    expected_rows: usize,
+    partition: Partition,
+    completion: Arc<Completion>,
     produced_rows: usize,
     produced_batches: usize,
     credits: [(usize, usize); 2],
     head: usize,
     count: usize,
     bytes: usize,
-    metadata: MemoryLease,
+    ready_streak: u8,
 }
 
 impl OutputCreditWindow {
     fn new(rows: usize, pool: &LiveMemoryPool) -> Result<Self> {
         // Reserve before constructing the fixed ledger. No payload allowance
         // or replacement memory pool is created by this policy.
-        let metadata = pool.reserve(METADATA_BYTES)?;
-        Ok(Self {
-            expected_rows: rows,
+        Ok(Self::admitted(
+            rows,
+            Partition::Native,
+            pool.reserve(METADATA_BYTES)?,
+        ))
+    }
+
+    fn admitted(expected_rows: usize, partition: Partition, metadata: MemoryLease) -> Self {
+        Self {
+            partition,
+            completion: Arc::new(Completion {
+                expected_rows,
+                acknowledged: AtomicUsize::new(0),
+                metadata,
+            }),
             produced_rows: 0,
             produced_batches: 0,
             credits: [(0, 0); 2],
             head: 0,
             count: 0,
             bytes: 0,
-            metadata,
-        })
+            ready_streak: 0,
+        }
+    }
+
+    pub(super) fn completion(&self) -> Arc<Completion> {
+        Arc::clone(&self.completion)
     }
 
     #[must_use]
     pub fn expected_rows(&self) -> usize {
-        self.expected_rows
+        self.completion.expected_rows
     }
 
     #[must_use]
     pub fn metadata_bytes(&self) -> u64 {
-        self.metadata.bytes()
+        self.completion.metadata.bytes()
     }
 
     /// Charge a batch before it can enter the channel. Returns its exact ordinal.
     /// # Errors
     /// Rejects extra/malformed batches, oversized references or exhausted slots.
     pub fn enqueue(&mut self, rows: usize, referenced_bytes: usize) -> Result<usize> {
-        let expected_batches = self.expected_rows.div_ceil(BATCH_ROWS).max(1);
-        let expected_rows = (self.expected_rows - self.produced_rows).min(BATCH_ROWS);
-        if self.produced_batches >= expected_batches || rows != expected_rows {
+        let produced = self
+            .produced_rows
+            .checked_add(rows)
+            .ok_or_else(|| failed("output window row count overflowed"))?;
+        let batches = self
+            .produced_batches
+            .checked_add(1)
+            .ok_or_else(|| failed("output window batch count overflowed"))?;
+        let remaining = self.expected_rows() - self.produced_rows;
+        let admitted = if remaining == 0 {
+            self.produced_batches == 0 && rows == 0
+        } else {
+            match self.partition {
+                Partition::Native => rows == remaining.min(BATCH_ROWS),
+                Partition::Physical => (1..=remaining.min(BATCH_ROWS)).contains(&rows),
+            }
+        };
+        if !admitted {
             return Err(failed("output window changed the admitted batch partition"));
         }
         let bytes = self
             .bytes
             .checked_add(referenced_bytes)
             .ok_or_else(|| failed("output window referenced-byte count overflowed"))?;
+        if self.ready_streak == READY_STREAK && self.count != 0 {
+            return Err(failed("output window requires the previous acknowledgment"));
+        }
         if self.count == 2 || referenced_bytes > BATCH_BYTES || bytes > WINDOW_BYTES {
             return Err(failed(
                 "output window exceeds two batches, 2 MiB per batch or 4 MiB total",
@@ -75,17 +146,46 @@ impl OutputCreditWindow {
         self.credits[(self.head + self.count) % 2] = (ordinal, referenced_bytes);
         self.count += 1;
         self.bytes = bytes;
-        self.produced_rows += rows;
-        self.produced_batches += 1;
+        self.produced_rows = produced;
+        self.produced_batches = batches;
         Ok(ordinal)
     }
 
-    /// The second send and every remaining final acknowledgment form barriers.
+    /// After a physical send, check only the predecessor that would have
+    /// required a blocking wait anyway. Repeatedly finding its request
+    /// already queued means the consumer is keeping up. Drain each subsequent
+    /// batch directly for this stream. One late request resets the evidence.
+    /// Native partitions and the final barrier keep their original protocol.
+    ///
+    /// # Errors
+    /// Propagates consumer errors and rejects an invalid FIFO ordinal without
+    /// releasing the logical credit or changing the policy.
+    pub fn poll_previous(
+        &mut self,
+        poll: impl FnOnce() -> Result<Option<usize>>,
+    ) -> Result<Option<usize>> {
+        if !matches!(self.partition, Partition::Physical)
+            || self.count != 2
+            || self.produced_rows == self.expected_rows()
+        {
+            return Ok(None);
+        }
+        let Some(ordinal) = poll()? else {
+            self.ready_streak = 0;
+            return Ok(None);
+        };
+        self.acknowledge(ordinal)?;
+        self.ready_streak += 1;
+        Ok(Some(ordinal))
+    }
+
+    /// Exhausted delivery slots and every final acknowledgment form barriers.
     #[must_use]
     pub fn requires_acknowledgment(&self) -> bool {
         self.count == 2
-            || (self.produced_batches == self.expected_rows.div_ceil(BATCH_ROWS).max(1)
-                && self.count != 0)
+            || (self.count != 0
+                && (self.produced_rows == self.expected_rows()
+                    || self.ready_streak == READY_STREAK))
     }
 
     #[must_use]
@@ -106,6 +206,11 @@ impl OutputCreditWindow {
         self.credits[self.head] = (0, 0);
         self.head = (self.head + 1) % 2;
         self.count -= 1;
+        if self.count == 0 && self.produced_rows == self.expected_rows() {
+            self.completion
+                .acknowledged
+                .store(self.produced_batches, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -113,8 +218,8 @@ impl OutputCreditWindow {
     /// # Errors
     /// Rejects incomplete output or a remaining logical credit.
     pub fn finish(&self) -> Result<()> {
-        if self.produced_rows != self.expected_rows
-            || self.produced_batches != self.expected_rows.div_ceil(BATCH_ROWS).max(1)
+        if self.produced_rows != self.expected_rows()
+            || self.produced_batches == 0
             || self.count != 0
             || self.bytes != 0
         {
@@ -132,64 +237,107 @@ impl PreparedVortexRelational {
         requested: bool,
     ) -> Result<Option<OutputCreditWindow>> {
         if !requested
-            || !self.sources.is_empty()
-            || !self.source_paths.is_empty()
-            || !self.batch_sources.is_empty()
-            || self.memory_sources.len() != 1
             || self.spill.is_some()
+            || !self.preparation_sources.is_empty()
+            || !self.repeated_files.is_empty()
+            || !self.owned_array_sources.is_empty()
         {
-            return Ok(None);
-        }
-        #[cfg(feature = "universal-format-io")]
-        if !self.preparation_sources.is_empty() {
             return Ok(None);
         }
         let PreparedRoot::Bound(root) = &self.root else {
             return Ok(None);
         };
-        if root.fields.is_empty()
-            || root.fields.len() > 64
-            || root
-                .fields
-                .iter()
-                .any(|(_, dtype)| !matches!(dtype, DType::Primitive(PType::I64, _)))
-        {
+        if !(1..=64).contains(&root.fields.len()) {
             return Ok(None);
         }
-        let scan = match &root.kind {
-            NodeKind::Project { input, .. } => input.as_ref(),
-            NodeKind::Pipeline { input, stages }
-                if matches!(
-                    stages.as_slice(),
-                    [PipelineStage {
-                        kind: PipelineKind::Project(_),
-                        ..
-                    }]
-                ) =>
+        let memory = !self.memory_sources.is_empty();
+        let mut projections = 0;
+        let Some(source) = source_path::walk(&root.kind, &root.fields, |step| match step {
+            Step::ProjectionKernel(_) if !memory => Some(()),
+            Step::Project(_, expressions)
+                if projections == 0 && (memory || transform::column_projection(expressions)) =>
             {
-                input.as_ref()
+                projections += 1;
+                Some(())
             }
-            NodeKind::Scan { .. } => root.as_ref(),
-            _ => return Ok(None),
+            _ => None,
+        }) else {
+            return Ok(None);
         };
         let NodeKind::Scan {
-            source: ScanSource::Memory(projection),
+            source,
             plan,
-            residual,
+            predicate: None,
+            residual: None,
             ..
-        } = &scan.kind
+        } = source.kind
         else {
             return Ok(None);
         };
         if plan.filter.is_some()
+            || plan.pushdown_predicate.is_some()
             || plan.residual_predicate.is_some()
             || plan.source_order_limit.is_some()
-            || residual.is_some()
-            || projection.source_rows() > 65_536
+            || plan.source_order_offset != 0
+            || !plan.embedded_derived_column_rewrites.is_empty()
         {
             return Ok(None);
         }
-        OutputCreditWindow::new(projection.source_rows(), self.session.memory()).map(Some)
+        let pool = self.session.memory();
+        if let ScanSource::Memory(projection) = source {
+            if self.memory_sources.len() != 1
+                || !self.sources.is_empty()
+                || !self.source_paths.is_empty()
+                || !self.batch_sources.is_empty()
+                || projection.source_rows() > 65_536
+                || root
+                    .fields
+                    .iter()
+                    .any(|(_, dtype)| !matches!(dtype, DType::Primitive(PType::I64, _)))
+            {
+                return Ok(None);
+            }
+            return OutputCreditWindow::new(projection.source_rows(), pool).map(Some);
+        }
+        if memory
+            || root
+                .fields
+                .iter()
+                .any(|(_, dtype)| !matches!(dtype, DType::Bool(_) | DType::Primitive(..)))
+        {
+            return Ok(None);
+        }
+        let rows = match (
+            source,
+            self.sources.as_slice(),
+            self.batch_sources.as_slice(),
+        ) {
+            (ScanSource::File(0), [held], []) => held.complete_output_rows(),
+            (ScanSource::Batch { index: 0, .. }, [], [declaration])
+                if declaration.usage.admits_independent_read() =>
+            {
+                declaration
+                    .local
+                    .as_ref()
+                    .and_then(|held| held.complete_output_rows())
+            }
+            _ => None,
+        };
+        // A single output has no successor to overlap. The physical reader
+        // supplies boundaries. Additional payload leases stay with their
+        // original owners even after the consumer acknowledges delivery.
+        let Some(rows) = rows.filter(|&rows| rows > BATCH_ROWS) else {
+            return Ok(None);
+        };
+        let snapshot = pool.snapshot();
+        if snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes)
+            < METADATA_BYTES + WINDOW_BYTES as u64
+        {
+            return Ok(None);
+        }
+        Ok(pool
+            .try_reserve(METADATA_BYTES)?
+            .map(|metadata| OutputCreditWindow::admitted(rows, Partition::Physical, metadata)))
     }
 }
 

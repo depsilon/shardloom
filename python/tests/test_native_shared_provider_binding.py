@@ -252,6 +252,49 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_decimal_output_cases import check_scalars
         check_scalars(self)
 
+    def test_bounded_decimal_products_match_all_inputs_and_five_surfaces(self):
+        from decimal import Decimal
+        import shardloom as sl
+        if __package__:
+            from .native_group_dictionary_cases import write_columnar_inputs
+        else:
+            from native_group_dictionary_cases import write_columnar_inputs
+
+        # Construct the oracle from unbounded integers. Decimal's default
+        # context would round a 38-digit product before the comparison.
+        def coefficient(value, scale):
+            if value is None:
+                return None
+            sign, digits, _ = Decimal(value).as_tuple()
+            return Decimal((sign, digits, -scale))
+
+        pa = self.pa
+        left = [10**22 - 1, 0, -(10**22 - 1), None, 7, -3] * 343
+        right = [10**16 - 1, -8, 10**16 - 1, 47, None, -2] * 343
+        data = pa.table({
+            "rate": pa.array([coefficient(x, 3) for x in left], type=pa.decimal128(22, 3)),
+            "units": pa.array([coefficient(y, 2) for y in right], type=pa.decimal128(16, 2)),
+        })
+        expected = pa.array(
+            [None if x is None or y is None else coefficient(x * y, 5)
+             for x, y in zip(left, right, strict=True)], type=pa.decimal128(38, 5)
+        )
+        column = self.native.Expression.column
+        with tempfile.TemporaryDirectory() as root, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            for suffix, path in write_columnar_inputs(self, root, data, parquet_group_rows=1031):
+                with self.subTest(suffix=suffix):
+                    frame = ctx.read(path).select("rate * units AS cost")
+                    relation = self.native.Relation.scan(str(path)).project([
+                        ("cost", column("rate") * column("units")),
+                    ])
+                    sql = f"SELECT rate * units AS cost FROM '{path}'"
+                    for table in self.all_surfaces(frame, relation, sql):
+                        self.assertEqual(table.column_names, ["cost"])
+                        self.assertEqual(table.schema.field("cost").type, expected.type)
+                        self.assertTrue(table.column(0).combine_chunks().equals(expected))
+
     def test_decimal_literal_bounds_on_all_five_surfaces(self):
         if __package__:
             from .native_decimal_output_cases import check_decimal_bounds
@@ -3414,6 +3457,147 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.assertEqual(table.to_pylist(), expected)
                         self.assertEqual(table.column_names, ["n", "total"])
                         self.assertEqual(table.schema, tables[0].schema)
+
+    def test_dictionary_integer_pages_feed_scalar_totals_on_all_five_surfaces(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+        self.addCleanup(client.close)
+        wide = [None, (1 << 63) - 1, -(1 << 63), 2, None, 5, None, -3] * 2051
+        narrow = self.pa.array([3, -2, None, 0] * 4102, type=self.pa.int32())
+        data = self.pa.table({"amount": wide, "units": narrow})
+        measures = ("SUM(units) AS n", "AVG(amount) AS mean", "COUNT(*) AS rows",
+                    "SUM(amount) AS net", "COUNT(amount) AS hits")
+        expected = [{"n": 4102.0, "mean": 0.6, "rows": len(wide), "net": 6153.0, "hits": 10255}]
+        with tempfile.TemporaryDirectory(prefix="shardloom-scalar-integers-") as directory:
+            for version in ("1.0", "2.0"):
+                path = Path(directory) / f"sales-{version}.parquet"
+                parquet.write_table(data, path, row_group_size=4099, data_page_size=1024,
+                                    data_page_version=version, use_dictionary=True, write_statistics=False)
+                frame = sl.read_parquet(path, client=client).agg(*measures)
+                typed = self.native.Relation.scan(str(path)).aggregate([], [
+                    ("sum", "units", "n"), ("avg", "amount", "mean"), ("count", None, "rows"),
+                    ("sum", "amount", "net"), ("count", "amount", "hits")])
+                sql = f"SELECT {', '.join(measures)} FROM '{path}'"
+                checks = {"native_source_demand_rows_decoded": str(len(wide)),
+                          "native_source_demand_row_groups_read": "5", "native_input_batches": "0",
+                          "native_source_metadata_count_sources": "0"}
+                with self.subTest(version=version):
+                    for result in self.all_surfaces(frame, typed, sql, checks, file_binding=(path, "parquet")):
+                        self.assertEqual(result.to_pylist(), expected)
+                # Without SUM or AVG, neither counts nor referenced extrema
+                # need expansion when the footer has no statistics.
+                measures_only = ("COUNT(*) AS rows", "COUNT(amount) AS hits",
+                                 "MIN(units) AS lo", "MAX(units) AS hi")
+                frame = sl.read_parquet(path, client=client).agg(*measures_only)
+                typed = self.native.Relation.scan(str(path)).aggregate([], [
+                    ("count", None, "rows"), ("count", "amount", "hits"),
+                    ("min", "units", "lo"), ("max", "units", "hi")])
+                sql = f"SELECT {', '.join(measures_only)} FROM '{path}'"
+                with self.subTest(version=version, extrema=True):
+                    for result in self.all_surfaces(frame, typed, sql, checks, file_binding=(path, "parquet")):
+                        self.assertEqual(result.to_pylist(), [
+                            {"rows": len(wide), "hits": 10255, "lo": -2, "hi": 3}
+                        ])
+
+    def test_numeric_writer_design_survives_reopen_dense_and_selected_reads(self):
+        from decimal import Decimal
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        rows = 8195
+        costs = [None if i % 19 == 0 else Decimal((i - 4097) * 103).scaleb(-2)
+                 for i in range(rows)]
+        rates = [Decimal(i % 11).scaleb(-2) for i in range(rows)]
+        dtype = self.pa.decimal128(15, 2)
+        data = self.pa.table({"cost": self.pa.array(costs, type=dtype),
+                              "rate": self.pa.array(rates, type=dtype)})
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=64 << 20, max_parallelism=2,
+        ) as ctx:
+            source = Path(folder) / "source.arrow"
+            with self.pa.ipc.new_file(str(source), data.schema) as writer:
+                writer.write_table(data, max_chunksize=2048)
+            path = Path(folder) / "output.parquet"
+            ctx.read_arrow_ipc(source).write_parquet(path, check=True)
+            independent = parquet.ParquetFile(path)
+            self.assertEqual(independent.read(), data)
+            for i in range(independent.num_row_groups):
+                group = independent.metadata.row_group(i)
+                self.assertIn("BYTE_STREAM_SPLIT", group.column(0).encodings)
+                self.assertIn("RLE_DICTIONARY", group.column(1).encodings)
+                self.assertEqual(group.column(0).compression, "SNAPPY")
+            frame = ctx.read_parquet(path)
+            self.assertEqual(frame.collect(check=True).to_arrow(), data)
+            for predicate in ("", " WHERE rate >= 0.07"):
+                with self.subTest(predicate=predicate):
+                    result = ctx.sql(
+                        f"SELECT SUM(cost) AS total, COUNT(cost) AS n FROM sales{predicate}",
+                        relations={"sales": frame},
+                    ).collect(check=True, reuse=False)
+                    self.assertFalse(result.fallback_attempted or result.external_engine_invoked)
+                    included = [v for v, r in zip(costs, rates)
+                                if v is not None and (not predicate or r >= Decimal("0.07"))]
+                    self.assertEqual(result.to_arrow().to_pylist(), [
+                        {"total": sum(included), "n": len(included)},
+                    ])
+
+    def test_numeric_writer_objectives_survive_native_export_and_shared_fanout(self):
+        from decimal import Decimal
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        # One prefix scope per real output. Both distributions change after the
+        # prefix. NULL density and physical coefficient width are independent.
+        pa = self.pa
+        rows = 65_537
+        price = pa.decimal128(15, 2)
+
+        def coefficient(i, diverse):
+            return Decimal((i - 4097) * 103 if diverse else i % 11).scaleb(-2)
+
+        data = pa.table({
+            "id": pa.array(range(rows), pa.int64()),
+            "price": pa.array([coefficient(i, i < 2048) for i in range(rows)], price),
+            "rate": pa.array([coefficient(i, i >= 2048) for i in range(rows)], price),
+            "sparse": pa.array([coefficient(i, True) if i % 17 == 3 else None
+                                for i in range(rows)], price),
+            "wide": pa.array([Decimal(10**21 + i).scaleb(-3)
+                              for i in range(rows)], pa.decimal128(25, 3)),
+        })
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=64 << 20, max_parallelism=2,
+        ) as ctx:
+            root = Path(folder)
+            source = root / "source.arrow"
+            with pa.ipc.new_file(str(source), data.schema) as writer:
+                writer.write_table(data, max_chunksize=2048)
+            frame = ctx.read_arrow_ipc(source)
+            first = root / "ordinary.vortex"
+            reports = [frame.write_vortex(first, check=True)]
+            targets = {"vortex": root / "bulk.vortex", "parquet": root / "bulk.parquet"}
+            shared = frame.fanout(targets, check=True)
+            self.assertEqual(shared.envelope.field_int("native_vortex_result_export_execution_count"), 1)
+            reports.append(shared)
+            self.assertEqual(set(root.iterdir()), {source, first, *targets.values()})
+            for path in (first, targets["vortex"]):
+                actual = ctx.read_vortex(path).collect(check=True)
+                reports.append(actual)
+                self.assertEqual(actual.to_arrow(), data)
+            independent = parquet.ParquetFile(targets["parquet"])
+            self.assertEqual(independent.schema_arrow, data.schema)
+            self.assertEqual(independent.read(), data)
+            for i in range(independent.num_row_groups):
+                group = independent.metadata.row_group(i)
+                self.assertEqual([j for j in range(group.num_columns)
+                                  if "BYTE_STREAM_SPLIT" in group.column(j).encodings], [1])
+                self.assertEqual(group.column(1).physical_type, "INT64")
+                self.assertEqual(group.column(1).compression, "SNAPPY")
+                self.assertEqual(group.column(4).physical_type, "FIXED_LEN_BYTE_ARRAY")
+            for report in reports:
+                self.assertEqual(report.envelope.field_map["fallback_attempted"], "false")
+                self.assertEqual(report.envelope.field_map["external_engine_invoked"], "false")
 
     def test_direct_parquet_metadata_count_all_five_surfaces_and_owned_outputs(self):
         if __package__:

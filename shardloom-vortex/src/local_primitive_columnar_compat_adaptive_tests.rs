@@ -171,17 +171,10 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                 let mut metadata = prepared
                     .limits
                     .metadata_reservation(prepared.schema_fields)?;
-                let initial = prepared.writer_overhead()? + metadata;
+                let overhead = prepared.writer_overhead()?;
+                let initial = overhead + metadata;
                 let mut owner = memory.reserve(initial)?;
-                let mut writer = Writer::new(
-                    format,
-                    Arc::clone(&prepared.schema),
-                    &mut file,
-                    &prepared.limits,
-                    64 << 10,
-                    usize::try_from(prepared.parquet_page_bytes()).map_err(vortex_error)?,
-                    prepared.parquet_dictionary_enabled(),
-                )?;
+                let mut writer = Writer::new(&prepared, &mut file, 64 << 10, &mut owner, overhead)?;
                 let mut work = CompatibilityWork {
                     writer_reserved_bytes: initial,
                     ..Default::default()
@@ -194,14 +187,15 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                     &prepared.limits,
                     execution.memory(),
                 )?;
+                writer.bind(&prepared, Some((&measured, bytes)), &mut owner, &mut work)?;
                 drop(measured);
-                let window = sizing::ConversionWindow::new(&prepared, initial, ROWS, execution)?;
+                let window = sizing::ConversionWindow::new(&prepared, &writer, ROWS, execution)?;
                 let cost =
                     window.cost(&writer, 0, owner.bytes(), 4, bytes.div_ceil(ROWS as u64))?;
                 let keep = sizing::canonical_metadata(&prepared.plan.dtype, execution)?
                     + cost.fixed_bytes
                     + 4 * cost.bytes_per_unit;
-                assert!(keep < initial);
+                assert!(keep < writer.initial);
                 let snapshot = memory.snapshot();
                 let mut pressure =
                     Some(memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - keep)?);
@@ -215,7 +209,6 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                     &mut work,
                     &mut owner,
                     &mut metadata,
-                    initial,
                     &mut rows,
                     &mut |complete| {
                         sizes.push(complete - delivered);
@@ -233,7 +226,7 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                 assert_eq!(writer.sizing.report().completed_windows, work.arrow_batches);
                 assert!(writer.sizing.report().headroom_limited_windows > 0);
                 assert!(writer.sizing.report().grown_windows > 0);
-                assert!(owner.bytes() >= initial);
+                assert!(owner.bytes() >= writer.initial);
                 writer.finish()?;
                 let mut proof = String::new();
                 execution.append_adaptive_work_certificate(&mut proof);

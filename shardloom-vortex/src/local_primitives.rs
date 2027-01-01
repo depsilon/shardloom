@@ -211,6 +211,21 @@ mod native_order;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_relational_aggregate.rs"]
 mod native_relational_aggregate;
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
+pub(crate) use native_relational_aggregate::SignedReduction;
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
+#[path = "local_primitives/native_integer.rs"]
+pub(crate) mod native_integer;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_relational_aggregate_kind.rs"]
 mod native_relational_aggregate_kind;
@@ -3030,6 +3045,15 @@ pub struct VortexColumnarCompatibilitySinkEvidence {
     pub arrow_batches: u64,
     pub admitted_arrow_expansion_bytes: u64,
     pub max_arrow_batch_bytes: u64,
+    /// Physical leaves and selected per-leaf encoders in the bound writer.
+    /// These count planned columns, independent of the final page count.
+    pub parquet_physical_columns: u64,
+    pub parquet_dictionary_columns: u64,
+    pub parquet_byte_stream_split_columns: u64,
+    /// Page target per leaf and the fixed writer grant, excluding footer
+    /// metadata and the variable conversion and buffered input envelope.
+    pub parquet_page_bytes: u64,
+    pub parquet_encoder_reserved_bytes: u64,
     pub max_observed_parquet_in_progress_bytes: u64,
     pub max_observed_orc_in_progress_bytes: u64,
     pub writer_flushes: u64,

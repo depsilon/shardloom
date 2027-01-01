@@ -41,6 +41,10 @@ struct Credit {
 }
 impl DecoderMemoryReservation for Credit {}
 
+pub(super) const fn reservation_metadata() -> usize {
+    2 * size_of::<Credit>() + 2 * size_of::<usize>()
+}
+
 pub(super) fn external(error: impl std::error::Error + Send + Sync + 'static) -> ArrowError {
     ArrowError::ExternalError(Box::new(error))
 }
@@ -54,7 +58,7 @@ impl DecoderMemory for IpcMemory {
         // The callback's boxed lease can be moved into an Arc by the provider.
         // Admit both records during that conversion, before constructing either.
         let bytes = bytes
-            .checked_add(2 * size_of::<Credit>() + 2 * size_of::<usize>())
+            .checked_add(reservation_metadata())
             .ok_or_else(|| external(failed("IPC reservation metadata overflow")))?;
         let credit = self
             .memory

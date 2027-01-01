@@ -2,6 +2,8 @@
 
 import gc
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -68,6 +70,86 @@ class NativeOutputWindowBindingTests(unittest.TestCase):
         gc.collect()
         self.assertEqual(session.snapshot()["reserved_bytes"], 0)
         session.close()
+
+    def deliver_ipc(self, plan, expected_policy, compression, requested):
+        pa = self.pa
+        sink = pa.BufferOutputStream()
+        writer = None
+        options = pa.ipc.IpcWriteOptions(compression=compression)
+        retained = None
+        parts = []
+        with plan.iter_batches(output_window_bytes=requested) as stream:
+            try:
+                for native in stream:
+                    self.assertIsNone(stream.report)
+                    with pa.RecordBatchReader.from_stream(native) as reader:
+                        if writer is None:
+                            writer = pa.ipc.new_stream(sink, reader.schema, options=options)
+                        for batch in reader:
+                            parts.append(batch.num_rows)
+                            if retained is None:
+                                retained = batch.column(0).slice(1, 3)
+                            writer.write_batch(batch)
+            finally:
+                if writer is not None:
+                    writer.close()
+            self.assert_policy(stream, expected_policy, requested)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(0 < rows <= 2048 for rows in parts))
+        return sink.getvalue(), retained
+
+    def test_held_file_delivery_preserves_compressed_and_plain_streams_and_retained_aliases(self):
+        import pyarrow.orc as orc
+        import pyarrow.parquet as pq
+
+        pa = self.pa
+        table = pa.table({"n": [i if i % 13 else None for i in range(8195)]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parquet, vortex = root / "in.parquet", root / "in.vortex"
+            stripe, ipc = root / "in.orc", root / "in.arrow"
+            pq.write_table(table, parquet, row_group_size=911)
+            orc.write_table(table, str(stripe), stripe_size=8192)
+            with pa.OSFile(str(ipc), "wb") as sink:
+                with pa.ipc.new_file(sink, table.schema) as writer:
+                    writer.write_table(table, max_chunksize=911)
+            session = self.session()
+            writer_plan = session.sql(
+                f"SELECT n FROM '{parquet}'", files=[(str(parquet), "parquet", None)]
+            )
+            writer_plan.write(vortex, "write_vortex")
+            writer_plan.release_prepared()
+            del writer_plan
+            session.close()
+            self.assertEqual(session.snapshot()["reserved_bytes"], 0)
+            for path, provider, policy in (
+                (parquet, "parquet", "two_batch_window"),
+                (stripe, "orc", "two_batch_window"),
+                (vortex, "vortex", "two_batch_window"),
+                (ipc, "arrow-ipc", "ordinary_ineligible"),
+            ):
+                for codec in (None, "zstd"):
+                    with self.subTest(provider=provider, compression=codec):
+                        session = self.session()
+                        plan = session.sql(
+                            f"SELECT n AS reading FROM '{path}'", files=[(str(path), provider, None)]
+                        )
+                        plan.prepare()
+                        original, direct = self.deliver_ipc(plan, "ordinary_not_requested", codec, 0)
+                        actual, alias = self.deliver_ipc(plan, policy, codec, WINDOW)
+                        self.assertTrue(original.equals(actual))
+                        with pa.ipc.open_stream(actual) as reader:
+                            self.assertTrue(reader.read_all().equals(table.rename_columns(["reading"])))
+                        plan.release_prepared()
+                        del plan, direct
+                        # Close the file directory independently of borrowed Arrow payloads.
+                        session.close()
+                        gc.collect()
+                        self.assertEqual(alias.to_pylist(), [1, 2, 3])
+                        self.assertGreater(session.snapshot()["reserved_bytes"], 0)
+                        del alias
+                        gc.collect()
+                        self.assertEqual(session.snapshot()["reserved_bytes"], 0)
 
     def test_empty_null_and_partial_output_wait_for_final_demand(self):
         for count in (0, 1, 17, 2048, 2049, 4097):

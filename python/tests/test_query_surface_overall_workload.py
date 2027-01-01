@@ -520,6 +520,18 @@ if loaded:
             ("shared-sealed-dimension-matches", "shared-conditional-group-measures"),
             ("shared-sealed-dimension-matches", "shared-join-output-handoff"),
             ("shared-sealed-dimension-matches", "shared-mixed-field-validation"),
+            ("shared-sealed-dimension-matches", "shared-integer-code-totals"),
+            ("shared-sealed-dimension-matches", "shared-mixed-column-coverage"),
+            ("shared-sealed-dimension-matches", "shared-parent-suffix-lookup"),
+            ("shared-sealed-dimension-matches", "shared-probe-group-identity"),
+            ("shared-sealed-dimension-matches", "shared-weighted-conditional-joins"),
+            ("shared-sealed-dimension-matches", "shared-ordered-decimal-filters"),
+            ("shared-sealed-dimension-matches", "shared-narrow-private-decimal-coefficients"),
+            ("shared-sealed-dimension-matches", "shared-restricted-replay-domain"),
+            ("shared-sealed-dimension-matches", "shared-counted-inequality-witnesses"),
+            ("shared-sealed-dimension-matches", "shared-composed-sealed-dimensions"),
+            ("shared-sealed-dimension-matches", "shared-universal-physical-execution"),
+            ("shared-sealed-dimension-matches", "shared-provider-inheritance"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -1802,6 +1814,78 @@ if loaded:
                 "Vortex": (6_914_539_675, 7_436_067_957),
                 "ORC": (5_376_666_127, 5_777_755_123),
                 "IPC": (3_423_131_374, 3_836_599_667),
+            }),
+            ("shared-sealed-dimension-matches", "shared-integer-code-totals", "drop", {
+                "ShardLoom": (4_007_540_879, 4_534_706_548),
+                "Vortex": (7_238_073_531, 7_894_389_578),
+                "ORC": (5_497_856_717, 6_019_655_875),
+                "IPC": (3_984_624_793, 4_503_533_081),
+            }),
+            ("shared-sealed-dimension-matches", "shared-mixed-column-coverage", "drop", {
+                "ShardLoom": (4_493_513_627, 5_188_903_953),
+                "Vortex": (7_413_738_833, 8_089_954_456),
+                "ORC": (5_687_915_830, 6_341_324_919),
+                "IPC": (7_065_640_957, 7_697_728_174),
+            }),
+            ("shared-sealed-dimension-matches", "shared-parent-suffix-lookup", "drop", {
+                "ShardLoom": (3_998_037_838, 4_398_649_587),
+                "Vortex": (6_912_843_917, 7_438_398_318),
+                "ORC": (5_395_746_915, 5_788_534_132),
+                "IPC": (3_479_867_123, 3_876_991_543),
+            }),
+            ("shared-sealed-dimension-matches", "shared-probe-group-identity", "drop", {
+                "ShardLoom": (4_012_865_085, 4_414_326_247),
+                "Vortex": (6_880_715_796, 7_405_393_165),
+                "ORC": (5_388_584_914, 5_781_700_870),
+                "IPC": (3_433_586_416, 3_829_499_037),
+            }),
+            ("shared-sealed-dimension-matches", "shared-weighted-conditional-joins", "drop", {
+                "ShardLoom": (4_026_775_411, 4_427_748_918),
+                "Vortex": (6_947_337_376, 7_471_387_995),
+                "ORC": (5_485_006_874, 5_880_260_877),
+                "IPC": (3_490_785_460, 3_882_298_794),
+            }),
+            ("shared-sealed-dimension-matches", "shared-ordered-decimal-filters", "drop", {
+                "ShardLoom": (3_972_710_875, 4_375_332_628),
+                "Vortex": (6_869_328_208, 7_396_642_583),
+                "ORC": (5_375_858_835, 5_762_556_160),
+                "IPC": (3_395_697_830, 3_797_173_791),
+            }),
+            ("shared-sealed-dimension-matches", "shared-narrow-private-decimal-coefficients", "drop", {
+                "ShardLoom": (4_025_698_501, 4_431_436_793),
+                "Vortex": (6_849_336_040, 7_370_238_088),
+                "ORC": (5_416_985_832, 5_805_097_667),
+                "IPC": (3_399_510_297, 3_796_992_876),
+            }),
+            ("shared-sealed-dimension-matches", "shared-restricted-replay-domain", "drop", {
+                "ShardLoom": (4_118_229_494, 4_646_124_168),
+                "Vortex": (7_263_545_290, 7_909_716_291),
+                "ORC": (5_453_705_877, 5_972_259_798),
+                "IPC": (3_890_758_664, 4_392_648_086),
+            }),
+            ("shared-sealed-dimension-matches", "shared-counted-inequality-witnesses", "drop", {
+                "ShardLoom": (4_138_733_456, 4_662_979_749),
+                "Vortex": (7_212_035_209, 7_859_501_294),
+                "ORC": (5_490_441_041, 6_032_081_547),
+                "IPC": (3_916_055_960, 4_428_107_881),
+            }),
+            ("shared-sealed-dimension-matches", "shared-composed-sealed-dimensions", "drop", {
+                "ShardLoom": (4_156_942_923, 4_708_724_873),
+                "Vortex": (7_424_378_040, 8_099_502_751),
+                "ORC": (5_522_529_746, 6_064_388_915),
+                "IPC": (4_191_435_634, 4_734_399_583),
+            }),
+            ("shared-sealed-dimension-matches", "shared-universal-physical-execution", "drop", {
+                "ShardLoom": (4_044_074_757, 4_556_643_335),
+                "Vortex": (7_276_182_293, 7_927_549_705),
+                "ORC": (5_526_531_213, 6_040_271_214),
+                "IPC": (3_951_939_454, 4_453_151_088),
+            }),
+            ("shared-sealed-dimension-matches", "shared-provider-inheritance", "drop", {
+                "ShardLoom": (4_050_078_959, 4_591_778_372),
+                "Vortex": (7_346_934_166, 8_001_453_667),
+                "ORC": (5_211_194_045, 5_740_418_669),
+                "IPC": (4_193_663_124, 4_737_478_542),
             }),
         ]:
             with self.subTest(trial=name):

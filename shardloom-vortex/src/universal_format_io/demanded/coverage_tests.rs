@@ -5,10 +5,15 @@ use arrow_array::{Float64Array, Int64Array, StringArray};
 use arrow_schema::{Field, Schema};
 use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
 use shardloom_core::ColumnRef;
-use std::{fs, path::PathBuf, sync::atomic::AtomicU64};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use vortex::array::{ArrayRef, VortexSessionExecute as _};
 
 mod boundaries;
+mod integer_mixed;
 
 struct Fixture {
     directory: PathBuf,
@@ -17,6 +22,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(rows: usize, group_rows: usize) -> Self {
+        let fixture = Self::empty(rows);
+        fixture.write(group_rows, 0);
+        fixture
+    }
+    fn empty(rows: usize) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
             "shardloom-column-coverage-{}-{}",
@@ -24,9 +34,7 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&directory).unwrap();
-        let fixture = Self { directory, rows };
-        fixture.write(group_rows, 0);
-        fixture
+        Self { directory, rows }
     }
     fn path(&self) -> PathBuf {
         self.directory.join("input.parquet")
@@ -457,6 +465,245 @@ fn columnar_coverage_fresh_bindings_align_nullable_native_fragments() {
         0,
         "optional arrays must not retain the session"
     );
+}
+
+fn read_integer_input(
+    session: &ResidentVortexSession,
+    fixture: &Fixture,
+    names: &[&str],
+    context: &NativeExecutionContext<'_>,
+) -> Result<ColumnarReadReport> {
+    use vortex::array::dtype::PType;
+    let source = LocalColumnarSource::admit(
+        &fixture.path(),
+        "parquet",
+        context.memory(),
+        context.cancellation(),
+    )?;
+    let prepared = source.prepare(&demand(names, None), session, context.cancellation())?;
+    let columns = names
+        .iter()
+        .map(|name| IntegerColumn {
+            name,
+            ptype: PType::I64,
+            needs_sum: true,
+            needs_bounds: true,
+            facts: IntegerFacts::default(),
+        })
+        .collect::<Vec<_>>();
+    let plan = prepared
+        .bind_integers(&columns, context)?
+        .expect("complete integer projection");
+    let partial = plan.read(0..prepared.row_group_count(), context)?;
+    for (slot, out) in plan.slots.values.iter().zip(&partial.totals.values) {
+        let name = names[slot.column];
+        let values = (0..fixture.rows).filter_map(|i| match name {
+            "a" => Some(i64::try_from(i).unwrap()),
+            "b" if i.is_multiple_of(7) => None,
+            "b" => Some(-i64::try_from(i).unwrap()),
+            _ => panic!("unknown input"),
+        });
+        let facts = out.reduction.facts();
+        assert_eq!(facts.count, values.clone().count() as u64);
+        assert_eq!(facts.sum, Some(values.clone().map(i128::from).sum()));
+        assert_eq!(facts.bounds, values.clone().min().zip(values.max()));
+    }
+    let valid = partial
+        .totals
+        .values
+        .iter()
+        .map(|d| d.reduction.facts().count)
+        .sum::<u64>();
+    assert_eq!((partial.work.codes + partial.work.plain) as u64, valid);
+    assert!(partial.work.dictionary_entries > 0 && partial.work.repeated <= partial.work.codes);
+    assert_eq!(partial.work.to_plain, 0);
+    assert_eq!(partial.work.plain, 0);
+    assert_eq!(partial.report.rows_decoded, fixture.rows as u64);
+    assert_eq!(
+        partial.report.selected_chunk_bytes_read,
+        partial.report.data_read_bytes
+    );
+    assert_eq!(partial.report.native_coverage_field_rows, 0);
+    prepared.complete_region_selection(context)?;
+    Ok(partial.report)
+}
+
+#[test]
+fn integer_pages_widen_using_only_new_blocks_then_lend_input_to_ordinary_decode() {
+    let fixture = Fixture::new(32_773, 8193);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let read_blocks = |names: &[&str]| {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                read_integer_input(&session, &fixture, names, ctx)
+            })
+            .unwrap()
+    };
+    let a = read_blocks(&["a"]);
+    let ab = read_blocks(&["b", "a"]);
+    assert_eq!(a.data_read_requests, 5);
+    assert_eq!(ab.data_read_requests, 5);
+    assert!(a.data_read_bytes > 0 && ab.data_read_bytes > 0);
+    assert_eq!(read_blocks(&["a", "b"]).data_read_requests, 0);
+    assert!(pool.snapshot().reserved_bytes <= (64 << 20) / 16);
+    let native = read(&session, &fixture, &["a", "b"], None);
+    assert_eq!((native.data_read_bytes, native.rows_decoded), (0, 32_773));
+    assert_eq!(native.native_coverage_field_rows, 0);
+    let warm = read(&session, &fixture, &["b"], None);
+    assert_eq!(
+        (warm.rows_decoded, warm.native_coverage_field_rows),
+        (0, 32_773)
+    );
+    pool.reclaim_optional_memory();
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+    let cold = read_blocks(&["a", "b"]);
+    assert_eq!(a.data_read_bytes + ab.data_read_bytes, cold.data_read_bytes);
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn integer_pages_only_publish_after_success_and_retire_changed_generations() {
+    let fixture = Fixture::new(8_213, 8192);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let error = session.with_native_execution_context(&token, |ctx| {
+        let first = read_integer_input(&session, &fixture, &["a"], ctx)?;
+        let second = read_integer_input(&session, &fixture, &["a"], ctx)?;
+        assert_eq!(first.data_read_requests, 2);
+        assert_eq!(second.data_read_bytes, first.data_read_bytes);
+        token.cancel();
+        ctx.check_cancelled()
+    });
+    assert!(error.is_err());
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let third = read_integer_input(&session, &fixture, &["a"], ctx)?;
+            assert_eq!(third.data_read_requests, 2);
+            Ok(())
+        })
+        .unwrap();
+    fs::rename(fixture.path(), fixture.directory.join("old")).unwrap();
+    fixture.write(8192, 1000);
+    let other = session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            read_in(&session, &fixture, &["a"], None, 1000, ctx, |_| Ok(()))
+        })
+        .unwrap();
+    assert_eq!(other.data_read_requests, 2);
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn integer_pages_pressure_drops_siblings_and_revokes_unpublished_input() {
+    use parquet::file::reader::ChunkReader as _;
+    let fixture = Fixture::new(8192, 8192);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let run = |names: &[&str]| {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                read_integer_input(&session, &fixture, names, ctx)
+            })
+            .unwrap()
+    };
+    let cold = run(&["a", "b"]);
+    assert_eq!(cold.data_read_requests, 2);
+    let alias = session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let source = LocalColumnarSource::admit(
+                &fixture.path(),
+                "parquet",
+                ctx.memory(),
+                ctx.cancellation(),
+            )?;
+            let file = source.parquet_file(0);
+            let input = ctx.local_source_reader(
+                Arc::clone(file.identity),
+                Arc::new(LocalReadMetrics::default()),
+            )?;
+            let group = file.metadata.metadata().row_group(0);
+            let geometry = SourceGroup {
+                file: 0,
+                index: 0,
+                first_row: 0,
+                rows: 8192,
+            };
+            let mask = ProjectionMask::leaves(file.metadata.parquet_schema(), [0, 2]);
+            let chunks = chunks::SelectedChunks::read(&input, group, &mask, geometry, ctx, true)?;
+            let (start, size) = group.column(0).byte_range();
+            assert_eq!(chunks.total_bytes(), group.column(2).byte_range().1);
+            let slice = chunks.get_bytes(start, 1).unwrap();
+            pool.reclaim_optional_memory();
+            assert!(chunks.stage_verified(ctx).is_none());
+            Ok((slice, size))
+        })
+        .unwrap();
+    // Only one compressed allocation remains, including the bytes outside
+    // the survivor's one-byte window. Its sibling is no longer pinned.
+    assert_eq!(alias.0.len(), 1);
+    assert!(alias.1 < cold.data_read_bytes);
+    assert_eq!(pool.snapshot().reserved_bytes, alias.1);
+    drop(alias);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+    assert_eq!(run(&["a", "b"]).data_read_requests, 2);
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn integer_pages_yield_to_partial_coverage_and_tight_grants() {
+    use vortex::array::dtype::PType;
+    let fixture = Fixture::new(32_773, 8193);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let check = |prefix, tight| {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    ctx.memory(),
+                    ctx.cancellation(),
+                )?;
+                let prepared =
+                    source.prepare(&demand(&["a", "b"], prefix), &session, ctx.cancellation())?;
+                let columns = ["b", "a"].map(|name| IntegerColumn {
+                    name,
+                    ptype: PType::I64,
+                    needs_sum: true,
+                    needs_bounds: false,
+                    facts: IntegerFacts::default(),
+                });
+                let before = pool.snapshot().reserved_bytes;
+                let grant = if tight {
+                    Some(pool.reserve(pool.snapshot().limit_bytes - before - 32 * 1024)?)
+                } else {
+                    None
+                };
+                let admitted = prepared.bind_integers(&columns, ctx)?.is_some();
+                drop(grant);
+                assert_eq!(pool.snapshot().reserved_bytes, before);
+                Ok(admitted)
+            })
+            .unwrap()
+    };
+    assert!(check(None, false));
+    assert!(!check(Some(111), false));
+    assert!(!check(None, true));
+    assert_eq!(read(&session, &fixture, &["b"], None).rows_decoded, 32_773);
+    assert!(!check(None, false));
+    let combined = read(&session, &fixture, &["a", "b"], None);
+    assert_eq!(combined.native_coverage_field_rows, 32_773);
+    assert!(!check(None, false));
+    pool.reclaim_optional_memory();
+    assert!(check(None, false));
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
 #[test]

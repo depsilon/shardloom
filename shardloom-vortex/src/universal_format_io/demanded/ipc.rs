@@ -1,7 +1,7 @@
 //! IPC physical messages keep independent byte, schema and decoder owners.
 //! A projection may omit file buffers. A row slice never shrinks a decode unit.
 
-use super::{OwnedLocalRead, Result, failed, generic::decoder::source_error};
+use super::{ExactPayload, OwnedLocalRead, Result, failed, generic::decoder::source_error};
 use crate::universal_format_io::owned_batch::OwnedBatch;
 use arrow_buffer::Buffer;
 use arrow_ipc::{
@@ -300,25 +300,17 @@ enum BatchRead {
 }
 
 impl Metadata {
+    pub(super) fn independent_batches(&self) -> Option<usize> {
+        match &self.layout {
+            Layout::File { batches, .. } if self.supports_metadata_count() => Some(batches.len()),
+            _ => None,
+        }
+    }
+
     fn supports_metadata_count(&self) -> bool {
         matches!(&self.layout, Layout::File { dictionaries, .. } if dictionaries.is_empty())
             && self.schema.dictionary_field_count() == 0
     }
-}
-
-/// Only indexed, dictionary-free files have independently readable blocks.
-/// Check the entire collection before opening its first directory.
-pub(super) fn file_batch_count(files: &[super::generic::File]) -> Option<usize> {
-    files.iter().try_fold(0usize, |count, file| {
-        let metadata = file.ipc_metadata().ok()?;
-        let Layout::File { batches, .. } = &metadata.layout else {
-            return None;
-        };
-        if !metadata.supports_metadata_count() {
-            return None;
-        }
-        count.checked_add(batches.len())
-    })
 }
 
 /// This wire estimate only screens out unproductive directory opens.
@@ -349,22 +341,17 @@ pub(super) fn range_workspace(
     Ok((payload >= 64 * 1024 && payload > headers).then_some(largest))
 }
 
-/// A cheap impossibility proof can avoid even the directory walk. If F
-/// denotes the complete projected read, the largest k of n batches cost
-/// at least F*k/n. Ranking reads all headers twice before any payload.
-/// Substitute the whole file blocks as an upper bound on F.
-pub(super) fn directory_may_save(
+/// Byte upper bound and mandatory header costs from the held descriptors.
+pub(super) fn directory_cost(
     files: &[super::generic::File],
-    count: usize,
-    prefix: usize,
     context: &super::NativeExecutionContext<'_>,
-) -> Result<bool> {
+) -> Result<super::projected_read::ReadBound> {
     let mut headers = 0;
     let mut bodies = 0;
     for file in files {
         context.check_cancelled()?;
         let Layout::File { batches, .. } = &file.ipc_metadata()?.layout else {
-            return Ok(false);
+            return Err(failed("indexed projection lost its held directory"));
         };
         for (index, block) in batches.iter().enumerate() {
             if index.is_multiple_of(1024) {
@@ -377,9 +364,10 @@ pub(super) fn directory_may_save(
             bodies = add(bodies, u64::try_from(block.bodyLength()).map_err(failed)?)?;
         }
     }
-    let maximum = add(headers, bodies)?;
-    Ok(u128::from(bodies.saturating_sub(headers)) * count as u128
-        > u128::from(maximum) * prefix as u128)
+    Ok(super::projected_read::ReadBound {
+        total: add(headers, bodies)?,
+        unavoidable: headers.saturating_mul(2),
+    })
 }
 
 pub(super) fn count_files(
@@ -567,11 +555,33 @@ impl Reader {
         matches!(self.batch_read, BatchRead::PrivateRanges)
     }
 
+    /// The controlled decoder builds each decompressed buffer in a
+    /// separately charged 64-byte-rounded allocation. Whole messages,
+    /// uncompressed frames and dictionaries cannot confer that permission.
+    pub(super) fn next_physical(
+        &mut self,
+        memory: &LiveMemoryPool,
+    ) -> Result<Option<(OwnedBatch, Option<ExactPayload>)>> {
+        let Some((batch, decoded)) = self.next_frame(&mut Directory::Rows)? else {
+            return Ok(None);
+        };
+        let proof = if decoded && self.memory.owns_same_pool(memory) {
+            ExactPayload::for_batch(&batch, 64, memory::reservation_metadata() as u64)
+        } else {
+            None
+        };
+        Ok(Some((batch, proof)))
+    }
+
     pub(super) fn next(&mut self) -> Result<Option<OwnedBatch>> {
         self.next_with_directory(&mut Directory::Rows)
     }
 
     fn next_with_directory(&mut self, directory: &mut Directory<'_>) -> Result<Option<OwnedBatch>> {
+        Ok(self.next_frame(directory)?.map(|(batch, _)| batch))
+    }
+
+    fn next_frame(&mut self, directory: &mut Directory<'_>) -> Result<Option<(OwnedBatch, bool)>> {
         if self.decoder.is_none() || self.end_batch == Some(self.batch) {
             return Ok(None);
         }
@@ -588,6 +598,7 @@ impl Reader {
         boundary: u64,
         directory: &mut Directory<'_>,
         ranges: &mut Option<MemoryLease>,
+        decoded: &mut bool,
     ) -> Result<OwnedRecordBatch> {
         let decoder = self
             .decoder
@@ -626,11 +637,19 @@ impl Reader {
                     // Compression framing can produce temporary wire inputs.
                     // Their credits must end with the individual buffers.
                     if let Some(credit) = ranges.as_mut().filter(|_| !framed) {
-                        private_range(&self.input, start, bytes, credit)
+                        *decoded = false;
+                        private_range(&self.input, start, bytes, credit).map_err(memory::external)
                     } else {
-                        wire(&self.input, start, bytes, &self.memory)
+                        let input = wire(&self.input, start, bytes, &self.memory)
+                            .map_err(memory::external)?;
+                        // A -1 prefix passes a slice of the wire input through.
+                        // Invalid framing is diagnosed by the ordinary decoder.
+                        *decoded &= framed
+                            && input
+                                .first_chunk::<8>()
+                                .is_some_and(|size| i64::from_le_bytes(*size) >= 0);
+                        Ok(input)
                     }
-                    .map_err(memory::external)
                 })
             }
         }
@@ -638,7 +657,7 @@ impl Reader {
         .ok_or_else(|| failed("IPC record batch index contains a non-batch message"))
     }
 
-    fn read_next(&mut self, directory: &mut Directory<'_>) -> Result<Option<OwnedBatch>> {
+    fn read_next(&mut self, directory: &mut Directory<'_>) -> Result<Option<(OwnedBatch, bool)>> {
         loop {
             self.cancellation.check()?;
             let mut ranges = self
@@ -649,6 +668,7 @@ impl Reader {
                 .decoder
                 .as_mut()
                 .ok_or_else(|| failed("IPC decoder owner missing"))?;
+            let mut decoded = false;
             let output = match &self.metadata.layout {
                 Layout::File {
                     dictionaries,
@@ -667,7 +687,14 @@ impl Reader {
                     let Some(block) = batches.get(self.batch) else {
                         return Ok(None);
                     };
-                    let output = self.read_file_batch(block, *boundary, directory, &mut ranges)?;
+                    decoded = ranges.is_some() && self.metadata.supports_metadata_count();
+                    let output = self.read_file_batch(
+                        block,
+                        *boundary,
+                        directory,
+                        &mut ranges,
+                        &mut decoded,
+                    )?;
                     self.batch += 1;
                     output
                 }
@@ -709,7 +736,7 @@ impl Reader {
                 Some(credit) if credit.bytes() != 0 => Arc::new((owner, credit)),
                 _ => owner,
             };
-            return Ok(Some(OwnedBatch::with_owner(batch, owner)));
+            return Ok(Some((OwnedBatch::with_owner(batch, owner), decoded)));
         }
     }
 }

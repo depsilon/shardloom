@@ -8,33 +8,111 @@ use super::{
     Admission, MIN_PARALLEL_ROWS, NativeExecutionContext, ResidentVortexSession, Result, Schedule,
     TASK_RESERVATION_BYTES, split,
 };
+use crate::native_work_sizing::ReaderCost;
 use shardloom_exec::pulseweave::flow_inventory_capacity;
+
+/// Only these two transitions change the number of simultaneous owners.
+/// Fixed work, including the single-producer pipeline, cannot switch depth.
+#[derive(Clone, Copy)]
+enum Inventory {
+    Fixed,
+    Ordered {
+        shallow: u64,
+        full: u64,
+    },
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Direct {
+        assisted: u64,
+    },
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::local_primitives) struct Budget {
+    inventory: Inventory,
     reader: u64,
     reader_limit: u64,
     limit: u64,
     shared: u64,
     private: u64,
+    pub(super) pending: usize,
 }
 
 impl Budget {
     pub(in crate::local_primitives) fn new(reader: u64, reader_limit: u64) -> Self {
         Self {
+            inventory: Inventory::Fixed,
             reader,
             reader_limit,
             limit: u64::MAX,
             shared: 0,
             private: 0,
+            pending: super::BOUNDED_CHANNEL_DEPTH,
         }
     }
 
-    pub(in crate::local_primitives) fn ordered(batch: u64, reader_limit: u64) -> Self {
-        Self::new(
-            batch.saturating_mul(super::ORDERED_BATCHES_PER_READER),
-            reader_limit,
-        )
+    pub(in crate::local_primitives) fn ordered(cost: ReaderCost, reader_limit: u64) -> Self {
+        Self::new(cost.live(super::ORDERED_BATCHES_PER_READER), reader_limit)
+    }
+
+    /// A synchronous operator releases each input before advancing.
+    /// A combined workspace without a separate lifetime proof retains
+    /// the conservative charge. Assistance is a different grant.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn direct(cost: ReaderCost, reader_limit: u64) -> Self {
+        let owners = match cost {
+            ReaderCost::Separate { .. } => 1,
+            ReaderCost::Combined(_) => super::ORDERED_BATCHES_PER_READER,
+        };
+        Self {
+            inventory: Inventory::Direct {
+                assisted: cost.live(super::ASSIST_BATCHES_PER_LANE),
+            },
+            pending: 0,
+            ..Self::new(cost.live(owners), reader_limit)
+        }
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn assisted(mut self) -> Self {
+        if let Inventory::Direct { assisted } = self.inventory {
+            self.reader = self.reader.max(assisted);
+            self.inventory = Inventory::Fixed;
+        }
+        self
+    }
+
+    /// Bound the possible lane count using one pending batch. Commit the
+    /// depth only after pool, source and operator limits have all applied.
+    pub(in crate::local_primitives) fn delivery(cost: ReaderCost, reader_limit: u64) -> Self {
+        let shallow = Self::one_pending(cost, reader_limit);
+        Self {
+            inventory: Inventory::Ordered {
+                shallow: shallow.reader,
+                full: Self::ordered(cost, reader_limit).reader,
+            },
+            ..shallow
+        }
+    }
+
+    pub(super) fn for_lanes(self, lanes: usize, context: &NativeExecutionContext<'_>) -> Self {
+        if let Inventory::Ordered { full, .. } = self.inventory {
+            let deeper = Self {
+                reader: full,
+                pending: super::BOUNDED_CHANNEL_DEPTH,
+                ..self
+            };
+            if deeper.capacity(lanes, context) == lanes {
+                return deeper;
+            }
+        }
+        self
+    }
+
+    fn one_pending(cost: ReaderCost, reader_limit: u64) -> Self {
+        Self {
+            pending: 1,
+            ..Self::new(cost.live(3), reader_limit)
+        }
     }
 
     /// A bounded operator can have a tighter working set than the parent.
@@ -50,6 +128,10 @@ impl Budget {
 
     // Preserve prior ceilings and simultaneous state when refining a grant.
     pub(in crate::local_primitives) fn with_state(mut self, shared: u64, private: u64) -> Self {
+        if let Inventory::Ordered { shallow, .. } = self.inventory {
+            self.reader = shallow;
+            self.pending = 1;
+        }
         self.shared = self.shared.max(shared);
         self.private = self.private.max(private);
         self
@@ -123,6 +205,21 @@ impl Budget {
         flow_inventory_capacity(pages, pages, remaining, round)
     }
 
+    /// A lending reader releases the oldest task before advancing after
+    /// a full window. Each task can own one batch, with one physical cursor
+    /// for the entire window and no ordered output queue. Opaque batches
+    /// keep the ordinary conservative owner estimate.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn lending(cost: ReaderCost, summary: Option<u64>) -> Self {
+        let state = summary.unwrap_or(0);
+        match cost {
+            ReaderCost::Separate { cursor, batch } => {
+                Self::new(batch, u64::MAX).with_state(cursor.saturating_add(state), state)
+            }
+            ReaderCost::Combined(_) => Self::ordered(cost, u64::MAX).with_state(state, state),
+        }
+    }
+
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(in crate::local_primitives) fn admit_batches(
         self,
@@ -140,6 +237,50 @@ impl Budget {
         };
         plan.schedule = Schedule::Batches;
         Ok(Some(plan))
+    }
+
+    /// A single physical region cannot be split. An owned continuation
+    /// can still cross to a full-input consumer on the caller. There is
+    /// one reader, one task and one pending batch. Leave half the live
+    /// grant for the blocking operator and its retained state.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(in crate::local_primitives) fn pipeline(
+        session: &ResidentVortexSession,
+        rows: u64,
+        batch_rows: usize,
+        workspace: ReaderCost,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Admission>> {
+        if context.compute_lanes() < 2
+            || batch_rows == 0
+            || rows < (MIN_PARALLEL_ROWS * 4).max((batch_rows as u64).saturating_mul(4))
+            || matches!(
+                workspace,
+                ReaderCost::Combined(0) | ReaderCost::Separate { batch: 0, .. }
+            )
+        {
+            return Ok(None);
+        }
+        let budget = Self::one_pending(workspace, u64::MAX);
+        if budget.lane() > budget.available(context) / 2 {
+            return Ok(None);
+        }
+        session.validate_execution_context(context)?;
+        let Some(pool) = context.shared_compute_pool(2)? else {
+            return Ok(None);
+        };
+        if pool.active_worker_limit() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Admission {
+            pool,
+            workers: 2,
+            rows,
+            mean_rows: usize::try_from(rows).unwrap_or(usize::MAX),
+            ranges: split(1, 1),
+            schedule: Schedule::Ranges,
+            budget,
+        }))
     }
 
     pub(in crate::local_primitives) fn admit(
@@ -174,7 +315,7 @@ impl Budget {
             mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
             ranges: split(units, count),
             schedule: Schedule::Ranges,
-            budget: self,
+            budget: self.for_lanes(workers, context),
         }))
     }
 }

@@ -304,6 +304,297 @@ fn a_fixed_reader_budget_never_turns_more_lanes_into_an_all_or_nothing_decline()
 }
 
 #[test]
+fn ordered_delivery_charges_open_cursors_once_and_every_live_batch() {
+    use crate::native_work_sizing::ReaderCost;
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let cursor = 2 << 20;
+            let batch = 128 << 10;
+            let cost = ReaderCost::Separate { cursor, batch };
+            let shallow = 2 * (cursor + 3 * batch);
+            let full = 2 * (cursor + 4 * batch);
+            for (limit, slots, lanes) in [
+                (shallow - 1, 2, 1),
+                (shallow, 1, 2),
+                (full - 1, 1, 2),
+                (full, 2, 2),
+            ] {
+                let budget = Budget::delivery(cost, limit);
+                assert_eq!(budget.capacity(2, ctx), lanes);
+                assert_eq!(budget.for_lanes(lanes, ctx).pending, slots);
+            }
+            // The same bytes without an independent lifetime proof still
+            // have to be affordable for every simultaneous owner.
+            assert_eq!(
+                Budget::delivery((cursor + batch).into(), full).capacity(2, ctx),
+                0
+            );
+            let memory = ctx.memory();
+            let before = memory.snapshot();
+            let fixed = 1024;
+            let grant = fixed + full + 2 * (fixed + TASK_RESERVATION_BYTES);
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - grant)?;
+            let exact = Budget::ordered(cost, u64::MAX).with_state(fixed, fixed);
+            assert_eq!(exact.capacity(2, ctx), 2);
+            let last = memory.reserve(1)?;
+            assert_eq!(exact.capacity(2, ctx), 1);
+            drop((pressure, last));
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+fn direct_assisted_and_ordered_admission_price_distinct_live_owners() {
+    use crate::native_work_sizing::ReaderCost;
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let cost = ReaderCost::Separate {
+                cursor: 512 << 10,
+                batch: 128 << 10,
+            };
+            let two = 2 * cost.live(1);
+            assert_eq!(Budget::direct(cost, two - 1).capacity(2, ctx), 1);
+            assert_eq!(Budget::direct(cost, two).capacity(2, ctx), 2);
+            assert!(Budget::delivery(cost, two).capacity(2, ctx) < 2);
+            assert!(Budget::direct(cost.live(1).into(), two).capacity(2, ctx) < 2);
+            let both = 2 * cost.live(ASSIST_BATCHES_PER_LANE);
+            for limit in [two, both - 1, both] {
+                let mut plan = Budget::direct(cost, limit)
+                    .admit(&session, 524_288, 2, 1, ctx)?
+                    .unwrap();
+                plan.assist_readers(32_768, Some(1024), ctx);
+                assert_eq!(
+                    matches!(plan.schedule, Schedule::Assist { .. }),
+                    limit >= both
+                );
+                assert_eq!(plan.workers, 2);
+                assert_eq!(plan.budget.pending, 0);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ordered_delivery_resolves_queue_depth_after_the_compute_pool_limit() {
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 3 {
+                return Ok(());
+            }
+            let pool = ctx.shared_compute_pool(3)?.unwrap();
+            let before = pool.set_active_worker_limit(1);
+            let batch = 256_u64 << 10;
+            let plan = Budget::delivery(batch.into(), 9 * batch)
+                .admit(&session, 131_072, 3, 1, ctx)?
+                .unwrap();
+            assert_eq!((plan.workers, plan.ordered_owners()), (2, 4));
+            let _ = pool.set_active_worker_limit(before);
+            let plan = Budget::delivery(batch.into(), 9 * batch)
+                .admit(&session, 131_072, 3, 1, ctx)?
+                .unwrap();
+            assert_eq!((plan.workers, plan.ordered_owners()), (3, 3));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ordered_delivery_shortens_only_when_an_additional_range_fits() {
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let batch = 512_u64 << 10;
+            for (limit, depth, capacity) in [
+                (6 * batch - 1, 2, 1),
+                (6 * batch, 1, 2),
+                (8 * batch - 1, 1, 2),
+                (8 * batch, 2, 2),
+            ] {
+                let budget = Budget::delivery(batch.into(), limit);
+                assert_eq!(budget.capacity(2, ctx), capacity);
+                assert_eq!(budget.for_lanes(capacity, ctx).pending, depth);
+                let plan = budget.admit(&session, 65_536, 2, 1, ctx)?;
+                if capacity < 2 {
+                    assert!(plan.is_none());
+                } else {
+                    let plan = plan.unwrap();
+                    assert_eq!(plan.output_window::<usize>(ctx)?.0, depth);
+                    assert_eq!(plan.ordered_owners(), depth as u64 + 2);
+                }
+            }
+            let memory = ctx.memory();
+            let before = memory.snapshot();
+            let minimum = 2 * (3 * batch + TASK_RESERVATION_BYTES);
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - minimum)?;
+            let budget = Budget::delivery(batch.into(), u64::MAX);
+            assert_eq!(budget.pending, 1);
+            assert_eq!(budget.capacity(2, ctx), 2);
+            let denied = memory.reserve(1)?;
+            assert!(Budget::delivery(batch.into(), u64::MAX).capacity(2, ctx) < 2);
+            drop((pressure, denied));
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_ordered_cursor_has_one_pending_batch_and_drains_on_each_exit() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    for exit in 0..3 {
+        let token = CancellationToken::default();
+        let completed = session.with_native_execution_context(&token, |ctx| {
+            let batch = 64 << 10;
+            let admit =
+                |rows, bytes: u64| Budget::pipeline(&session, rows, 8192, bytes.into(), ctx);
+            assert!(admit(65_535, batch)?.is_none());
+            assert!(admit(65_536, 0)?.is_none());
+            assert!(admit(65_536, u64::MAX)?.is_none());
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let memory = ctx.memory();
+            let before = memory.snapshot();
+            let minimum = 2 * (3 * batch + TASK_RESERVATION_BYTES);
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - minimum)?;
+            let plan = admit(65_536, batch)?.unwrap();
+            assert_eq!(
+                (plan.workers, plan.task_count(), plan.ordered_owners()),
+                (2, 1, 3)
+            );
+            let denied = memory.reserve(1)?;
+            assert!(admit(65_536, batch)?.is_none());
+            drop((pressure, denied));
+            let mut seen = 0;
+            let result = plan.run(
+                &session,
+                ctx,
+                |unit, worker, send| {
+                    assert_eq!(unit, 0..1);
+                    for i in 0..16 {
+                        worker.check_cancelled()?;
+                        send((i, worker.memory().reserve(4096)?))?;
+                    }
+                    Ok(())
+                },
+                Some(&mut |(i, _owner)| {
+                    assert_eq!(seen, i);
+                    seen += 1;
+                    if exit == 0 {
+                        return Err(failed("ordered consumer stopped"));
+                    }
+                    if exit == 1 {
+                        token.cancel();
+                    }
+                    Ok(())
+                }),
+                |()| Ok(()),
+            );
+            assert_eq!(result.is_ok(), exit == 2);
+            if exit == 2 {
+                assert_eq!(seen, 16);
+            }
+            if exit == 0 {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("ordered consumer stopped")
+                );
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        });
+        if token.is_cancelled() {
+            assert!(matches!(
+                completed,
+                Err(shardloom_core::ShardLoomError::Cancelled(_))
+            ));
+        } else {
+            completed.unwrap();
+        }
+    }
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_ordered_cursor_keeps_three_physical_owners_while_the_sink_is_stalled() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |context| {
+            let Some(plan) =
+                Budget::pipeline(&session, 65_536, 8192, (64_u64 << 10).into(), context)?
+            else {
+                assert_eq!(context.compute_lanes(), 1);
+                return Ok(());
+            };
+            let memory = context.memory();
+            let before = memory.snapshot().reserved_bytes;
+            let (attempted, pending) = mpsc::channel();
+            let result = plan.run(
+                &session,
+                context,
+                move |_, worker, send| {
+                    // Capture the worker's own live reservation separately.
+                    // Its executor metadata depends on the build target.
+                    let worker_base = worker.memory().snapshot().reserved_bytes;
+                    for i in 0..4 {
+                        let owner = worker.memory().reserve(4096)?;
+                        attempted.send(i).unwrap();
+                        send((i, owner, worker_base))?;
+                    }
+                    Ok(())
+                },
+                Some(&mut |(row, _owner, worker_base)| {
+                    assert_eq!(row, 0);
+                    assert!(worker_base >= before + TASK_RESERVATION_BYTES);
+                    // The second batch fits. The third is held by the sender.
+                    // Wait inside delivery without releasing the first owner.
+                    for i in 0..3 {
+                        assert_eq!(
+                            pending
+                                .recv_timeout(std::time::Duration::from_secs(5))
+                                .unwrap(),
+                            i
+                        );
+                    }
+                    assert_eq!(memory.snapshot().reserved_bytes, worker_base + 3 * 4096);
+                    Err(failed("stalled receiver stopped"))
+                }),
+                |()| panic!("never merge a rejected range"),
+            );
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("stalled receiver stopped")
+            );
+            assert_eq!(pending.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn reader_credit_and_request_credit_limit_different_parts_of_the_same_grant() {
     let session = ResidentVortexSession::new(64 << 20, 10).unwrap();
     session
@@ -337,9 +628,56 @@ fn reader_credit_and_request_credit_limit_different_parts_of_the_same_grant() {
             assert_eq!(budget.capacity(19, ctx), 1);
             assert_eq!(budget.with_state(u64::MAX, 0).capacity(19, ctx), 0);
             assert_eq!(budget.with_state(0, u64::MAX).capacity(19, ctx), 0);
-            assert_eq!(Budget::ordered(u64::MAX, u64::MAX).capacity(19, ctx), 0);
+            assert_eq!(
+                Budget::ordered(u64::MAX.into(), u64::MAX).capacity(19, ctx),
+                0
+            );
             drop((extra, pressure));
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_cursor_reserves_decoder_once_but_a_task_and_summary_per_lent_batch() {
+    use crate::native_work_sizing::ReaderCost;
+    let session = ResidentVortexSession::new(64 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let cost = ReaderCost::Separate {
+                cursor: 3 << 20,
+                batch: 128 << 10,
+            };
+            let fixed = 8192;
+            let grant = cost.live(2) + fixed + 2 * (fixed + TASK_RESERVATION_BYTES);
+            let before = ctx.memory().snapshot();
+            let pressure = ctx
+                .memory()
+                .reserve(before.limit_bytes - before.reserved_bytes - grant)?;
+            let borrowed = Budget::lending(cost, Some(fixed));
+            let independent = Budget::ordered(cost, u64::MAX).with_state(fixed, fixed);
+            assert!(independent.admit(&session, 131_072, 2, 1, ctx)?.is_none());
+            let admitted = borrowed
+                .admit_batches(&session, 131_072, 8192, ctx)?
+                .unwrap();
+            assert_eq!(admitted.workers, 2);
+            assert_eq!(admitted.schedule, Schedule::Batches);
+            let last = ctx.memory().reserve(1)?;
+            assert!(
+                borrowed
+                    .admit_batches(&session, 131_072, 8192, ctx)?
+                    .is_none()
+            );
+            drop((pressure, last));
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
             Ok(())
         })
         .unwrap();
@@ -356,7 +694,7 @@ fn one_cursor_and_independent_ranges_leave_the_same_space_for_fixed_summaries() 
             let reader = batch * ORDERED_BATCHES_PER_READER;
             let fixed = 8192;
             let budget = super::super::scan_parallel::RangeSink::ExactReduction(Some(fixed))
-                .budget(Budget::ordered(batch, 2 * reader));
+                .budget(Budget::ordered(batch.into(), 2 * reader));
             assert!(budget.admit_batches(&session, 65_535, 8192, ctx)?.is_none());
             assert!(budget.admit_batches(&session, rows, 0, ctx)?.is_none());
             if ctx.compute_lanes() < 2 {

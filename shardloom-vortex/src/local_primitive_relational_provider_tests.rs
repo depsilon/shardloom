@@ -1200,13 +1200,20 @@ fn filtered_pages_charge_hidden_columns_and_pending_batches_after_admission() {
     let source = &prepared.sources[*index];
     let lanes = 3;
     let exact = RangeSink::ExactReduction(None);
-    assert_eq!(exact.filtered_slots(512, lanes, false), 0);
-    assert_eq!(exact.filtered_slots(scan::SCAN_ROWS, lanes, false), 0);
-    assert_eq!(RangeSink::Streaming.filtered_slots(2048, lanes, true), 0);
-    assert_eq!(RangeSink::Blocking.filtered_slots(2048, lanes, false), 0);
-    let pending = RangeSink::Blocking.filtered_slots(2048, lanes, true);
+    assert_eq!(exact.filtered_slots(512, lanes, None), 0);
+    assert_eq!(exact.filtered_slots(scan::SCAN_ROWS, lanes, None), 0);
+    assert_eq!(
+        RangeSink::Streaming.filtered_slots(2048, lanes, Some(ORDERED_BATCHES_PER_READER)),
+        0
+    );
+    assert_eq!(RangeSink::Blocking.filtered_slots(2048, lanes, None), 0);
+    let pending = RangeSink::Blocking.filtered_slots(2048, lanes, Some(ORDERED_BATCHES_PER_READER));
     assert_eq!(pending, lanes * ORDERED_BATCHES_PER_READER);
-    assert_eq!(exact.filtered_slots(2048, lanes, false), lanes);
+    assert_eq!(exact.filtered_slots(2048, lanes, None), lanes);
+    assert_eq!(
+        RangeSink::Blocking.filtered_slots(2048, lanes, Some(3)),
+        lanes * 3
+    );
     prepared
         .session
         .with_native_execution_context(&CancellationToken::default(), |ctx| {

@@ -90,14 +90,15 @@ impl PreparedColumnarSource {
             source: Arc::new(Self {
                 source: Arc::clone(&self.source),
                 projection: self.projection.clone(),
-                indexed_file_batches: Some(row_groups.len().into()),
+                indexed_file_batches: Some(super::BatchDirectory::records(row_groups.len())),
+                scope: self.scope,
                 row_groups,
                 max_rows: None,
                 metadata,
                 region_selection: self.region_selection,
                 prefer_dictionary_on_miss: false,
             }),
-            workspace,
+            workspace: workspace.into(),
         }))
     }
 

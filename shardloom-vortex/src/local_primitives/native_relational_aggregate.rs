@@ -21,6 +21,11 @@ mod numeric_reuse;
 mod integer_totals;
 pub(super) use integer_totals::IntegerTotal;
 
+#[path = "native_relational_aggregate_integer_blocks.rs"]
+mod integer_blocks;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(crate) use integer_blocks::SignedReduction;
+
 #[path = "native_relational_aggregate_span.rs"]
 mod span;
 pub(super) use span::ListSpan;
@@ -473,10 +478,10 @@ impl<'a> Aggregate<'a> {
     /// Install exact partials only into fresh scalar states, after the
     /// source has proved every input. Finalization stays identical to scans.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(super) fn from_integer_metadata(
+    pub(super) fn from_integer_facts(
         spec: &'a Spec,
         rows: u64,
-        columns: &[crate::universal_format_io::demanded::IntegerColumn<'_>],
+        columns: &[crate::local_primitives::native_integer::IntegerColumn<'_>],
         slots: &[Option<usize>],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
@@ -501,32 +506,7 @@ impl<'a> Aggregate<'a> {
                 add_count(state, rows)?;
                 continue;
             };
-            let facts = columns[*slot].facts;
-            match measure.function {
-                Function::Count => add_count(state, facts.count)?,
-                Function::Sum | Function::Avg => {
-                    state.count = facts.count;
-                    state.sum = NumericAggregateSum::exact_integer(
-                        facts
-                            .sum
-                            .ok_or_else(|| failed("absent exact integer sum"))?,
-                    );
-                }
-                Function::Min | Function::Max => {
-                    state.extreme = facts.bounds.map(|(lo, hi)| {
-                        let value = if measure.function == Function::Min {
-                            lo
-                        } else {
-                            hi
-                        };
-                        match u64::try_from(value) {
-                            Ok(n) => Cell::NonnegativeInteger(n),
-                            Err(_) => Cell::NegativeInteger(value),
-                        }
-                    });
-                }
-                _ => return Err(failed("unsupported integer metadata measure")),
-            }
+            SignedReduction::apply_facts(columns[*slot].facts, state, measure.function)?;
         }
         Ok(aggregate)
     }
@@ -1385,10 +1365,10 @@ impl<'a> Aggregate<'a> {
         let mut selected_filter = None;
         let mut selected = None;
         let mut numeric_reuse_from = None;
-        let mut completed_extrema_end = 0;
+        let mut completed_end = 0;
         for (measure_index, measure) in self.spec.measures.iter().enumerate() {
             context.check_cancelled()?;
-            if measure_index < completed_extrema_end {
+            if measure_index < completed_end {
                 continue;
             }
             if self.is_canonical_follower(measure_index) {
@@ -1472,6 +1452,28 @@ impl<'a> Aggregate<'a> {
                 .as_ref()
                 .map(|name| logical_field_from_native_array(array, name))
                 .transpose()?;
+            if matches!(ordinals, GroupOrdinals::Scalar(_))
+                && self.compact.is_none()
+                && matches!(
+                    measure.function,
+                    Function::Sum | Function::Avg | Function::Min | Function::Max
+                )
+                && decimal_slot.is_none()
+                && reuse_from.is_none()
+                && let Some(source) = &column
+                && let Some(end) = integer_blocks::consume_encoded_integer(
+                    &self.spec.measures,
+                    self.canonical_slots.as_deref(),
+                    &mut self.states.values,
+                    measure_index,
+                    source,
+                    context,
+                )?
+            {
+                completed_end = end;
+                prepared = None;
+                continue;
+            }
             let count_validity = measure.function == Function::Count && column.is_some();
             let need_hash = measure.function.is_distinct();
             if !prepared.as_ref().is_some_and(|prior| {
@@ -1541,7 +1543,7 @@ impl<'a> Aggregate<'a> {
                         input.completed_numeric_policy,
                         context,
                     )? {
-                        completed_extrema_end = end;
+                        completed_end = end;
                         if end == measure_index + 3 {
                             let valid = owner.validity().clone();
                             let input = prepared.as_mut().expect("numeric column is prepared");
@@ -1797,7 +1799,7 @@ impl<'a> Aggregate<'a> {
                     owner,
                     context,
                 )? {
-                    completed_extrema_end = end;
+                    completed_end = end;
                     if end == measure_index + 3 {
                         // COUNT would replace value preparation with this same
                         // source's executed mask. Keep that ownership/reuse state.

@@ -39,6 +39,65 @@ before selecting late payloads. The [comparison](shared-mixed-field-validation/c
 records the complete Parquet decision against G223 and the work on
 independent sources. The runtime change was removed.
 
+[G231, integer dictionary totals](shared-integer-code-totals/README.md) consumed signed integer codes
+before expansion. Its [comparison](shared-integer-code-totals/comparison.md) records all 444 results
+and the complete Parquet decision against G223. The change was removed.
+
+[G232, mixed column coverage](shared-mixed-column-coverage/README.md) tested reusing individual
+completed fields while reading the rest. Its [comparison](shared-mixed-column-coverage/comparison.md)
+records all 444 results against G223. The change was removed.
+
+[G233, parent ordinal suffix lookup](shared-parent-suffix-lookup/README.md) tested sharing one
+sealed pair directory with the scan. The narrower lookup helped Q09
+on Parquet, but the full workflow increased. G223 remains the reference.
+[All 444 comparisons](shared-parent-suffix-lookup/comparison.md) use G223 as the parent.
+
+[G234, group identity on repeated matches](shared-probe-group-identity/README.md) kept the full equality
+test on distinct source records. Avoiding repeated group lookups in one
+probe batch saved little on Q10. G223 remains the reference.
+[All 444 comparisons](shared-probe-group-identity/comparison.md) use G223 as the parent.
+
+[G235, weighted conditional joins](shared-weighted-conditional-joins/README.md) reduced the number of indexed keys
+but required probing the larger population. Q12 slowed on all three
+admitted inputs. G223 remains the reference.
+[All 444 comparisons](shared-weighted-conditional-joins/comparison.md) use G223 as the parent.
+
+[G236, ordered decimal predicates](shared-ordered-decimal-filters/README.md) reduced Q06 engine time across all four
+inputs. The complete Parquet decision was slower. G223 remains the
+reference.
+[All 444 comparisons](shared-ordered-decimal-filters/comparison.md) use G223 as the parent.
+
+[G237, narrow private decimal intermediates](shared-narrow-private-decimal-coefficients/README.md) removed 82,184,720 bytes of cumulative
+coefficient storage on the independent control. The complete Parquet
+workflow was slower. Keep G223 as the reference.
+[All 444 comparisons](shared-narrow-private-decimal-coefficients/comparison.md) use G223 as the parent.
+
+[G238, restricted replay recording](shared-restricted-replay-domain/README.md) reduced replay on 84 of 320 independent
+controls with no increases. The complete Parquet workflow rose by 304.461 ms.
+Keep G223 and remove the candidate.
+[All 444 comparisons](shared-restricted-replay-domain/comparison.md) use G223 as the parent.
+
+[G239, counted inequality witnesses](shared-counted-inequality-witnesses/README.md) removed replay in 96 of 320 controls.
+The complete Parquet workflow rose by 321.317 ms. Keep G223 and remove
+the candidate.
+[All 444 comparisons](shared-counted-inequality-witnesses/comparison.md) use G223 as the parent.
+
+[G240, composed sealed dimensions](shared-composed-sealed-dimensions/README.md) bypassed two intermediate
+projections for 251,801 rows on a separate Q09 control. The complete
+Parquet workflow rose by 367.062 ms. Drop G240 and keep G223.
+[All 444 comparisons](shared-composed-sealed-dimensions/comparison.md) use G223 as the parent.
+
+[G243, universal physical execution](shared-universal-physical-execution/README.md) was the first integration.
+All 444 answers passed. The Parquet workflow changed by +214.981 ms
+(+4.95%) against G223. The [ordinary verdict](shared-universal-physical-execution/timings.md)
+remains recorded. The follow-up below uses the same retained parent.
+
+[G244, shared execution across providers](shared-provider-inheritance/README.md)
+verified all 444 answers. Its 111 Parquet workflows changed by +250.116 ms
+(+5.76%) against G223. The [recorded decision](shared-provider-inheritance/timings.md)
+was `drop`. G223 remains the accepted performance reference.
+The maintainer requested a stop for review with the implementation intact.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -196,6 +255,18 @@ ranks remaining gaps without subtracting faster queries.
 | [Conditional group measures](shared-conditional-group-measures/README.md) | Sealed join preparation | 3.974862 | 4.373634 | Drop |
 | [Checked join handoff](shared-join-output-handoff/README.md) | Sealed join preparation | 3.964848 | 4.367397 | Drop |
 | [Mixed field validation](shared-mixed-field-validation/README.md) | Sealed join preparation | 3.994222 | 4.398198 | Drop |
+| [Integer dictionary totals](shared-integer-code-totals/README.md) | Sealed join preparation | 4.007541 | 4.534707 | Drop |
+| [Mixed column coverage](shared-mixed-column-coverage/README.md) | Sealed join preparation | 4.493514 | 5.188904 | Drop |
+| [Parent ordinal suffix lookup](shared-parent-suffix-lookup/README.md) | Sealed join preparation | 3.998038 | 4.398650 | Drop |
+| [Probe group identity](shared-probe-group-identity/README.md) | Sealed join preparation | 4.012865 | 4.414326 | Drop |
+| [Weighted conditional joins](shared-weighted-conditional-joins/README.md) | Sealed join preparation | 4.026775 | 4.427749 | Drop |
+| [Ordered decimal filters](shared-ordered-decimal-filters/README.md) | Sealed join preparation | 3.972711 | 4.375333 | Drop |
+| [Narrow private decimal coefficients](shared-narrow-private-decimal-coefficients/README.md) | Sealed join preparation | 4.025699 | 4.431437 | Drop |
+| [Restrict replay to a shared key domain](shared-restricted-replay-domain/README.md) | Sealed join preparation | 4.118229 | 4.646124 | Drop |
+| [Consume paired witnesses as weighted counts](shared-counted-inequality-witnesses/README.md) | Sealed join preparation | 4.138733 | 4.662980 | Drop |
+| [Compose sealed dimensions before assembling payloads](shared-composed-sealed-dimensions/README.md) | Sealed join preparation | 4.156943 | 4.708725 | Drop |
+| [Universal physical execution](shared-universal-physical-execution/README.md) | Sealed join preparation | 4.044075 | 4.556643 | Review, recorded drop |
+| [Shared execution across providers](shared-provider-inheritance/README.md) | Sealed join preparation | 4.050079 | 4.591778 | Review, recorded drop |
 
 ### CPU and parallelism
 

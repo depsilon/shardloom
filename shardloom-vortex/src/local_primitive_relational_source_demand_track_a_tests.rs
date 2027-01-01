@@ -987,10 +987,26 @@ fn one_cursor_reduces_independent_batches_and_declines_order_sensitive_sums() {
             let p = prepare_with_policy(&fixture, with_parallelism(lanes, 128 << 20), &plan);
             p.collect_jsonl(&CancellationToken::default()).unwrap()
         };
-        let serial = run(1);
-        let parallel = run(4);
+        let (serial, delivered) =
+            ranges::observe_handoffs(|attempts, _| (run(1), attempts.try_iter().count()));
+        assert_eq!(delivered, 0);
+        let (parallel, delivered) =
+            ranges::observe_handoffs(|attempts, _| (run(4), attempts.try_iter().count()));
         assert_eq!(json_rows(&parallel), json_rows(&serial));
         let report = parallel.execution.input.as_ref().unwrap();
+        if !exact {
+            assert!(delivered > 1);
+            assert_eq!(delivered as u64, report.payload_batches);
+            let baseline = serial.execution.input.as_ref().unwrap();
+            assert_eq!(
+                baseline.columnar_data_read_bytes,
+                report.columnar_data_read_bytes
+            );
+            assert_eq!(
+                baseline.columnar_data_read_requests,
+                report.columnar_data_read_requests
+            );
+        }
         assert_eq!(report.columnar_rows_decoded, rows as u64);
         assert_eq!(report.columnar_sources, 1);
         assert_eq!(report.parallel_range_tasks, 0);

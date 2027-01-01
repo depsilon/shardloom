@@ -23,6 +23,397 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Share writer evidence across ingestion, export and fanout
+
+Unified credited result capture and staging for both fanout producers. Bound
+numeric objectives to observed physical values for native ingest, query export
+and compatibility outputs. The shared replay is local to a single execution.
+Verified branch activation, full physical readback, resource release and late
+failure handling in 69 Rust checks and two untimed Python controls. Narrowed
+the separate reader-cost variant to the feature sets that construct it.
+Delivery and the independent inheritance and production matrices remain open.
+
+#### December 31, 2026 — Share reader evidence and region selection
+
+Bound projected byte costs, extent and exact row access independently. Rank and
+key staging now consume those proofs. Shared region traversal applies runtime
+predicates to held ORC stripe and Parquet chunk facts, retaining complete reads
+on insufficient proof. Verified the missing-ORC-exclusion reproducer, indexed
+and sequential IPC controls, short key reads, native selection, owner refunds
+and existing table tests. 561 release-feature tests and Clippy passed. The
+frozen profiling diagnostic stayed paused. See the [physical evidence record](architectural-performance-review-2026-12-30.md#share-physical-evidence-region-selection-and-late-materialization).
+
+#### December 31, 2026 — Bind physical contributions to exact aggregate state
+
+Series 3 now has one source admission and completion for exact scalar
+integer inputs. Reader-specific masks and page state stay in the adapter.
+An independent test provider exercises the same bound contribution,
+validation, failure, cancellation and memory recovery path. All 117 focused
+checks and release-feature Clippy passed. See the [decision and controls](architectural-performance-review-2026-12-30.md#one-scalar-integer-input).
+The benchmark history and the remaining inheritance checks stay open.
+
+#### December 31, 2026 — Bind population and budget the actual consumer
+
+The [range and source controls](architectural-performance-review-2026-12-30.md#source-extent-and-live-ownership)
+reproduced the overcharge on direct reduction, a shallow queue under
+a reduced pool grant and two incorrect extent decisions. The combined
+fix passed 319 focused tests and release-feature Clippy. Optional
+coverage remained charged to the prepared source until reclamation.
+These checks do not change the analytical reference or open another
+measurement.
+
+#### December 31, 2026 — Check actual acknowledgments on held output
+
+The explicit file window can drain one credit at a time after four
+consecutive previous acknowledgments were ready. A delayed predecessor
+breaks the streak. The same FIFO ledger checks the final pair and fixed
+memory partitions retain their original behavior. On six physical
+batches, the two paths delivered the same 5,157 rows. After release,
+the only extra reservation matched the prepared source's optional
+coverage exactly and reclamation restored the original grant. All 55
+focused Rust checks and 14 Python adapter checks passed without workflow
+timing. Producer and consumer admission remain separately tracked.
+
+#### December 31, 2026 — Select dictionaries within the writer grant
+
+[PR #2019](https://github.com/depsilon/shardloom/pull/2019) reuses the
+[bounded numeric probe and existing writer leases](architectural-performance-review-2026-12-30.md#writer-admission-after-g244).
+Two pressure fixtures reproduced the prior all-or-nothing decision.
+Both reopened with two dictionary leaves after the change. Native
+provider probes checked the wider exact decimal domain. The focused
+release-feature checks passed Clippy and 54 tests. The separate writer
+timing test stayed ignored by request. No analytical verdict follows.
+
+#### Item 20 shared execution across providers on December 31
+
+- [x] Complete the [original integration checks](architectural-performance-review-2026-12-30.md#decisions-for-the-integrated-build)
+  for [G244](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
+  at `6898b02ed8b56f30091b80241a7cb6da323b7409`. Verify encoded and ordinary
+  execution, ownership, scheduling, joins, output and optimized code.
+  The [decisions](architectural-performance-review-2026-12-30.md#decisions-for-the-integrated-build)
+  separate correctness repairs from conditional optimizations. Writer
+  and delivery controls were untimed. All 444 analytical checks passed.
+  Parquet engine time was 4.050079 s and SQL through Arrow was 4.591778 s
+  (+250.116 ms against G223). The performance verdict was `drop`.
+  G223 remains the accepted performance reference.
+  Preserve the build and stop for maintainer review.
+
+#### Item 20 universal execution comparison on December 31
+
+- [x] Verify the [first integration](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
+  at `3651e9713faf4c71e2653e2a19b6dece73b26a2c`. All 444 answers passed
+  on the original inputs. Parquet engine time was 4.044075 s and SQL
+  through Arrow was 4.556643 s (+214.981 ms against G223). Keep the
+  automated `drop` verdict and all observations separate from the
+  maintainer decision to keep the implementation for review.
+  The subsequent G244 comparison verified the next integration. The later
+  [inheritance review](architectural-performance-review-2026-12-30.md#inheritance-criteria)
+  reopened architectural acceptance.
+
+#### Item 20 full-width arithmetic and shared integer state on December 31
+
+- [x] Inspect 13 release symbols in the G242 arm64 extension, including
+  arithmetic, dictionary and page decoding, validity, row selection,
+  hashing, probing, predicates and copying. No `muloti4` helper was present.
+  The product branch still contained cross products and carry checks.
+  Of 10,627,387 products in the earlier independent pricing controls,
+  5,815,247 had uncapped result precision below 38. The remaining
+  4,812,140 at the cap require the original domains to decide. These
+  counts describe exposure, with no inference about elapsed time.
+- [x] Prove the product of two validated coefficients fits in decimal128
+  when their original precisions sum to at most 38 (`4901597d6`). Bind
+  once for two physical operands. Keep both validations in expression
+  order even beside NULL, the original scale, cancellation and credited
+  output. This leaves G237's narrowed buffers and the standalone SIMD
+  trial closed. Wider domains and literals keep the checked operation.
+  Pass 176 arithmetic controls and 20 combinations of entry point and
+  input against independent integer products, including a 22-digit input.
+- [x] Remove an accidental SUM prerequisite for COUNT and extrema on
+  incomplete statistics (`742650af0`). Keep exact metadata first.
+  Check real V1 and V2 pages, a plain decline and the same five entry
+  points. An invalid late join key cannot replace an earlier match error.
+  A stalled sink holds exactly the sender, one pending batch and the
+  consumer under credit. Cancellation returns all three.
+- [x] Share one traversal of resident signed integer codes or constants
+  across adjacent eligible scalar measures (`d8fbba620`). Tests reproduced
+  four value preparations and now require none. A change of dictionary
+  between batches, two NULL domains and unused extreme labels produced
+  1,036 contributions from 1,043 rows, total 11,310 and bounds −25 and 19.
+  Stop at a changed filter or alias. Test malformed codes before a count
+  overflow, unchanged later states, release and reuse. All 153 focused
+  controls and feature Clippy passed.
+- [x] Keep the [integrated review](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+  distinct from acceptance. The generated writer and stream controls
+  verify physical behavior only. One frozen comparison covers ordinary
+  collection on the complete implementation. G223 stays the reference
+  until maintainer review, including if the integrated clock is higher.
+
+#### Item 20 bounded delivery for held files on December 31
+
+- [x] Extend the [explicit native window](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)
+  in `a18b5d067`. The same FIFO, two slots, 2 MiB per batch, 4 MiB in
+  total and 1,024-byte metadata lease admit one complete held file when
+  more than 2,048 rows and a direct fixed-width projection can overlap.
+  Require the actual source generation and the full physical directory.
+  Reject prefixes, filters, replay, spill and one-shot producers before
+  advancing any cursor. Keep the exact memory-source partition.
+- [x] Validate short file batches and the cumulative total with checked
+  arithmetic. A final acknowledgment publishes the drained count to the
+  native completion boundary. A successful callback alone cannot certify
+  output. Check generation again before success. Logical delivery never
+  releases a retained buffer. No additional worker or transport queue
+  is created. The CLI retains ordinary delivery.
+- [x] Pass 16 native checks and 32 checks with observation enabled
+  (overlapping suites), seven normal Python tests and 14 observed tests.
+  Native Vortex, Parquet and ORC files streamed 8,195 rows each. The IPC
+  fixture lacked a held row directory and used ordinary demand. Plain and
+  Zstandard IPC output matched the bytes from direct demand. Closing the
+  file session left the borrowed slice charged. Dropping it released the
+  final lease. Check blocked delivery, a deadline, two outstanding credits,
+  cancellation, early close, consumer failure, source replacement after
+  final acknowledgment and reuse. This verifies delivery behavior only.
+  The integrated analytical clock excludes streaming and persistence.
+
+#### Item 20 bounded column evidence and writer design on December 31
+
+- [x] Reproduce a Decimal128 column with 512 identical negative coefficients
+  reporting 256 distinct hashes from row positions. Observe actual
+  coefficients, sliced validity and referenced dictionary values in
+  `5c419c77a`. Unsupported representations give unknown cardinality.
+  Distinguish a bounded sample from a saturated lower bound. Neither can
+  establish uniqueness. The 13 evidence checks and 10 ingest checks passed.
+- [x] Bind the [numeric writer objectives](../../shardloom-vortex/src/writer_physical.rs)
+  to existing native layout probes and the first admitted compatibility
+  batch in `a436c4465`. The complete native probe can omit the known
+  dictionary schemes when a collision-safe lower bound rules them out.
+  For persistence, require two diverse half samples, at least 512 rows
+  and two predictable high bytes. Borrow at most 1,024 coefficients and
+  use two 1 KiB stack bitsets. Only a direct INT64 decimal leaf with
+  matching precision and scale can lower this to byte-stream splitting.
+  Keep Snappy, metadata, publication and all ordinary reads intact.
+- [x] Use the translated physical leaf count and page targets before
+  production. Admit 96 KiB per selected interner before opening the
+  encoder, excluding Boolean and byte-separated leaves. Decline optional
+  dictionaries on denial. The first validated batch stays with its
+  existing owner and is delivered once. Empty output binds at completion.
+  The writer report distinguishes fixed grants from observed state.
+  The 34 focused Rust checks, two public CLI checks, Python round trip,
+  feature Clippy and both provider feature combinations passed.
+- [x] Check six generated 65,537-row IPC inputs against G223, with
+  independent Parquet reopening, native readback, SUM and COUNT on the
+  full and filtered values. All values and answers agreed. The diverse
+  fixture fell from 419,981 to 97,457 bytes. Eleven values, sparse
+  validity, wide coefficients and late diversity kept their original
+  sizes. The adverse shift from diverse to repetitive after 2,048 rows
+  grew from 25,235 to 31,811 bytes. A bounded prefix cannot predict that
+  shift. The fixed file plan never restarts a producer to change encodings.
+  No ingest or latency conclusion follows from file size. These separate
+  fixtures did not change the analytical inputs. Explicit delivery follows.
+
+#### Item 20 shared lookup and handoff on December 31
+
+- [x] Interleave the dependent bucket loads in a sealed general join index
+  (`e1160f2d5`). The first 64 probes contribute real matches. At least 56
+  must match before the rest of a substantial batch can use lookahead.
+  A stack ring of 16 keeps initial bucket information until its original
+  probe reaches the front. Positions, exact equality, collisions, late
+  errors, NULLs, cancellation and publication stay with the existing owners.
+  This differs from the dropped probe-batch trial, which grouped gathers.
+  The operator declines small indexes, duplicates on the build side,
+  fallible lookahead, residuals, sparse matches and non-inner semantics.
+  Integer directories and summaries keep their own lookup.
+- [x] Verify rings of 8, 16 and 32 against the same ordered results. The
+  middle size bounds scratch without a heap allocation. It is not a
+  measured optimum. The focused join and index checks passed (185 tests).
+  All nine independent query controls agreed. Temporary counters on renamed
+  data found 261,393 hits in 261,393 probes against the 35,540-row filtered
+  composite dimension. Of these, 222,929 used the ring across 601 batches.
+  The other eight controls stayed on existing paths. This limits potential
+  impact across the entire suite. No counters remain in the scored build.
+- [x] Use one admission rule for ordered native file reads, transferable
+  decoder batches and ranked payload reads (`545784432`). The existing
+  channel holds two pending batches unless one permits an additional
+  independent range. Include both the blocked sender and current receiver
+  in the grant. Unlike unconditional rebalancing, a single held region
+  can now transfer ordered batches to a blocking operator without being
+  split. One background task, one pending batch and one receiver share
+  the existing pool. Leave at least half the live grant to the consumer.
+  Keep exact batch assistance separate. Prefixes, replay, spills,
+  insufficient headroom and short inputs decline that single-reader option.
+  Adaptive decoder continuations and operator batch sizing stay independent.
+- [x] Check 193 range, ordered, filtered and ranked controls and feature
+  Clippy. A 98,327-row Parquet group and 131,081-row ORC stripe reached
+  ordered handoff with the same results, requested bytes and read counts
+  as serial execution. Denial at one byte below admission, blocked sends,
+  cancellation, ordered error delivery, pool release and reuse passed.
+  These are development controls. The single integrated timing comparison
+  remains outstanding. Column evidence and physical writer selection follow.
+
+#### Item 20 universal integer execution on December 31
+
+- [x] Implement the [original-code reducer](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+  in `986fe17fa`. Exact metadata still wins. Native constant and dictionary
+  arrays and original signed Parquet pages feed one checked total. The
+  provider owns levels, padding, V1/V2 transitions and mixed plain values.
+  It visits valid codes directly and weights runs in bounded tiles. Existing
+  aggregate finalization handles aliases, counts, NULLs and overflow.
+  No new histogram was justified. The G231 widening loss motivated a separate
+  lease for complete compressed regions. Reuse requires the same session,
+  file generation, projected leaf and byte range. Native covered values
+  retain priority. Pressure can decline optional retention before use.
+- [x] Check the provider and license pins, 2,067 feature tests, workspace
+  formatting, Clippy and tests, the installed wheel and CLI, and 60 public
+  checks including original dictionary input at all five entry points.
+  The 376 independent generated answers agreed with G223 under one and
+  four workers, including negative controls and the 24 MiB case. Of the
+  94 Parquet executions, 68 no longer emitted a dense input batch.
+  Reader-reported data bytes across the sessions fell from 197,987,757 to
+  165,644,208 with reuse. This is separate from the change in value expansion.
+  Reported decoded rows rose from 12,137,172 to 12,401,732. Across all
+  inputs peak grants fell on 106 requests and rose on 35. Every check stayed
+  inside its grant. The overall Parquet peak rose by 1,192 bytes. These are
+  independent correctness and physical work controls, without timings.
+- [x] Record the maintainer's integrated evaluation decision in the
+  [live checklist](phased-execution-plan.md#series-3--physical-representation-and-throughput).
+  G223 remains the comparison. Continue with independent join lookups.
+
+#### Item 20 universal execution intake on December 31
+
+- [x] Reconcile the [physical execution brief](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+  with the runtime after the eight Series 2 drops. Replace the five-item
+  order with one [ten-step checklist](phased-execution-plan.md#series-3--physical-representation-and-throughput).
+  Record the current callers, admission proofs, previous negative controls
+  and distinct decision populations. G223 stays the reference. This intake
+  changes no runtime behavior or benchmark result.
+
+#### Item 20 Series 2 closure and Series 3 intake on December 31
+
+- [x] [Drop Series 2](phased-execution-plan.md#series-2--work-between-analytical-operators)
+  by maintainer direction. All eight scored changes passed 444 answers
+  each. Each increased the 111-statement Parquet workflow against G223.
+  No runtime change survived. A ninth prototype consumed all 693 mixed
+  decimal CASE batches on two separate controls without a restored column.
+  Both controls matched. Stop its focused suite and discard the prototype
+  before scoring. Items 10–15 have no trial or verdict on their speed.
+- [x] Record the [new throughput series](phased-execution-plan.md#series-3--physical-representation-and-throughput).
+  The maintainer authorized the specific format work in this review.
+  Separate new output and bounded delivery from the fixed-file decision.
+  Worker profiling remains paused.
+
+#### Item 20 composed sealed dimensions on December 31
+
+- [x] [Series 2 item 8, G240](../benchmarks/overall-workload-2026-12-22/shared-composed-sealed-dimensions/README.md).
+  All 320 independent controls matched G223. Separate Q05 and Q09
+  controls used 4,483 and 251,801 mapped positions. Q07 used none.
+  Q09 gained 2.427 ms of Parquet engine time. The five joined
+  requests together took 12.169 ms longer.
+  The 111 Parquet workflows rose by 367.062 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 counted inequality witnesses on December 31
+
+- [x] [Series 2 item 7, G239](../benchmarks/overall-workload-2026-12-22/shared-counted-inequality-witnesses/README.md).
+  All 320 renamed controls matched. Replay decreased on 96 and did
+  not increase on the others. The literal witness model checked 37,449
+  sequences and 219,345 splits. A fourth reader kept both replays.
+  The 111 Parquet workflows rose by 321.317 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 restricted replay recording on December 31
+
+- [x] [Series 2 item 6, G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md).
+  All 320 renamed controls matched. Replay fell on 84, with no
+  increase on the others. The shared recorder kept 32 of 32,768
+  rows on the sparse fixture. A third reader kept both full replays.
+  The 111 Parquet workflows rose by 304.461 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 narrow private decimal intermediates on December 30
+
+- [x] [Series 2 item 5, G237](../benchmarks/overall-workload-2026-12-22/shared-narrow-private-decimal-coefficients/README.md).
+  The next arithmetic operand borrowed all 10,273,090 narrower
+  coefficients in the separate control. This saved 82,184,720 bytes
+  of cumulative value storage. All 384 renamed controls agreed.
+  The 111 Parquet workflows rose by 89.774 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 ordered decimal predicates on December 30
+
+- [x] [Series 2 item 4, G236](../benchmarks/overall-workload-2026-12-22/shared-ordered-decimal-filters/README.md).
+  The independent filter control removed 4,881,060 coefficient visits
+  while preserving all 384 answers. Q06 engine time fell on each input,
+  including 10.803 ms on Parquet. Other calls outweighed that gain.
+  The 111 Parquet workflows rose by 33.670 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 weighted conditional joins on December 30
+
+- [x] [Series 2 item 3, G235](../benchmarks/overall-workload-2026-12-22/shared-weighted-conditional-joins/README.md).
+  The independent Q12 control indexed 23,651 keys instead of 1,220,000
+  on three inputs. The large side still needed a full set of lookups.
+  All 192 independent answers matched. The Parquet Q12 engine clock
+  rose by 36.031 ms.
+  The 111 Parquet workflows rose by 86.086 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 group identity on repeated matches on December 30
+
+- [x] [Series 2 item 2, G234](../benchmarks/overall-workload-2026-12-22/shared-probe-group-identity/README.md).
+  On the independent Q10 control the 31 source batches could use exact
+  probe positions. There were 62,234 fewer full group lookups. All 192
+  independent answers matched. Q10 saved only 0.442 ms of Parquet engine
+  time and its separate peak reservation rose by 3,763,661 bytes.
+  The 111 Parquet workflows rose by 72.664 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 parent ordinal suffix lookup on December 30
+
+- [x] [Series 2 item 1, G233](../benchmarks/overall-workload-2026-12-22/shared-parent-suffix-lookup/README.md).
+  A sealed unique parent and ordered suffixes replaced the composite
+  index. The first implementation lost a scan filter on 12 grouped
+  controls. Sharing the directory restored the filter. All 192 separate
+  cases matched. Q09 saved 5.988 ms of Parquet engine time.
+  The 111 Parquet workflows rose by 56.987 ms after all 444 answers passed.
+  Remove the trial and keep G223. CPU studies remain paused.
+
+#### Item 20 mixed column coverage on December 30
+
+- [x] [Step 7, G232](../benchmarks/overall-workload-2026-12-22/shared-mixed-column-coverage/README.md).
+  Drop partial reuse across mixed projections. The first attempt
+  copied complete warm records into replay. The repaired control
+  copied only five tail rows, with no payload reads on reuse. Both
+  builds passed 344 independent checks. All 444 scored answers
+  matched. The complete Parquet workflow rose by 847.241 ms.
+  Engine time across four inputs rose by 5040.177 ms.
+  Removed the change and kept G223. CPU studies remain paused.
+- [x] The maintainer limited follow-up to the shared engine. Stopped
+  the independent header control before it produced results. No new
+  reader trial ran. Step 8 lacks a representative service or ETL workload.
+  Both studies are deferred. Start [Series 2](phased-execution-plan.md#series-2--work-between-analytical-operators)
+  with shared composite lookup.
+
+#### Item 20 page identity and Series 2 intake on December 30
+
+- [x] [Step 7 indexed controls](architectural-performance-review-2026-12-30.md#physical-page-coordinates)
+  checked every requested range and original value in plain and dictionary
+  fixtures. A shifted row boundary with valid offsets returned a wrong
+  value in the isolated provider check. Reject trusting the index alone.
+  Keep the current production decoder. No timing decision.
+- [x] Record the [15 ordered Series 2 items](phased-execution-plan.md#series-2--work-between-analytical-operators)
+  and their [proof and work requirements](architectural-performance-review-2026-12-30.md#series-2-evidence)
+  after Series 1. Reconcile all 22 TPC-H requests and the 21 comparable
+  answers from the G223 case table. No execution item is closed by intake.
+
+#### Item 20 integer dictionary totals on December 30
+
+- [x] [Step 7, G231](../benchmarks/overall-workload-2026-12-22/shared-integer-code-totals/README.md).
+  Drop decoding signed integer totals without expanded arrays.
+  Both builds passed 376 generated controls including plain and
+  dictionary pages, nulls, skew, filters and limited grants. All 444
+  scored answers matched. The 111-call Parquet workflow rose by 193.044 ms.
+  Engine time across four inputs rose by 1107.464 ms.
+  Removed the change and kept G223. CPU studies remain paused.
+
 #### Item 20 mixed Parquet validation on December 30
 
 - [x] [Step 7, G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md).

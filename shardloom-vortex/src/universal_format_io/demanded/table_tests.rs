@@ -54,6 +54,7 @@ fn scan(
         projection,
         row_groups: source.prepare_row_groups(limit, &[], &[], &token).unwrap(),
         indexed_file_batches: None,
+        scope: crate::universal_format_io::demanded::evidence::Scope::Scan,
         max_rows: limit,
         metadata: pool.reserve(8192).unwrap(),
         region_selection: None,
