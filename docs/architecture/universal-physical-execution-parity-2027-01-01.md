@@ -1008,6 +1008,27 @@ and one membership result per order. It runs only on development
 inputs outside native execution. The installed control checks both the
 final ordered answers and the direct contributions before any limit.
 
+#### Validation on the original join input
+
+An ordinary join could move a later filter past a proved float on the
+probe side, yet declined the same proof for a retained build field.
+[Both consumers](../../shardloom-vortex/src/local_primitive_relational_join_probe.rs)
+now look up the original scan and ordinal. The
+[matched-position consumer](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+follows the stage that owns the value. The existing Vortex statistics
+must prove the exact type and complete finite or decimal domain of
+that held field. No other file, alias or partial selection can lend the
+proof. The lookup takes place at binding and requires no new read.
+
+[Chained file controls](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
+check ordinary output and aggregation. With finite evidence the ordinary
+remap count changes from zero to one and the aggregate can push both
+filters. With no evidence the first join still checks the payload before
+the later dimension can discard it. A key-only count allows the binder
+to remove a proved decimal but retains the check on an unproved one.
+NaN and infinity keep the original failure on repeated execution.
+Replacing the held file invalidates the prepared request.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance
