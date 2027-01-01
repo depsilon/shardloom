@@ -378,46 +378,68 @@ impl<'a> RowSet<'a> {
             .review_count_sample(&self.table, input_rows, range_rows, context)
     }
 
-    /// An ordinal is reusable only for original values under this exact
-    /// append-only index. Never bypass a pending directory review.
-    pub(super) fn known_short(
+    /// A successful short span borrows the caller's ordinal buffer. When
+    /// the keys need ordinary preparation, give that exact owner to the
+    /// normal insert path on a miss. Never decode the same key twice.
+    pub(super) fn intern_delivery(
         &mut self,
         array: &ArrayRef,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         slots: &mut [usize],
-    ) -> Result<bool> {
-        let Some(Domain::Short(tile)) = &mut self.epoch_domain else {
-            return Ok(false);
-        };
-        if !tile.funded(context.memory())? {
+    ) -> Result<Option<ReservedVec<usize>>> {
+        if let Some(Domain::Short(tile)) = &self.epoch_domain
+            && !tile.funded(context.memory())?
+        {
             self.epoch_domain = None;
-            return Ok(false);
         }
-        let [(name, dtype)] = &self.fields[..] else {
-            return Ok(false);
-        };
-        if array.is_empty()
-            || array.len() > slots.len()
+        let rows = array.len();
+        let groups = self.table.rows();
+        if rows == 0
+            || rows > slots.len()
             || batch_rows == 0
             || !self.nulls_equal
-            || !self.index.can_reuse_ordinals(self.table.rows())
+            || !matches!(&self.epoch_domain,Some(Domain::Short(t)) if t.active(rows))
+            || !self.index.can_reuse_ordinals(groups)
         {
-            return Ok(false);
+            return self
+                .intern_batch(array.clone(), context, batch_rows)
+                .map(Some);
         }
         self.index.ensure_building()?;
         context.check_cancelled()?;
-        if !tile.resolve(
-            array,
-            name,
-            dtype,
-            self.table.rows(),
-            &mut slots[..array.len()],
-        ) {
-            return Ok(false);
-        }
-        observe_computation!(also_debug; group_ordinal_rows += array.len() as u64, group_input_batches += 1);
-        Ok(true)
+        let Some(Domain::Short(tile)) = &mut self.epoch_domain else {
+            unreachable!("a live ordinal domain was established")
+        };
+        let [(name, dtype)] = &self.fields[..] else {
+            return Err(failed("short group field domain changed"));
+        };
+        let slots = &mut slots[..rows];
+        let mapped = if tile.resolve(array, name, dtype, groups, slots) {
+            None
+        } else {
+            let batch = Batch::for_short_group(array.clone(), name, context)?;
+            observe_computation!(group_key_preparations += self.names.len() as u64);
+            #[cfg(all(test, debug_assertions))]
+            batch.observe_membership_input(&self.names);
+            if tile.prepared(batch.key(0)?, groups, slots)? {
+                None
+            } else {
+                let mut mapping = ReservedVec::new(context.memory())?;
+                mapping.reserve(rows)?;
+                self.ingest_rows(
+                    &batch,
+                    Target::Groups(&mut mapping),
+                    context,
+                    batch_rows,
+                    None,
+                )?;
+                observe_computation!(group_mapping_capacity_bytes += mapping.reserved_bytes());
+                Some(mapping)
+            }
+        };
+        observe_computation!(also_debug; group_ordinal_rows += rows as u64, group_input_batches += 1);
+        Ok(mapped)
     }
 
     pub(super) fn release_short_groups(&mut self) {

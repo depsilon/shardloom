@@ -1419,10 +1419,9 @@ impl<'a> Aggregate<'a> {
             // Reuse the first allocation's worth of established positions on
             // the stack. A miss still resolves the full span in source order.
             slots = [0; 8];
-            if groups.known_short(array, context, batch_rows, &mut slots)? {
-                GroupOrdinals::Known(&slots[..array.len()])
-            } else {
-                GroupOrdinals::Grouped(groups.intern_batch(array.clone(), context, batch_rows)?)
+            match groups.intern_delivery(array, context, batch_rows, &mut slots)? {
+                Some(mapping) => GroupOrdinals::Grouped(mapping),
+                None => GroupOrdinals::Known(&slots[..array.len()]),
             }
         } else {
             GroupOrdinals::Scalar(array.len())

@@ -127,6 +127,8 @@ pub(crate) struct Counts {
     pub(crate) list_span_children: u64,
     pub(crate) list_span_bytes: u64,
     pub(crate) group_input_batches: u64,
+    pub(crate) short_group_prepared_spans: u64,
+    pub(crate) short_group_prepared_rows: u64,
     pub(crate) grouped_additive_blocks: u64,
     pub(crate) grouped_additive_rows: u64,
     pub(crate) grouped_count_traversals_saved: u64,

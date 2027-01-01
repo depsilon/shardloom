@@ -123,6 +123,33 @@ impl Batch {
         context: &NativeExecutionContext<'_>,
         purpose: Preparation,
     ) -> Result<Self> {
+        Self::prepare_names(array, key_names, context, purpose, |_| {})
+    }
+
+    pub(super) fn for_short_group(
+        array: ArrayRef,
+        name: &str,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        Self::prepare_names(
+            array,
+            std::iter::once(name),
+            context,
+            Preparation::HashOnDemand,
+            #[cfg(feature = "native-plan-observation")]
+            |column| crate::native_physical_observation::short_input(column, context.memory()),
+            #[cfg(not(feature = "native-plan-observation"))]
+            |_| {},
+        )
+    }
+
+    fn prepare_names<'a>(
+        array: ArrayRef,
+        key_names: impl ExactSizeIterator<Item = &'a str>,
+        context: &NativeExecutionContext<'_>,
+        purpose: Preparation,
+        observe: impl Fn(&ArrayRef),
+    ) -> Result<Self> {
         #[cfg(test)]
         let _join_cost = super::native_relational_join_cost::key_preparation();
         let mut keys = ReservedVec::new(context.memory())?;
@@ -131,6 +158,7 @@ impl Batch {
         for name in key_names {
             context.check_cancelled()?;
             let column = logical_field_from_native_array(&array, name)?;
+            observe(&column);
             keys.values.push(KeyColumn::prepare(
                 &column,
                 &mut execution,

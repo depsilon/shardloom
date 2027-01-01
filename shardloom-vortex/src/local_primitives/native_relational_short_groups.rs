@@ -34,6 +34,43 @@ impl ShortGroups {
             && has_headroom(memory, bytes::<Entry>(SLOTS)?))
     }
 
+    pub(in crate::local_primitives) fn active(&self, count: usize) -> bool {
+        self.entries.is_some() && self.rows + count <= TILE
+    }
+
+    /// The normal membership owner already paid for validity, conversion
+    /// and logical value validation. Identity comes from values, never codes.
+    pub(in crate::local_primitives) fn prepared(
+        &mut self,
+        key: &KeyColumn,
+        groups: usize,
+        slots: &mut [usize],
+    ) -> Result<bool> {
+        let Some(entries) = &self.entries else {
+            return Ok(false);
+        };
+        if key.len() != slots.len() || !matches!(key, KeyColumn::Numeric(v) if v.is_integer()) {
+            return Ok(false);
+        }
+        let input = Input::bind(KeyView::Direct(key));
+        for (row, slot) in slots.iter_mut().enumerate() {
+            let Some(identity) = input.at(row)? else {
+                return Ok(false);
+            };
+            let Some(group) = Cache::locate_in(&entries.values, [identity, 0]).1 else {
+                return Ok(false);
+            };
+            if group >= groups {
+                return Ok(false);
+            }
+            *slot = group;
+        }
+        self.rows += slots.len();
+        observe_computation!(also_debug; short_group_hits += slots.len() as u64, short_group_rows += slots.len() as u64);
+        observe_computation!(also_debug; short_group_prepared_spans += 1, short_group_prepared_rows += slots.len() as u64);
+        Ok(true)
+    }
+
     // Read only a resident, unmasked primitive interval. Validate the real
     // field on each span. A cache miss writes only to the caller's scratch.
     // No pending source position may advance on a decline.

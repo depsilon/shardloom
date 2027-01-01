@@ -33,7 +33,7 @@ macro_rules! counters {
 
 // The collector and its increments are absent from ordinary builds.
 mod computation;
-pub(crate) use computation::{Scope, record};
+pub(crate) use computation::{Scope, record, short_input};
 
 counters!(Computation {
     aggregate_states_created,
@@ -59,6 +59,8 @@ counters!(Computation {
     matched_group_ordinal_rows,
     group_key_preparations,
     group_input_batches,
+    short_group_prepared_spans,
+    short_group_prepared_rows,
     grouped_additive_blocks,
     grouped_additive_rows,
     grouped_count_traversals_saved,
@@ -365,6 +367,7 @@ pub(crate) struct Work {
     pub(crate) unbound: Layout,
     pub(crate) rejected_storage: Layout,
     pub(crate) fact_group: Layout,
+    pub(crate) short_group_input: Layout,
     pub(crate) reduced: Layout,
 }
 
@@ -399,6 +402,7 @@ impl Work {
         self.unbound.merge(delta.unbound);
         self.rejected_storage.merge(delta.rejected_storage);
         self.fact_group.merge(delta.fact_group);
+        self.short_group_input.merge(delta.short_group_input);
         self.reduced.merge(delta.reduced);
     }
 
