@@ -73,40 +73,48 @@ pub fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
 
     // Always signed since can be decreasing sequence
     let delta_base = read_varint_zigzagged::<i64, _, SignedEncoding>(reader)?;
-    // TODO: does this get inlined?
-    let op: fn(N, i64) -> Option<N> = if delta_base.is_positive() {
-        |acc, delta| acc.add_i64(delta)
-    } else {
-        |acc, delta| acc.sub_i64(delta)
-    };
-    let delta_base = delta_base.abs(); // TODO: i64::MIN?
-
+    // The first delta is signed, including i64::MIN. Only the remaining
+    // packed steps are unsigned magnitudes in that direction.
     if delta_bit_width == 0 {
         // If width is 0 then all values have fixed delta of delta_base
         // Skip first value since that's base_value
         (1..length).try_fold(base_value, |acc, _| {
-            let acc = op(acc, delta_base).context(OutOfSpecSnafu {
+            let acc = acc.add_i64(delta_base).context(OutOfSpecSnafu {
                 msg: "over/underflow when decoding delta integer",
             })?;
             out_ints.push(acc);
             Ok::<_, OrcError>(acc)
         })?;
     } else {
+        let length = length.checked_sub(2).context(OutOfSpecSnafu {
+            msg: "variable delta run requires a base value and an initial delta",
+        })?;
         deltas.clear();
-        // Add delta base and first value
-        let second_value = op(base_value, delta_base).context(OutOfSpecSnafu {
+        let second_value = base_value.add_i64(delta_base).context(OutOfSpecSnafu {
             msg: "over/underflow when decoding delta integer",
         })?;
         out_ints.push(second_value);
-        // Run length includes base value and first delta, so skip them
-        let length = length - 2;
 
         // Unpack the delta values
         read_ints(deltas, length, delta_bit_width, reader)?;
         let mut acc = second_value;
         // Each element is the delta, so find actual value using running accumulator
         for delta in deltas {
-            acc = op(acc, *delta).context(OutOfSpecSnafu {
+            let next = match (delta_base.is_positive(), *delta) {
+                (true, 0..) => acc.add_i64(*delta),
+                (false, 0..) => acc.sub_i64(*delta),
+                // Only an i64 domain can span more than i64::MAX.
+                _ if N::BYTE_SIZE != 8 => None,
+                (true, _) => acc
+                    .as_i64()
+                    .checked_add_unsigned(*delta as u64)
+                    .map(N::from_i64),
+                (false, _) => acc
+                    .as_i64()
+                    .checked_sub_unsigned(*delta as u64)
+                    .map(N::from_i64),
+            };
+            acc = next.context(OutOfSpecSnafu {
                 msg: "over/underflow when decoding delta integer",
             })?;
             out_ints.push(acc);

@@ -100,6 +100,14 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
   truncation checks. Partial runs retain their decoded suffix. The caller
   decides which fields can legally be skipped and retains all projected
   stripe bytes in its cost calculation.
+- Ordinary reads and skipped RLEv2 runs use the same checks for delta lengths,
+  signed initial differences, unsigned subsequent steps and complete, ordered
+  patch coordinates. A full-width negative delta and the minimum signed base
+  need no signed absolute value. Write only the significant final varint bits.
+  Accept the former writer's exact sign extension on read and reject other
+  overflowing terminal groups. Tests cover each width, malformed runs,
+  increasing and decreasing signed limits and corruption inside a winning
+  stripe.
 - RLEv2 integer reads consume only the bytes of the current packed run in
   blocks of at most 1 KiB. The decoder credit includes that scratch alongside
   both retained run vectors and the patch list. The ORC provider returns

@@ -311,3 +311,97 @@ fn ranked_stripes_reject_incomplete_phases_and_changed_generations_without_reope
         );
     }
 }
+
+// Get the projected stream location from the same physical stripe inventory
+// used by the reader. The fixture writer emits DATA before optional PRESENT.
+fn break_first_run(fixture: &Fixture, stripe: usize) {
+    use orc_rust::{projection::ProjectionMask, reader::ChunkReader, stripe::Stripe};
+    use std::cell::OnceCell;
+    struct DataStream {
+        file: fs::File,
+        footer: u64,
+        start: OnceCell<u64>,
+    }
+    impl ChunkReader for DataStream {
+        type T = <fs::File as ChunkReader>::T;
+        fn len(&self) -> u64 {
+            ChunkReader::len(&self.file)
+        }
+        fn get_read(&self, offset: u64) -> std::io::Result<Self::T> {
+            if offset < self.footer {
+                self.start.get_or_init(|| offset);
+            }
+            self.file.get_read(offset)
+        }
+    }
+
+    let root = fixture.metadata.root_data_type();
+    let payload = root.project(&ProjectionMask::named_roots(root, &["v1"]));
+    let stripe = &fixture.metadata.stripe_metadatas()[stripe];
+    let mut stream = DataStream {
+        file: fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fixture.path)
+            .unwrap(),
+        footer: stripe.footer_offset(),
+        start: OnceCell::new(),
+    };
+    assert!(fixture.metadata.compression().is_none());
+    Stripe::new(&mut stream, &fixture.metadata, &payload, stripe).unwrap();
+    let start = stream.start.into_inner().unwrap();
+    assert!(start >= stripe.offset() && start + 6 <= stripe.footer_offset());
+    stream.file.seek(SeekFrom::Start(start)).unwrap();
+    // A PATCHED_BASE run whose patch directory is empty.
+    stream.file.write_all(&[0x80, 0, 0, 0, 0, 0]).unwrap();
+    stream.file.sync_all().unwrap();
+}
+
+#[test]
+fn ranked_stripes_validate_skipped_runs_in_winning_payloads_and_release_all_owners() {
+    let fixture = ranked_fixture();
+    let path = &fixture.path;
+    // Top four occupy stripes zero and one. The fifth is the final row
+    // of stripe seven, so its payload reader first advances over 18 rows.
+    break_first_run(&fixture, 7);
+    for lanes in [1, 4] {
+        for plan in [
+            VortexRelationalPlan::Scan(VortexRelationalScan {
+                source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
+                projection: ProjectionRequest::Columns(vec![ColumnRef::new("v1").unwrap()]),
+                predicate: None,
+            }),
+            ranked_plan(path, 0, 5),
+        ] {
+            let prepared = prepare_lanes(path, plan, lanes, 128 << 20);
+            let initial = prepared.snapshot().memory.reserved_bytes;
+            let error = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .err()
+                .unwrap();
+            assert!(
+                error.to_string().contains("incomplete patched base gap"),
+                "{error}"
+            );
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+        }
+        let prepared = prepare_lanes(path, ranked_plan(path, 0, 4), lanes, 128 << 20);
+        let initial = prepared.snapshot().memory.reserved_bytes;
+        let output = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert!(output.execution.native_io_certificate.is_certified());
+        let report = output.execution.input.as_ref().unwrap();
+        assert_eq!(report.ranked_payload_groups, 2);
+        assert_eq!(report.ranked_payload_rows, 4);
+        let got = json_rows(&output);
+        assert_eq!(got.len(), 4);
+        for (item, row) in got.iter().zip([0, 1, STRIPE - 1, STRIPE]) {
+            let expected = (!(row + 1).is_multiple_of(17)).then(|| ranked_value(row, 1));
+            assert_eq!(item["v1"], serde_json::json!(expected));
+        }
+        drop(output);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}

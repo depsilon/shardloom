@@ -411,10 +411,19 @@ fn read_varint<N: VarintSerde, R: Read>(reader: &mut R) -> Result<N> {
         let byte = read_u8(reader)?;
         let is_last_byte = byte & 0x80 == 0;
         let without_continuation_bit = byte & 0x7F;
-        num |= N::from_u8(without_continuation_bit)
-            // Ensure we don't overflow
-            .checked_shl(offset)
-            .context(VarintTooLargeSnafu)?;
+        let bits = N::from_u8(without_continuation_bit);
+        let shifted = bits.checked_shl(offset).context(VarintTooLargeSnafu)?;
+        // checked_shl checks the shift distance only. The last group may
+        // have fewer than seven available bits in the physical integer.
+        // Previously persisted negative bit patterns may carry their exact
+        // sign extension. No other discarded high bits are legitimate.
+        if offset + 7 > (N::BYTE_SIZE * 8) as u32
+            && shifted.unsigned_shr(offset) != bits
+            && (shifted.signed_shr(offset) & N::from_u8(0x7f)) != bits
+        {
+            return VarintTooLargeSnafu.fail();
+        }
+        num |= shifted;
         // Since high bit doesn't contribute to final number,
         // we need to shift in multiples of 7 to account for this.
         offset += 7;
@@ -441,7 +450,7 @@ fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
     let mask = N::from_u8(0x7F);
     for (i, b) in bytes.iter_mut().enumerate() {
         let shift = i * 7;
-        *b |= ((value >> shift) & mask).to_u8().unwrap();
+        *b |= (value.unsigned_shr(shift as u32) & mask).to_u8().unwrap();
     }
 
     writer.put_slice(&bytes);
@@ -830,6 +839,29 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn final_varint_byte_uses_only_the_remaining_unsigned_bits() {
+        // The writer's old signed shift filled otherwise unused bits in
+        // the final byte. Preserve the exact stored domain on read.
+        let mut encoded = BytesMut::new();
+        write_varint_zigzagged::<i64, SignedEncoding>(&mut encoded, i64::MIN);
+        assert_eq!(encoded.len(), 10);
+        assert_eq!(encoded[9], 1);
+        encoded[9] = 0x7f;
+        assert_eq!(
+            read_varint_zigzagged::<i64, _, SignedEncoding>(&mut &encoded[..]).unwrap(),
+            i64::MIN
+        );
+        encoded[9] = 0x03;
+        assert!(read_varint_zigzagged::<i64, _, SignedEncoding>(&mut &encoded[..]).is_err());
+
+        for tail in 0..=0x7f {
+            let input = [0xff, 0xff, tail];
+            let decoded = read_varint_zigzagged::<i16, _, SignedEncoding>(&mut &input[..]);
+            assert_eq!(decoded.is_ok(), matches!(tail, 0..=3 | 126..=127));
+        }
     }
 
     fn roundtrip_varint<N: VarintSerde, S: EncodingSign>(value: N) -> N {

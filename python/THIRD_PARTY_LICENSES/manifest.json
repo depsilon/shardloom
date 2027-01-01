@@ -10326,7 +10326,7 @@
       "provenance": {
         "added_files_sha256": {
           "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "README.shardloom.md": "e0db829dabdc67376fea83f3a218d14564cb7df12a6bef6d75699405a4638c8d",
+          "README.shardloom.md": "3a6e6da8b5efbb5dc06bbfe261d071675ff8370a9c7960899949c4d566b2ba04",
           "src/array_decoder/decoder_memory.rs": "95602d817b0f36217b58a2027e74d5a614dc566658b6bb1420275842fa0ac416",
           "src/array_decoder/list_ownership_tests.rs": "3030bd5dc940ca13540bff0c2cc62e7675172d18ff7a29bf38bb77ce4404a8c5",
           "src/array_decoder/map_ownership_tests.rs": "174345840a65d5df50620a92e736b6cea55f93f9462946bf8dac9bae11ff8b40",
@@ -10353,7 +10353,7 @@
         "license_url": "https://raw.githubusercontent.com/datafusion-contrib/orc-rust/d21a6e4d2f8b5f4465fa5c0cad046c7ec2284307/LICENSE",
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "e0db829dabdc67376fea83f3a218d14564cb7df12a6bef6d75699405a4638c8d"
+          "sha256": "3a6e6da8b5efbb5dc06bbfe261d071675ff8370a9c7960899949c4d566b2ba04"
         },
         "migration_status": "reviewed_ownership_checkpoint; public_depth_guards_unchanged; full_deep_workflow_deferred",
         "modified_files_sha256": {
@@ -10374,9 +10374,11 @@
           "src/encoding/byte.rs": "31dec9b4e1b9ac18807dcc4111f8a5b1b9fcf39316531145009fd4e74d52060a",
           "src/encoding/integer/mod.rs": "e6614d6c82b7506d3e3a0f57b40064c67c970c9ad5aad03c69d24887c01366bc",
           "src/encoding/integer/rle_v1.rs": "949766e00d5d1fbe84056e898a9f9d3db639dcbe5f991aa99809adaee8c8771a",
+          "src/encoding/integer/rle_v2/delta.rs": "260909cae1fa73ce0c102ccc5b3ab7c3812078994df724923ef20b103ab4ef35",
           "src/encoding/integer/rle_v2/direct.rs": "3a99f60558bccdeed702c71c37aea5bc76cb51624d4ff0bf46aabeb455541d35",
-          "src/encoding/integer/rle_v2/mod.rs": "2bf146c75bfc185f23c88865429e9369d0cc9a591956ba87d012125b53dc4fef",
-          "src/encoding/integer/util.rs": "7bb468264aa4baeb2fd1fa422153584621e9644788881568b3eb02f2d053020c",
+          "src/encoding/integer/rle_v2/mod.rs": "22a4a003f21bbe530302e977f58e8fdd7ddf6de9e8db5053d17026f2b77b8f22",
+          "src/encoding/integer/rle_v2/patched_base.rs": "af268b59ef28e8eaef0e4b296ff28cde418510e21a93a0f87ca55a6af986e227",
+          "src/encoding/integer/util.rs": "fe2a4cf2714c762560395bfe16f7fbac6507d52a3b0a4afbca920fcb0bb2cd31",
           "src/encoding/timestamp.rs": "918196e26822145057bfd56338d190f82898454015acbdfaf068a51ec768cc68",
           "src/reader/metadata.rs": "6c2b12a70aca7adc4cd133471613e7d2058630e1d0b9de3483a9fdc092cc7aa4",
           "src/reader/mod.rs": "85b06e52054c2cb565bc66960080d418d6d353c5203ef7405487aeb755290774",
