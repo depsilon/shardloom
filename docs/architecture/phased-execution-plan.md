@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 continues through Series 3B and the approved Series 4 overhaul.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 continues with Series 4A after the Series 3B checks.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Finish [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) without timing, then execute [Series 4A–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and execute [Series 4A–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
