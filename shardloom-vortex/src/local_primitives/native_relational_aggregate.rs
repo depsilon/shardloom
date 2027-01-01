@@ -894,7 +894,12 @@ impl<'a> Aggregate<'a> {
                     .as_mut()
                     .ok_or_else(|| failed("decimal target total absent during merge"))?;
                 dst_totals.values[target_group * self.decimal_width + slot].merge(&src_total)?;
+            } else if let (Some(target), Some(input)) = (&mut self.compact, &other.compact)
+                && target.merge_additive(input, measure_index, target_group, src_group)?
+            {
+                observe_computation!(typed_measure_merges += 1);
             } else {
+                observe_computation!(general_measure_merges += 1);
                 let src_state = other.extract_group_state(measure_index, src_group)?;
                 self.merge_group_state(measure_index, measure, target_group, &src_state, context)?;
             }
@@ -1423,6 +1428,11 @@ impl<'a> Aggregate<'a> {
             GroupOrdinals::Scalar(array.len())
         };
         self.reserve_states(array, context)?;
+        if let Some(table) = &mut self.compact
+            && table.consume_companions(&self.spec, array, &all_ordinals, context)?
+        {
+            return Ok(());
+        }
         self.consume_measures(
             array,
             &all_ordinals,

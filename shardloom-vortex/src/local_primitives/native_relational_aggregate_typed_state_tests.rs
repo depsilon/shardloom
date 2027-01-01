@@ -14,6 +14,10 @@ use vortex::array::{
 
 #[path = "native_relational_aggregate_typed_access_tests.rs"]
 mod access_tests;
+#[path = "native_relational_aggregate_companions_tests.rs"]
+mod companions;
+#[path = "native_relational_aggregate_partition_tests.rs"]
+mod partitions;
 #[path = "native_relational_aggregate_typed_proof_tests.rs"]
 mod proof_tests;
 
