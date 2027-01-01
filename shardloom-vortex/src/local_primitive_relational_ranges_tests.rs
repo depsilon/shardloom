@@ -259,10 +259,10 @@ fn movable_state_respects_reader_supply_pool_limits_and_existing_batch_ownership
             short.assist_readers(1, None, ctx);
             assert_eq!(short.schedule, Schedule::Ranges);
             let mut cursor = admit(&session, 1 << 20, 3, 4096, 1, ctx)?.unwrap();
-            cursor.schedule = Schedule::Batches;
+            cursor.schedule = Schedule::Batches { depth: 1 };
             cursor.assist_readers(1, None, ctx);
             cursor.share_tail(1, ctx);
-            assert_eq!(cursor.schedule, Schedule::Batches);
+            assert_eq!(cursor.schedule, Schedule::Batches { depth: 1 });
             assert!(!cursor.fit_yielding_reduction(1, ctx));
             if ctx.compute_lanes() > 2 {
                 let pool = Arc::clone(&plan.pool);
@@ -666,7 +666,7 @@ fn one_cursor_reserves_decoder_once_but_a_task_and_summary_per_lent_batch() {
                 .admit_batches(&session, 131_072, 8192, ctx)?
                 .unwrap();
             assert_eq!(admitted.workers, 2);
-            assert_eq!(admitted.schedule, Schedule::Batches);
+            assert_eq!(admitted.schedule, Schedule::Batches { depth: 1 });
             let last = ctx.memory().reserve(1)?;
             assert!(
                 borrowed
@@ -711,7 +711,7 @@ fn one_cursor_and_independent_ranges_leave_the_same_space_for_fixed_summaries() 
             let cursor = budget.admit_batches(&session, rows, 8192, ctx)?.unwrap();
             assert_eq!(ranges.workers, 2);
             assert_eq!(cursor.workers, 2);
-            assert_eq!(cursor.schedule, Schedule::Batches);
+            assert_eq!(cursor.schedule, Schedule::Batches { depth: 1 });
             assert_eq!(ranges.schedule, Schedule::Ranges);
             assert!(ranges.fit_retained(0, 0, ctx));
             let extra = ctx.memory().reserve(1)?;
@@ -723,6 +723,81 @@ fn one_cursor_and_independent_ranges_leave_the_same_space_for_fixed_summaries() 
                 ctx.memory().snapshot().reserved_bytes,
                 before.reserved_bytes
             );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_cursor_group_depth_protects_every_lane_and_both_kinds_of_batch_credit() {
+    use crate::{native_work_sizing::ReaderCost, universal_format_io::demanded::OwnedSourceBatch};
+    let session = ResidentVortexSession::new(128 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let before = ctx.memory().snapshot();
+            let batch = 64 << 10;
+            let handle = size_of::<OwnedSourceBatch>() as u64;
+            let cursor = 8 << 20;
+            let separate = ReaderCost::Separate { cursor, batch };
+            let combined = ReaderCost::Combined(cursor);
+            let lanes = 2;
+            for (cost, grant) in [
+                (separate, separate.live(4)),
+                (combined, combined.live(2 * ORDERED_BATCHES_PER_READER)),
+            ] {
+                let budget = Budget::lending(cost, None);
+                let exact = grant + lanes * (2 * handle + TASK_RESERVATION_BYTES);
+                let pressure = ctx
+                    .memory()
+                    .reserve(before.limit_bytes - before.reserved_bytes - exact)?;
+                assert_eq!(budget.portion_depth(2, ctx), 2);
+                let last = ctx.memory().reserve(1)?;
+                assert_eq!(budget.portion_depth(2, ctx), 1);
+                assert_eq!(budget.capacity(2, ctx), 2);
+                drop((last, pressure));
+                assert_eq!(budget.portion_depth(2, ctx), 4);
+                assert_eq!(Budget::ordered(cost, u64::MAX).portion_depth(2, ctx), 1);
+            }
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn one_cursor_bounded_group_spans_keep_enough_estimated_tasks_for_the_grant() {
+    let session = ResidentVortexSession::new(128 << 20, 4).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            if ctx.compute_lanes() < 2 {
+                return Ok(());
+            }
+            let budget = Budget::lending((64 << 10).into(), None);
+            let batch = 8192_usize;
+            for units in 8_usize..=35 {
+                let mut plan = budget
+                    .admit_batches(&session, (units * batch) as u64, batch, ctx)?
+                    .unwrap();
+                let workers = plan.workers;
+                for target in [0, 1, batch, 2 * batch, 4 * batch, 32 * batch] {
+                    plan.group_lent_batches(target, batch, ctx);
+                    let Schedule::Batches { depth } = plan.schedule else {
+                        panic!("lost cursor")
+                    };
+                    assert!((1..=4).contains(&depth));
+                    assert!(depth == 1 || depth * batch <= target);
+                    assert!(units.div_ceil(depth) >= workers);
+                    assert_eq!(workers, plan.workers);
+                }
+            }
             Ok(())
         })
         .unwrap();

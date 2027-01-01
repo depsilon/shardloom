@@ -997,16 +997,16 @@ fn one_cursor_reduces_independent_batches_and_declines_order_sensitive_sums() {
         if !exact {
             assert!(delivered > 1);
             assert_eq!(delivered as u64, report.payload_batches);
-            let baseline = serial.execution.input.as_ref().unwrap();
-            assert_eq!(
-                baseline.columnar_data_read_bytes,
-                report.columnar_data_read_bytes
-            );
-            assert_eq!(
-                baseline.columnar_data_read_requests,
-                report.columnar_data_read_requests
-            );
         }
+        let baseline = serial.execution.input.as_ref().unwrap();
+        assert_eq!(
+            baseline.columnar_data_read_bytes,
+            report.columnar_data_read_bytes
+        );
+        assert_eq!(
+            baseline.columnar_data_read_requests,
+            report.columnar_data_read_requests
+        );
         assert_eq!(report.columnar_rows_decoded, rows as u64);
         assert_eq!(report.columnar_sources, 1);
         assert_eq!(report.parallel_range_tasks, 0);
@@ -1014,12 +1014,148 @@ fn one_cursor_reduces_independent_batches_and_declines_order_sensitive_sums() {
         assert_eq!(report.source_workers, 1);
         if exact {
             assert_eq!(report.operator_workers, 4);
-            assert_eq!(report.persistent_aggregate_states, report.payload_batches);
+            assert_eq!(report.payload_batches, 13);
+            // Only three fixed-width owners per task fit this optional
+            // allowance. Keep four operator lanes and the short last task.
+            assert_eq!(report.persistent_aggregate_states, 5);
             assert_eq!(report.aggregate_batches_consumed, report.payload_batches);
-            assert!(report.payload_batches > 4);
         } else {
             assert_eq!(report.operator_workers, 1);
             assert_eq!(report.persistent_aggregate_states, 0);
         }
+    }
+}
+
+#[test]
+fn one_cursor_reuses_group_state_across_nullable_distinct_inputs_and_preserves_first_seen() {
+    use std::collections::BTreeSet;
+    let rows = 98_327;
+    let fixture = ParquetFixture::with_batch_rows(rich_batch(rows), EnabledStatistics::Chunk, rows);
+    let plan = aggregate(
+        fixture.scan(&[], None),
+        &["g_int"],
+        vec![
+            measure("count", None, "rows"),
+            measure("count_distinct", Some("n"), "numbers"),
+            measure("count_distinct", Some("label"), "labels"),
+        ],
+    );
+    // Independent reference in source order. Both nullable domains repeat
+    // across every full batch and between partials.
+    let mut keys = vec![];
+    let mut groups = std::collections::BTreeMap::new();
+    for i in 0..rows {
+        let k = i64::try_from(((i * 7) + (i / 8192) * 3) % 17).unwrap() - 4;
+        let (count, numbers, labels) = groups.entry(k).or_insert_with(|| {
+            keys.push(k);
+            (0_u64, BTreeSet::new(), BTreeSet::new())
+        });
+        *count += 1;
+        if !i.is_multiple_of(11) {
+            numbers.insert(i % 97);
+        }
+        if !i.is_multiple_of(7) {
+            labels.insert((i * 3) % 101);
+        }
+    }
+    let expected: Vec<_> = keys.into_iter().map(|k| {
+        let (count, numbers, labels) = &groups[&k];
+        serde_json::json!({"g_int":k, "rows":count, "numbers":numbers.len(), "labels":labels.len()})
+    }).collect();
+    let mut reads = None;
+    for lanes in [1, 2, 4] {
+        let prepared = prepare_with_policy(&fixture, with_parallelism(lanes, 256 << 20), &plan);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let input = result.execution.input.as_ref().unwrap();
+        let read = (
+            input.columnar_data_read_bytes,
+            input.columnar_data_read_requests,
+        );
+        assert_eq!(*reads.get_or_insert(read), read);
+        assert_eq!(input.columnar_rows_decoded, rows as u64);
+        if lanes > 1 {
+            assert_eq!(input.source_workers, 1);
+            assert_eq!(input.operator_workers, lanes as u64);
+            assert_eq!(input.aggregate_batches_consumed, 13);
+            assert_eq!(input.persistent_aggregate_states, 4);
+            assert_eq!(input.aggregate_partial_groups_merged, 51);
+        }
+        let memory = prepared.session.shared_memory_pool();
+        drop((result, prepared));
+        memory.reclaim_optional_memory();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn one_cursor_preserves_high_cardinality_sums_and_releases_all_partial_owners() {
+    let rows = 13 * 8192 + 31;
+    let groups = 16_411;
+    let batch = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(Int64Array::from_iter_values(
+                (0..rows).map(|i| i64::try_from(i % groups).unwrap()),
+            )) as arrow_array::ArrayRef,
+        ),
+        (
+            "v",
+            Arc::new(Int64Array::from_iter_values(
+                (0..rows).map(|i| i64::try_from(i).unwrap() - 70_000),
+            )) as arrow_array::ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let fixture = ParquetFixture::with_batch_rows(batch, EnabledStatistics::Chunk, rows);
+    let plan = aggregate(
+        fixture.scan(&[], None),
+        &["k"],
+        vec![
+            measure("count", None, "rows"),
+            measure("sum", Some("v"), "total"),
+        ],
+    );
+    let expected: Vec<_> = (0..groups)
+        .map(|k| {
+            let positions = (k..rows).step_by(groups);
+            let total: i64 = positions
+                .clone()
+                .map(|i| i64::try_from(i).unwrap() - 70_000)
+                .sum();
+            serde_json::json!({"k": k, "rows": positions.count(), "total": f64::from(i32::try_from(total).unwrap())})
+        })
+        .collect();
+    for lanes in [1, 2, 4] {
+        let prepared = prepare_with_policy(&fixture, with_parallelism(lanes, 256 << 20), &plan);
+        let start = prepared.snapshot().memory.reserved_bytes;
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(prepared.collect_jsonl(&cancelled).is_err());
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, start);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let actual = json_rows(&result);
+        assert_eq!(actual.len(), expected.len());
+        for (row, reference) in actual.iter().zip(&expected) {
+            assert_eq!(row, reference);
+        }
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.columnar_rows_decoded, rows as u64);
+        if lanes > 1 {
+            assert_eq!(input.source_workers, 1);
+            assert_eq!(input.operator_workers, lanes as u64);
+            assert_eq!(input.payload_batches, 14);
+            assert_eq!(input.aggregate_batches_consumed, 14);
+            assert_eq!(input.persistent_aggregate_states, 4);
+            assert_eq!(input.aggregate_final_groups, groups as u64);
+        }
+        let memory = prepared.session.shared_memory_pool();
+        drop((result, prepared));
+        memory.reclaim_optional_memory();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }

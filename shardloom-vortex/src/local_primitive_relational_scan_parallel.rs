@@ -353,9 +353,9 @@ impl WorkerScan {
             totals.merge(read)?;
             merge(state, &mut totals)
         };
-        let (source_workers, operator_workers) = match reader {
+        let (source_workers, operator_workers) = match (reader, ranges.schedule) {
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            Reader::Batch(input) if ranges.schedule == Schedule::Batches => {
+            (Reader::Batch(input), Schedule::Batches { depth }) => {
                 let reader = Arc::new(Reader::Batch(input));
                 let Reader::Batch(cursor) = reader.as_ref() else {
                     return Err(failed("batch reduction lost its input cursor"));
@@ -364,11 +364,18 @@ impl WorkerScan {
                 let report = ranges.reduce_stream(
                     &prepared.session,
                     ctx,
-                    |send| cursor.read_range(0..1, ctx, send),
+                    |send| {
+                        assist::portions(
+                            ctx,
+                            depth,
+                            |deliver| cursor.read_range(0..1, ctx, deliver),
+                            send,
+                        )
+                    },
                     move |batch, ctx| {
                         let unit = WorkUnit {
                             range: 0..1,
-                            batch: Some(columnar::Payload::One(batch)),
+                            batch: Some(batch),
                         };
                         operator.run_range(&self, &shared, unit, ctx, batch_rows, &mut |_| {
                             Err(failed("batch reduction emitted output"))
@@ -380,7 +387,7 @@ impl WorkerScan {
                 (1, workers.min(totals.input.partials))
             }
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            Reader::Batch(input) if matches!(ranges.schedule, Schedule::Assist { .. }) => {
+            (Reader::Batch(input), Schedule::Assist { .. }) => {
                 let helpers = self.run_assisted(
                     input,
                     ranges,
@@ -392,7 +399,7 @@ impl WorkerScan {
                 )?;
                 (workers, workers + helpers)
             }
-            reader => {
+            (reader, _) => {
                 ranges.run(
                     &prepared.session,
                     ctx,
@@ -686,6 +693,10 @@ impl Admitted<'_> {
                 && let Target::Batch(input) = &plan.target
                 && input.lends_batches()
             {
+                if !spec.groups.is_empty() {
+                    plan.ranges
+                        .group_lent_batches(target_rows, scan::SCAN_ROWS, context);
+                }
                 plan.ranges
                     .assist_readers(target_rows, spec.fixed_summary_bytes(), context);
             }
@@ -733,7 +744,7 @@ impl Admitted<'_> {
         // Only fixed ranges can use the terminal merge shortcut.
         let mut remaining = Some(plan.ranges.summary_count());
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        if plan.ranges.schedule == Schedule::Batches {
+        if matches!(plan.ranges.schedule, Schedule::Batches { .. }) {
             remaining = None;
         }
         // A join may owe unmatched rows after probing. A cursor may
@@ -836,7 +847,7 @@ impl Admitted<'_> {
     ) -> Result<()> {
         let summaries = self.ranges.summary_count();
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        let batches = self.ranges.schedule == Schedule::Batches;
+        let batches = matches!(self.ranges.schedule, Schedule::Batches { .. });
         let workers = self.ranges.workers.min(summaries) as u64;
         let Self {
             target,

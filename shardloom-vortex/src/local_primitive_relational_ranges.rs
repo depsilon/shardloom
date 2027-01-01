@@ -59,7 +59,9 @@ pub(super) enum Schedule {
     /// Mergeable summaries can leave independent tail units unassigned.
     Claims,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    Batches,
+    Batches {
+        depth: usize,
+    },
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     Assist {
         extra: usize,
@@ -344,6 +346,31 @@ impl Admission {
                 usize::try_from(self.rows.div_ceil(workers as u64)).unwrap_or(usize::MAX);
         }
         true
+    }
+
+    /// Preserve at least one estimated task per lane even when the last
+    /// batch is short. Actual EOF and filtering can shorten any portion.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn group_lent_batches(
+        &mut self,
+        target_rows: usize,
+        batch_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) {
+        let Schedule::Batches { depth } = &mut self.schedule else {
+            return;
+        };
+        let units = self.ranges.last().map_or(0, |r| r.end);
+        if self.workers < 2 || units <= self.workers || batch_rows == 0 {
+            return;
+        }
+        *depth = self
+            .budget
+            .portion_depth(self.workers, context)
+            .min(target_rows / batch_rows)
+            .min(units.div_ceil(self.workers))
+            .min((units - 1) / (self.workers - 1))
+            .max(1);
     }
 
     /// Ownership and spare capacity are decided together. A live reader

@@ -279,7 +279,7 @@ def exercise(ctx, kind, files, queries, answers, observed):
     return results
 
 
-def _write_fixtures(directory, tables):
+def _write_fixtures(directory, tables, *, rows=8192, stripe_bytes=1 << 20):
     import pyarrow as pa
     import pyarrow.orc as orc
     import pyarrow.parquet as pq
@@ -288,10 +288,10 @@ def _write_fixtures(directory, tables):
     for name, table in tables.items():
         for kind in READERS:
             paths[kind][name] = directory / f"{name}.{kind}"
-        pq.write_table(table, paths["parquet"][name], row_group_size=8192, use_dictionary=True)
+        pq.write_table(table, paths["parquet"][name], row_group_size=rows, use_dictionary=True)
         with pa.ipc.new_file(str(paths["ipc"][name]), table.schema) as writer:
-            writer.write_table(table, max_chunksize=8192)
-        orc.write_table(table, paths["orc"][name], stripe_size=1 << 20, batch_size=4096)
+            writer.write_table(table, max_chunksize=rows)
+        orc.write_table(table, paths["orc"][name], stripe_size=stripe_bytes, batch_size=4096)
         with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=2) as ctx:
             ctx.read_parquet(paths["parquet"][name]).write_vortex(paths["vortex"][name], check=True)
     return paths
@@ -333,6 +333,44 @@ def run_computation(observed):
                         require(name not in proof[kind], f"duplicate computational control {name}")
                         work = _check_values(ctx, sources, name, case, kind, observed, types)
                         proof[kind][name] = work | dict(worker_limit=lanes)
+    return proof
+
+
+def run_grouping(observed):
+    """Vary partitioning and the worker grant independently of logical values."""
+    import tempfile
+
+    import pyarrow as pa
+    import pyarrow.orc as orc
+    import pyarrow.parquet as pq
+
+    from query_surface.grouping_values import grouped_values
+
+    proof = {kind: {} for kind in READERS}
+    tables, cases = grouped_values()
+    types = {}
+    for layout, rows, stripe in (("single", tables["events"].num_rows, 64 << 20),
+                                 ("split", 8192, 64 << 10)):
+        with tempfile.TemporaryDirectory(prefix="grouping-controls-") as tmp:
+            paths = _write_fixtures(Path(tmp), tables, rows=rows, stripe_bytes=stripe)
+            # The native writer chooses its own segmentation. Only assert the
+            # layouts we control, then record actual execution for every input.
+            regions = {
+                "orc": orc.ORCFile(paths["orc"]["events"]).nstripes,
+                "parquet": pq.read_metadata(paths["parquet"]["events"]).num_row_groups,
+                "ipc": pa.ipc.open_file(paths["ipc"]["events"]).num_record_batches,
+            }
+            for kind, n in regions.items():
+                require(n == 1 if layout == "single" else n > 1, f"{kind} {layout} layout")
+            for kind in READERS:
+                for lanes in (1, 2, 4):
+                    with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=lanes) as ctx:
+                        load = getattr(ctx, READERS[kind])
+                        sources = {name: load(path) for name, path in paths[kind].items()}
+                        for name, case in cases.items():
+                            key = f"{layout}_{lanes}_{name}"
+                            work = _check_values(ctx, sources, name, case, kind, observed, types)
+                            proof[kind][key] = work | dict(worker_limit=lanes, input_regions=regions.get(kind))
     return proof
 
 
@@ -428,6 +466,7 @@ def main():
     generated = parser.add_mutually_exclusive_group()
     generated.add_argument("--operators", action="store_true")
     generated.add_argument("--computation", action="store_true")
+    generated.add_argument("--grouping", action="store_true")
     generated.add_argument("--ranked", action="store_true")
     generated.add_argument("--reservations", action="store_true")
     for kind in ("vortex", "orc", "ipc"):
@@ -441,7 +480,7 @@ def main():
     require(installed.is_relative_to(Path(sys.prefix).resolve())
             and digest(installed) == digest(opts.library), "mismatched installed library")
     require(not opts.out.exists(), "refusing to replace an existing control")
-    if opts.operators or opts.ranked or opts.reservations or opts.computation:
+    if opts.operators or opts.ranked or opts.reservations or opts.computation or opts.grouping:
         require(tuple(opts.cases) == CASES, "analytical subsetting does not apply to operator controls")
         if opts.reservations:
             controls = reservation_controls(native, lambda data: completed(data, opts.observed))
@@ -450,6 +489,8 @@ def main():
             return
         if opts.computation:
             run, fixture = run_computation, "computation_values.py"
+        elif opts.grouping:
+            run, fixture = run_grouping, "grouping_values.py"
         elif opts.ranked:
             run, fixture = run_ranked, "parity_ranked_values.py"
         else:
