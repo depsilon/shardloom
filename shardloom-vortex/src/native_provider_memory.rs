@@ -10,7 +10,7 @@
 
 use std::{any::Any, sync::Arc};
 
-use shardloom_exec::live_memory::LiveMemoryPool;
+use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use vortex::{
     array::{
         Array, ArrayParts, ArrayRef, ArraySlots, ArrayVTable, ArrayView, ExecutionCtx,
@@ -241,8 +241,8 @@ fn decode_fsst(
         integer_workspace(array.codes_offsets(), 0)?.bytes,
     )?;
     let _scratch = crate::owned_buffers::reserve(memory, scratch)?;
-    let lengths = decode_integer(array.uncompressed_lengths(), ctx, 0)?;
-    let offsets = decode_integer(array.codes_offsets(), ctx, 0)?;
+    let lengths = decode_integer(array.uncompressed_lengths(), ctx, 0, None)?;
+    let offsets = decode_integer(array.codes_offsets(), ctx, 0, None)?;
     let total = checked_lengths(&lengths)?;
     let code_len = checked_offsets(&offsets, array.codes_bytes_handle().len())?;
     vortex_ensure!(
@@ -565,6 +565,7 @@ fn decode_integer(
     array: &ArrayRef,
     ctx: &mut ExecutionCtx,
     depth: usize,
+    cancellation: Option<&CancellationToken>,
 ) -> VortexResult<PrimitiveArray> {
     vortex_ensure!(
         depth < 24,
@@ -575,20 +576,20 @@ fn decode_integer(
     }
     if array.encoding_id() == Cast.id() {
         let cast = array.as_::<ScalarFn>();
-        let child = decode_integer(cast.get_child(0), ctx, depth + 1)?;
+        let child = decode_integer(cast.get_child(0), ctx, depth + 1, cancellation)?;
         return Cast::try_new(child.into_array(), array.dtype().clone())?
             .into_array()
             .execute::<PrimitiveArray>(ctx);
     }
     if array.encoding_id() == FillNull.id() {
         let fill = array.as_::<ScalarFn>();
-        let input = decode_integer(fill.get_child(0), ctx, depth + 1)?;
+        let input = decode_integer(fill.get_child(0), ctx, depth + 1, cancellation)?;
         return FillNull::try_new(input.into_array(), fill.get_child(1).clone())?
             .into_array()
             .execute::<PrimitiveArray>(ctx);
     }
     if let Some(masked) = array.as_opt::<Masked>() {
-        let child = decode_integer(masked.child(), ctx, depth + 1)?;
+        let child = decode_integer(masked.child(), ctx, depth + 1, cancellation)?;
         // The native Masked invariant guarantees an all-valid child. Attach
         // its reviewed canonical mask directly, avoiding a lazy validity AND
         // and its unadmitted execution/cache paths.
@@ -599,7 +600,7 @@ fn decode_integer(
         ));
     }
     if let Some(filter) = array.as_opt::<Filter>() {
-        let child = decode_integer(filter.child(), ctx, depth + 1)?;
+        let child = decode_integer(filter.child(), ctx, depth + 1, cancellation)?;
         // Mask::iter reads the existing bits without filling shared lazy index
         // or range caches. Keep this temporary selection local to the decode.
         let mut indices = BufferMut::<u64>::with_capacity(array.len());
@@ -613,15 +614,43 @@ fn decode_integer(
             .take(PrimitiveArray::new(indices.freeze(), Validity::NonNullable).into_array())?
             .execute::<PrimitiveArray>(ctx);
     }
+    if let Some(dict) = array.as_opt::<Dict>() {
+        // A fixed-width take requires every live index to be in bounds.
+        // Check decoded codes before the gather, including nested metadata
+        // dictionaries. Never inspect a masked position as a live index.
+        let codes = decode_integer(dict.codes(), ctx, depth + 1, cancellation)?;
+        let valid = codes.validity()?.execute_mask(codes.len(), ctx)?;
+        let len = dict.values().len();
+        match_each_integer_ptype!(codes.ptype(), |P| {
+            for (block, values) in codes.as_slice::<P>().chunks(1024).enumerate() {
+                if let Some(token) = cancellation {
+                    token
+                        .check()
+                        .map_err(|error| vortex_err!(External: error))?;
+                }
+                for (row, code) in values.iter().enumerate() {
+                    vortex_ensure!(
+                        !valid.value(block * 1024 + row)
+                            || usize::try_from(i128::from(*code)).is_ok_and(|i| i < len),
+                        "native integer metadata index exceeds dictionary"
+                    );
+                }
+            }
+        });
+        return decode_integer(dict.values(), ctx, depth + 1, cancellation)?
+            .into_array()
+            .take(codes.into_array())?
+            .execute::<PrimitiveArray>(ctx);
+    }
     macro_rules! execute {
         ($($encoding:ident),+ $(,)?) => {
             $(if let Some(typed) = array.as_opt::<$encoding>() {
-                return decode_integer_encoding($encoding, typed, ctx, depth);
+                return decode_integer_encoding($encoding, typed, ctx, depth, cancellation);
             })+
         };
     }
     execute!(
-        Constant, BitPacked, Delta, FoR, ZigZag, Dict, Sparse, RunEnd, RLE, Sequence, Slice
+        Constant, BitPacked, Delta, FoR, ZigZag, Sparse, RunEnd, RLE, Sequence, Slice
     );
     vortex_bail!(
         "native FSST metadata decoder {} has no admitted allocation bound",
@@ -634,6 +663,7 @@ fn decode_integer_encoding<V: ArrayVTable>(
     array: ArrayView<'_, V>,
     ctx: &mut ExecutionCtx,
     depth: usize,
+    cancellation: Option<&CancellationToken>,
 ) -> VortexResult<PrimitiveArray> {
     let slots = array
         .as_ref()
@@ -642,7 +672,9 @@ fn decode_integer_encoding<V: ArrayVTable>(
         .map(|child| {
             child
                 .as_ref()
-                .map(|child| decode_integer(child, ctx, depth + 1).map(IntoArray::into_array))
+                .map(|child| {
+                    decode_integer(child, ctx, depth + 1, cancellation).map(IntoArray::into_array)
+                })
                 .transpose()
         })
         .collect::<VortexResult<ArraySlots>>()?;

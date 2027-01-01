@@ -816,6 +816,74 @@ fn decimal_chain(source: &[Fixture; 2], kind: JoinKind) -> (Fixture, VortexRelat
 }
 
 #[test]
+fn decimal_chain_lends_only_probe_rows_after_membership() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let fixtures = sources(
+        DecimalArray::from_option_iter(
+            (0..ROWS).map(|row| amount(row).map(i128::from)),
+            DecimalDType::new(24, 2),
+        )
+        .into_array(),
+    );
+    let witness = Fixture::new(
+        StructArray::from_fields(&[(
+            "k",
+            PrimitiveArray::from_option_iter([Some(303_i64), None, Some(303)]).into_array(),
+        )])
+        .unwrap()
+        .into_array(),
+        2,
+    );
+    for (kind, key, count, total) in [
+        (JoinKind::LeftSemi, 303, ROWS - 3, "decimal128(38,2):1"),
+        (JoinKind::LeftAnti, 101, 1, "decimal128(38,2):7"),
+    ] {
+        let (_unused, mut chain) = decimal_chain(&fixtures, kind);
+        let VortexRelationalPlan::Join(join) = &mut chain else {
+            unreachable!()
+        };
+        join.right = witness.scan();
+        join.columns[1] = column(Side::Left, "tag", "group");
+        let request = aggregate(
+            chain,
+            &["group"],
+            vec![
+                measure("count", None, "rows"),
+                measure("sum", Some("amount"), "total"),
+            ],
+        );
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let actual = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let result = json_rows(&actual);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0]["group"], key);
+            assert_eq!(result[0]["rows"], count);
+            assert_eq!(result[0]["total"], total);
+            let proof = &actual.execution.native_io_certificate;
+            assert!(proof.is_certified() && !proof.fallback_attempted);
+            let work = &proof.join_work.direct_aggregate;
+            if lanes == 4 {
+                assert_eq!(work.chains_considered, 1);
+                assert_eq!(work.source_batches_declined, 0);
+                assert_eq!(work.aggregate_rows, count as u64);
+            } else {
+                // The serial plan consumes ordinary joined rows as a reference.
+                assert_eq!(work.chains_considered, 0);
+            }
+            drop(actual);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn decimal_inner_chain_lends_positions_to_grouped_columns_and_expressions() {
     use shardloom_core::BinaryOp;
     use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};

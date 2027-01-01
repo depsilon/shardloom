@@ -227,6 +227,27 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                 assert!(writer.sizing.report().headroom_limited_windows > 0);
                 assert!(writer.sizing.report().grown_windows > 0);
                 assert!(owner.bytes() >= writer.initial);
+                if let CodecWriter::Parquet {
+                    writer: encoder,
+                    leaves,
+                } = &writer.codec
+                {
+                    // A converted text view no longer owns its facade. The unfinished
+                    // group, schema, pages and footer must still fit the live grant.
+                    assert_eq!(encoder.in_progress_rows(), ROWS);
+                    let footer = CompatibilityLimits::metadata_for_batches(*leaves, 1)?;
+                    let live = owner.bytes();
+                    assert!(live >= footer + usize_to_u64(encoder.memory_size())?);
+                    assert_eq!(
+                        live,
+                        window.required(writer.buffered_input_bytes, 0, footer)?
+                    );
+                    assert!(live < work.writer_reserved_bytes);
+                    writer.flush(&mut work, true)?;
+                    writer.release_completed_group(&mut owner)?;
+                    assert_eq!(owner.bytes(), window.required(0, 0, footer)?);
+                    assert!(owner.bytes() < live);
+                }
                 writer.finish()?;
                 let mut proof = String::new();
                 execution.append_adaptive_work_certificate(&mut proof);

@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 continues with Series 4C after the Series 4A and 4B checks.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 has reached the Series 4 architectural review.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and complete [Series 4C–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Review [Series 4](#series-4--universal-physical-execution-and-representation-parity) and the [provider limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established). | The one authorized comparison is complete. G223 remains the performance reference. Keep further timing and CPU studies paused. The 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -330,45 +330,54 @@ distinguishes access, validation, shape and selectivity across 22 analytical con
 
 ###### 4C — portable reader operations (§§10–11)
 
-- [ ] Bind physical access separately from semantic demand and shared decisions.
-- [ ] Remove indirect format assumptions from common capability selection.
-- [ ] Prove independent-provider inheritance from physical preparation through certification.
-- [ ] Implement eligible region retrieval with conservative full physical cost comparison.
-- [ ] Extend ORC ranking where stripe projection, cost and validation are proved.
-- [ ] Verify IPC directories, messages, dictionaries and stream refusal.
-- [ ] Preserve exact-position requirements, key reuse, ordering and tie restoration.
-- [ ] Verify generation changes, ownership, cancellation and recovery across phases.
+- [x] Bind physical access separately from semantic demand and shared decisions.
+- [x] Remove indirect format assumptions from common capability selection.
+- [x] Prove independent-provider inheritance from physical preparation through certification.
+- [x] Implement eligible region retrieval with conservative full physical cost comparison.
+- [x] Extend ORC ranking where stripe projection, cost and validation are proved.
+- [x] Verify IPC directories, messages, dictionaries and stream refusal.
+- [x] Preserve exact-position requirements, key reuse, ordering and tie restoration.
+- [x] Verify generation changes, ownership, cancellation and recovery across phases.
 
-Exit when a new physical implementation inherits a complete shared operation without relational changes.
+The [ranked and projected controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+distinguish complete-region retrieval, exact positions and the independent
+test adapter. A corrupt run in a winning stripe prevents completion.
 
 ###### 4D — complete execution lifecycle (§§13–16)
 
-- [ ] Reconcile physical work descriptions with live consumer and scheduler grants.
-- [ ] Verify native and compatibility reader lifetimes and quantify repeated preparation.
-- [ ] Verify capability-bound explicit preparation and generation through publication.
-- [ ] Verify replay, widening projections, coverage and one-shot effects.
-- [ ] Bind shared observations to prepared destination requests and compatible scopes.
-- [ ] Establish deterministic logical prefix sampling for all specified populations and distributions.
-- [ ] Verify native ingestion, export, compatibility layouts, fanout and failed publication.
-- [ ] Verify streaming acknowledgment, retained aliases and subsequent execution.
-- [ ] Reconcile supported public contracts and actual typed Rust callers.
+- [x] Reconcile physical work descriptions with live consumer and scheduler grants.
+- [x] Verify native and compatibility reader lifetimes and quantify repeated preparation.
+- [x] Verify capability-bound explicit preparation and generation through publication.
+- [x] Verify replay, widening projections, coverage and one-shot effects.
+- [x] Bind shared observations to prepared destination requests and compatible scopes.
+- [x] Establish deterministic logical prefix sampling for all specified populations and distributions.
+- [x] Verify native ingestion, export, compatibility layouts, fanout and failed publication.
+- [x] Verify streaming acknowledgment, retained aliases and subsequent execution.
+- [x] Reconcile supported public contracts and actual typed Rust callers.
 
-Exit when equivalent evidence reaches applicable read, prepare, execute, collect, stream and write operations.
+The [lifecycle record](universal-physical-execution-parity-2027-01-01.md#scope-publication-and-recovery)
+covers generation checks, writer grants, replay and delivery ownership.
 
 ###### 4E — integrated acceptance (§§17–19)
 
-- [ ] Run the complete production entry-point and write/reopen matrix.
-- [ ] Execute independent analytical parity controls.
-- [ ] Verify physical representation eligibility and completed work.
-- [ ] Verify each missing-proof and refusal control.
-- [ ] Verify cancellation, late failure and recovery.
-- [ ] Verify memory and physical owner lifetime.
-- [ ] Complete workspace, feature, CLI, observation, Python and installed release gates.
-- [ ] Classify remaining provider and entry-point limits.
-- [ ] Record integrated correctness and architecture evidence separately.
-- [ ] Run the authorized isolated four-input comparison once on the finished ordinary build.
-- [ ] Preserve all 444 answer checks, the accepted `monthly_like` truncating cast, raw observations and regressions. Record the official decision and supplemental scorecard.
-- [ ] Stop for architectural review.
+- [x] Run the complete production entry-point and write/reopen matrix.
+- [x] Execute independent analytical parity controls.
+- [x] Verify physical representation eligibility and completed work.
+- [x] Verify each missing-proof and refusal control.
+- [x] Verify cancellation, late failure and recovery.
+- [x] Verify memory and physical owner lifetime.
+- [x] Complete workspace, feature, CLI, observation, Python and installed release gates.
+- [x] Classify remaining provider and entry-point limits.
+- [x] Record integrated correctness and architecture evidence separately.
+- [x] Run the authorized isolated four-input comparison once on the finished ordinary build.
+- [x] Preserve all 444 answer checks, the accepted `monthly_like` truncating cast, raw observations and regressions. Record the official decision and supplemental scorecard.
+- [x] Stop for architectural review.
+
+The [4E decision](universal-physical-execution-parity-2027-01-01.md#4e-integrated-decision)
+records the integrated controls and their limits. All four installed readers
+now contribute directly on Q03, Q10 and Q18. The [G246 comparison](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
+verified 444 answers. Its performance decision is `drop`. The architectural
+work remains intact for review.
 
 Keep additional timings and CPU profiling paused. Neither the four-input
 geometric mean nor an architectural gain changes the Parquet decision rule.

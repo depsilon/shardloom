@@ -92,53 +92,55 @@ pub fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
         reader,
     )?;
 
-    // TODO: document and explain below logic
-    let mut patch_index = 0;
-    let patch_mask = (1 << patch_bit_width) - 1;
-    let mut current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-    let mut current_patch = patches[patch_index] & patch_mask;
-    let mut actual_gap = 0;
-
-    while current_gap == 255 && current_patch == 0 {
-        actual_gap += 255;
-        patch_index += 1;
-        current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-        current_patch = patches[patch_index] & patch_mask;
-    }
-    actual_gap += current_gap;
-
-    for (idx, value) in out_ints.iter_mut().enumerate() {
-        if idx == actual_gap as usize {
-            let patch_bits =
-                current_patch
-                    .checked_shl(value_bit_width_u32)
-                    .context(OutOfSpecSnafu {
-                        msg: "Overflow while shifting patch bits by value_bit_width",
-                    })?;
-            // Safe conversion without loss as we check the bit width prior
-            let patch_bits = N::from_i64(patch_bits);
-            let patched_value = *value | patch_bits;
-
-            // The specification does not mention wrapping, but this is consistent at least
-            // with the C++ reader and writer and the Java reader
-            *value = patched_value.wrapping_add(&base);
-
-            patch_index += 1;
-
-            if patch_index < patches.len() {
-                current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-                current_patch = patches[patch_index] & patch_mask;
-                actual_gap = 0;
-
-                while current_gap == 255 && current_patch == 0 {
-                    actual_gap += 255;
-                    patch_index += 1;
-                    current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-                    current_patch = patches[patch_index] & patch_mask;
+    // Gaps are relative to the last patched position. A 255/0 entry
+    // continues the gap and must be followed by another entry.
+    let mut patches = patches.into_iter();
+    let patch_mask = (1u64 << patch_bit_width) - 1;
+    let next_patch = |patches: &mut std::vec::IntoIter<i64>, start: usize| -> Result<(usize, N)> {
+        let mut position = start;
+        loop {
+            let entry = patches.next().context(OutOfSpecSnafu {
+                msg: "incomplete patched base gap",
+            })? as u64;
+            let gap = entry >> patch_bit_width;
+            let patch = entry & patch_mask;
+            if gap >= (1 << patch_gap_bit_width) || gap >= (length - position) as u64 {
+                return OutOfSpecSnafu {
+                    msg: "patched base coordinate outside the run",
                 }
-
-                actual_gap += current_gap;
-                actual_gap += idx as i64;
+                .fail();
+            }
+            position += gap as usize;
+            if gap == 255 && patch == 0 {
+                continue;
+            }
+            let bits = patch
+                .checked_shl(value_bit_width_u32)
+                .context(OutOfSpecSnafu {
+                    msg: "Overflow while shifting patch bits by value_bit_width",
+                })?;
+            if bits >> value_bit_width != patch || (bits as u128) >= (1u128 << (N::BYTE_SIZE * 8)) {
+                return OutOfSpecSnafu {
+                    msg: "patch exceeds its integer width",
+                }
+                .fail();
+            }
+            return Ok((position, N::from_i64(bits as i64)));
+        }
+    };
+    let (mut index, mut bits) = next_patch(&mut patches, 0)?;
+    for (idx, value) in out_ints.iter_mut().enumerate() {
+        if idx == index {
+            // Preserve the established wrapping arithmetic of patched values.
+            *value = (*value | bits).wrapping_add(&base);
+            if !patches.as_slice().is_empty() {
+                (index, bits) = next_patch(&mut patches, idx)?;
+                if index == idx {
+                    return OutOfSpecSnafu {
+                        msg: "duplicate patched base coordinate",
+                    }
+                    .fail();
+                }
             }
         } else {
             *value = value.checked_add(&base).context(OutOfSpecSnafu {
@@ -148,12 +150,6 @@ pub fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
     }
 
     Ok(())
-}
-
-fn unsigned_shr_64(x: i64, n: usize) -> i64 {
-    let unsigned_x = x as u64;
-    let shifted = unsigned_x >> n;
-    shifted as i64
 }
 
 fn derive_patches(

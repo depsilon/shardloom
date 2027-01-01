@@ -81,7 +81,24 @@ fn paired_membership_matches_materialized_keys_in_consumer_order() {
                 join.restrict_pairs(&[filter], false, context)?;
                 assert!(matches!(join.coverage, Some(Coverage::Paired(_))));
                 let join = join.into_shared(&[], context)?;
+                let keys = Batch::new(probe(), &binding.left_keys, context)?;
+                let left = [4, 5, 6, 4];
+                let right = [1, 9, 9, 11, 22, 7, 9, 11, 14, 11, 99, 27];
                 for rows in [1, 4, 64] {
+                    let mut positions = vec![];
+                    join.match_positions(&keys, context, rows, &mut |parents, build| {
+                        let BuildRows::Borrowed(Some(ids)) = build else {
+                            panic!("paired join lost build positions")
+                        };
+                        positions.extend(
+                            parents
+                                .iter()
+                                .zip(ids)
+                                .map(|(&p, &at)| (Some(left[p]), Some(right[at]))),
+                        );
+                        Ok(())
+                    })?;
+                    assert_eq!(positions, expected);
                     #[cfg(debug_assertions)]
                     let observations =
                         crate::local_primitives::native_relational_observation::Session::start();
@@ -239,12 +256,18 @@ fn output_filter_keeps_possible_positions_in_duplicate_order_across_batches() {
             let binding = spec(Kind::Inner);
             let mut join = Join::new(&binding, context.memory())?;
             let mut expected = vec![];
-            for start in [0, 10, 0] {
+            let mut ordinals = vec![];
+            for (block, start) in [0, 10, 0].into_iter().enumerate() {
                 let ids: Vec<_> = (start..start + 8).chain([11]).collect();
                 let right = input(&[Some(7); 9], &ids);
                 let possible =
                     apply_membership_mask(&right, std::slice::from_ref(&filter), None, context)?
                         .into_mask();
+                ordinals.extend(
+                    (0..ids.len())
+                        .filter(|&i| possible.value(i))
+                        .map(|i| block * 9 + i),
+                );
                 expected.extend(
                     ids.into_iter()
                         .enumerate()
@@ -258,6 +281,29 @@ fn output_filter_keeps_possible_positions_in_duplicate_order_across_batches() {
             join.restrict_output(&filter, context)?;
             assert!(matches!(join.coverage, Some(Coverage::Possible(_))));
             let join = join.into_shared(&[], context)?;
+            let probe = Batch::new(
+                input(&[Some(7), None, Some(7)], &[4, 5, 6]),
+                &binding.left_keys,
+                context,
+            )?;
+            for rows in [1, 4, 64] {
+                let mut actual = Vec::new();
+                join.match_positions(&probe, context, rows, &mut |parents, build| {
+                    let BuildRows::Borrowed(Some(ids)) = build else {
+                        panic!("expected physical build positions")
+                    };
+                    assert_ne!(parents.len(), 0);
+                    actual.extend(parents.iter().copied().zip(ids.iter().copied()));
+                    Ok(())
+                })?;
+                assert_eq!(
+                    actual,
+                    [0, 2]
+                        .into_iter()
+                        .flat_map(|p| ordinals.iter().map(move |&at| (p, at)))
+                        .collect::<Vec<_>>()
+                );
+            }
             #[cfg(debug_assertions)]
             let counters = crate::local_primitives::native_relational_observation::Session::start();
             for rows in [1, 4, 64] {
@@ -341,6 +387,13 @@ fn output_filter_validates_even_the_rejected_hidden_text() {
                     panic!("invalid reference input was emitted")
                 })
                 .unwrap_err();
+            let probe = Batch::new(left.clone(), &binding.left_keys, context)?;
+            let direct = join
+                .match_positions(&probe, context, 8, &mut |_, _| {
+                    panic!("an unchecked match escaped")
+                })
+                .unwrap_err();
+            assert_eq!(direct.to_string(), original.to_string());
             let error = join
                 .consume(left, context, 8, &mut |_| {
                     panic!("invalid input was emitted")

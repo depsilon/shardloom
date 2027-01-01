@@ -56,6 +56,41 @@ fn narrow_part(column: &ArrayRef) -> Option<ArrayRef> {
     Some(msp)
 }
 
+/// Vortex pushes a take below the integer widening of a single stored
+/// coefficient. Prove the actual integer decoder and its complete scratch
+/// bound before reducing the lazy take. Do not validate neighbouring values.
+pub(in crate::local_primitives) fn selected_parts(
+    labels: &ArrayRef,
+    codes: &ArrayRef,
+    context: &super::NativeExecutionContext<'_>,
+) -> Result<Option<ArrayRef>> {
+    use vortex::{
+        array::arrays::{Primitive, dict::TakeReduce},
+        encodings::{
+            decimal_byte_parts::DecimalByteParts,
+            fastlanes::{BitPacked, FoR},
+        },
+    };
+    let Some(stored) = narrow_part(labels) else {
+        return Ok(None);
+    };
+    if !(stored.is::<Primitive>() || stored.is::<BitPacked>() || stored.is::<FoR>()) {
+        return Ok(None);
+    }
+    let Some(work) = super::carried_key_workspace(&stored, context)? else {
+        return Ok(None);
+    };
+    let width = stored.dtype().as_ptype().byte_width();
+    let required = work.saturating_add(codes.len().saturating_mul(width + 1));
+    if !has_headroom(context.memory(), bytes::<u8>(required)?) {
+        return Ok(None);
+    }
+    let Some(parts) = labels.as_opt::<DecimalByteParts>() else {
+        return Ok(None);
+    };
+    <DecimalByteParts as TakeReduce>::take(parts, codes).map_err(vortex_error)
+}
+
 fn resident_part(msp: &ArrayRef) -> bool {
     use vortex::array::{arrays::Primitive, dtype::PType};
     use vortex::encodings::fastlanes::BitPacked;

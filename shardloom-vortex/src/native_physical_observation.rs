@@ -5,8 +5,8 @@
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 use vortex::array::{
     ArrayRef,
-    arrays::decimal::StoredDecimal,
     arrays::{Bool, Chunked, Constant, Decimal, Dict, Extension, Filter, Primitive, Slice},
+    arrays::{decimal::StoredDecimal, dict::DictArraySlotsExt as _},
     dtype::DType,
     validity::Validity,
 };
@@ -31,6 +31,56 @@ macro_rules! counters {
     };
 }
 
+// A task can return no array. A predicate attached to a task does not
+// establish that every row was compared. Only the comparison provider
+// counts actual encoded dispatches.
+counters!(FileScan {
+    preparations,
+    projection_bindings,
+    projection_reuses,
+    predicate_bindings,
+    predicate_reuses,
+    executions,
+    predicate_pages,
+    empty_pages,
+    requested_rows,
+    delivered_rows,
+});
+
+impl FileScan {
+    pub(crate) fn bound(
+        &mut self,
+        expressions: &crate::local_primitives::BoundScanExpressions,
+        prepared: bool,
+        narrowed: bool,
+    ) {
+        if expressions.projection.is_some() {
+            let count = if prepared {
+                &mut self.projection_reuses
+            } else {
+                &mut self.projection_bindings
+            };
+            *count = count.saturating_add(1);
+        }
+        if expressions.filter.is_some() {
+            let count = if prepared && !narrowed {
+                &mut self.predicate_reuses
+            } else {
+                &mut self.predicate_bindings
+            };
+            *count = count.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn page(&mut self, rows: u64, predicate: bool, delivered: u64) {
+        self.executions = self.executions.saturating_add(1);
+        self.predicate_pages = self.predicate_pages.saturating_add(u64::from(predicate));
+        self.empty_pages = self.empty_pages.saturating_add(u64::from(delivered == 0));
+        self.requested_rows = self.requested_rows.saturating_add(rows);
+        self.delivered_rows = self.delivered_rows.saturating_add(delivered);
+    }
+}
+
 counters!(Projected {
     considered,
     admitted,
@@ -40,6 +90,7 @@ counters!(Projected {
     frames,
     shape,
     restricted,
+    covered,
     projection,
     credit,
     build,
@@ -75,14 +126,43 @@ counters!(IntegerInput {
     plain,
     to_plain,
 });
+// These are decisions on the original join inputs. Build and probe are
+// counts of mapped filters, not counts of rows subsequently eliminated.
+counters!(JoinFilters {
+    considered,
+    probe,
+    build,
+    after_match,
+    unproved_probe,
+    unproved_build_text,
+    unproved_build_other,
+    unproved_build_filter,
+});
+
+// Count only rows entering and leaving the ordinary sealed probe. Index
+// zero is the terminal join, bucket eight also includes deeper predecessors.
+// Post-join steps and direct contributions have their own observations.
+counters!(ProbeStage {
+    input_rows,
+    output_rows
+});
+
 counters!(Counts {
     workers_completed,
     fact_binding_declined,
     fact_group_declined,
+    unsupported_storage,
+    nonresident_storage,
     ordinary_join_batches,
     ordinary_join_rows,
     carried_reused,
     carried_prepared,
+    carried_selected,
+    selected_decimal_group_rows,
+    position_membership_probes,
+    position_membership_rows,
+    position_restriction_inputs,
+    position_restriction_rows,
     carried_unavailable,
     carried_credit,
     equality_probe_rows,
@@ -120,6 +200,14 @@ const MASKED: u32 = 1 << 20;
 const STORED_DECIMAL: u32 = 1 << 21;
 const WIDEN: u32 = 1 << 22;
 const DECIMAL_PARTS: u32 = 1 << 23;
+const DEFERRED: u32 = 1 << 24;
+const PATCHED: u32 = 1 << 25;
+const FIELD: u32 = 1 << 26;
+const CAST: u32 = 1 << 27;
+const MASK: u32 = 1 << 28;
+const PAIR_TOKENS: u32 = 1 << 29;
+const SYMBOLS: u32 = 1 << 30;
+const RETAINED: u32 = 1 << 31;
 
 /// Flags compose across segments. Widths occupy bit positions 1, 2, 4, 8,
 /// 16 and 32 by physical byte width. Absence of a width is unknown.
@@ -127,6 +215,10 @@ const DECIMAL_PARTS: u32 = 1 << 23;
 pub(crate) struct Layout {
     pub(crate) visible: u64,
     underlying: u64,
+    // Independent maxima, never a distinct count or a population proof.
+    dictionary_codes: u64,
+    dictionary_labels: u64,
+    token_widths: u64,
     widths: u64,
     // Primitive logical types use the pinned PType discriminants. Additional
     // positions denote temporal, decimal, text, binary, bool and other roots.
@@ -154,7 +246,10 @@ impl Layout {
         }
         self.visible = self.visible.max(other.visible);
         self.underlying = self.underlying.max(other.underlying);
+        self.dictionary_codes = self.dictionary_codes.max(other.dictionary_codes);
+        self.dictionary_labels = self.dictionary_labels.max(other.dictionary_labels);
         self.widths |= other.widths;
+        self.token_widths |= other.token_widths;
         self.logical_types |= other.logical_types;
         self.packed_min_bits = self
             .packed_min_bits
@@ -180,29 +275,58 @@ impl Layout {
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub(crate) struct Work {
+    pub(crate) file_scan: FileScan,
+    pub(crate) scan_output: Layout,
     pub(crate) projected: Projected,
     pub(crate) probes: Probe,
+    pub(crate) join_filters: JoinFilters,
+    pub(crate) ordinary_stages: [ProbeStage; 9],
     pub(crate) counts: Counts,
     pub(crate) integer_input: IntegerInput,
     pub(crate) carried: Layout,
     pub(crate) declined: Layout,
     pub(crate) unbound: Layout,
+    pub(crate) rejected_storage: Layout,
     pub(crate) fact_group: Layout,
     pub(crate) reduced: Layout,
 }
 
 impl Work {
+    pub(crate) fn mapped_filters(&mut self, bindings: JoinFilters) {
+        self.join_filters.merge(bindings);
+    }
+
+    pub(crate) fn ordinary_stage(&mut self, remaining: usize, input: usize, output: u64) {
+        let index = remaining.min(self.ordinary_stages.len() - 1);
+        self.ordinary_stages[index].merge(ProbeStage {
+            input_rows: input as u64,
+            output_rows: output,
+        });
+    }
+
     pub(crate) fn merge(&mut self, delta: Self) {
+        self.file_scan.merge(delta.file_scan);
+        self.scan_output.merge(delta.scan_output);
         self.projected.merge(delta.projected);
         self.probes.merge(delta.probes);
+        self.join_filters.merge(delta.join_filters);
+        for (stage, worker) in self.ordinary_stages.iter_mut().zip(delta.ordinary_stages) {
+            stage.merge(worker);
+        }
         self.counts.merge(delta.counts);
         self.integer_input.merge(delta.integer_input);
         self.counts.workers_completed = self.counts.workers_completed.saturating_add(1);
         self.carried.merge(delta.carried);
         self.declined.merge(delta.declined);
         self.unbound.merge(delta.unbound);
+        self.rejected_storage.merge(delta.rejected_storage);
         self.fact_group.merge(delta.fact_group);
         self.reduced.merge(delta.reduced);
+    }
+
+    pub(crate) fn scan(&mut self, pages: FileScan, output: Layout) {
+        self.file_scan.merge(pages);
+        self.scan_output.merge(output);
     }
 
     pub(crate) fn ordinary(&mut self, rows: usize) {
@@ -220,8 +344,15 @@ impl Work {
         }
     }
 
-    pub(crate) fn unbound(&mut self, layout: Layout) {
+    pub(crate) fn unbound(&mut self, layout: Layout, rejected: Layout, supported: bool) {
         self.unbound.merge(layout);
+        self.rejected_storage.merge(rejected);
+        let count = if supported {
+            &mut self.counts.nonresident_storage
+        } else {
+            &mut self.counts.unsupported_storage
+        };
+        *count = count.saturating_add(1);
     }
 
     pub(crate) fn reduced(&mut self, layout: Layout) {
@@ -281,6 +412,9 @@ impl<'a> Inventory<'a> {
             return;
         }
         self.nodes += 1;
+        if array.has_retained_owner() {
+            layout.flags |= RETAINED;
+        }
         layout.underlying = layout.underlying.max(array.len() as u64);
         if let DType::Primitive(ptype, _) = array.dtype() {
             layout.widths |= 1 << ptype.byte_width();
@@ -315,8 +449,23 @@ impl<'a> Inventory<'a> {
             layout.flags |= WIDEN;
         } else if array.is::<Constant>() {
             layout.flags |= CONSTANT;
-        } else if array.is::<Dict>() {
+        } else if let Some(dict) = array.as_opt::<Dict>() {
             layout.flags |= DICTIONARY;
+            layout.dictionary_codes = layout.dictionary_codes.max(dict.codes().len() as u64);
+            layout.dictionary_labels = layout.dictionary_labels.max(dict.values().len() as u64);
+        } else if let Some(expression) = array.as_opt::<vortex::array::arrays::ScalarFn>() {
+            use vortex::array::{arrays::scalar_fn::ScalarFnArrayExt as _, scalar_fn::builtin};
+            let function = expression.scalar_fn();
+            layout.flags |= DEFERRED;
+            if function.is::<builtin::get_item::GetItem>() {
+                layout.flags |= FIELD;
+            } else if function.is::<builtin::cast::Cast>() {
+                layout.flags |= CAST;
+            } else if function.is::<builtin::mask::Mask>() {
+                layout.flags |= MASK;
+            }
+        } else if array.is::<vortex::array::arrays::Patched>() {
+            layout.flags |= PATCHED;
         } else if array.is::<RunEnd>() {
             layout.flags |= RUN_END;
         } else if let Some(bits) = array.as_opt::<BitPacked>() {
@@ -344,6 +493,15 @@ impl<'a> Inventory<'a> {
             layout.widths |= 1 << decimal.data().values_type().byte_width();
         } else if matches!(array.dtype(), DType::Utf8(_) | DType::Binary(_)) {
             layout.flags |= VARIABLE;
+            if let Some(tokens) = array.as_opt::<vortex_onpair::OnPair>() {
+                use vortex_onpair::OnPairArraySlotsExt as _;
+                layout.flags |= PAIR_TOKENS;
+                if let DType::Primitive(width, _) = tokens.codes().dtype() {
+                    layout.token_widths |= 1 << width.byte_width();
+                }
+            } else if array.is::<vortex::encodings::fsst::FSST>() {
+                layout.flags |= SYMBOLS;
+            }
         } else if array.is::<Bool>() {
             layout.flags |= BOOLEAN;
         } else {
@@ -463,8 +621,18 @@ mod tests {
         assert_eq!(shape.value_owners, None);
         let mut main = Work::default();
         let mut worker = Work::default();
+        let codes = PrimitiveArray::from_iter([2_u16, 0]).into_array();
+        let taken = values.take(codes).unwrap();
+        let rejected = describe(&taken, &memory);
+        assert_eq!(rejected.dictionary_labels, 3);
+        assert_eq!(rejected.dictionary_codes, 2);
+        worker.unbound(shape, rejected, false);
         worker.reduced(shape);
         worker.ordinary(7);
+        worker.join_filters.unproved_build_text = 1;
+        worker.ordinary_stage(0, 5, 7);
+        worker.ordinary_stage(8, 11, 0);
+        worker.ordinary_stage(usize::MAX, 17, 3);
         worker.carried(shape, false);
         worker.projected.carry = 1;
         main.merge(worker);
@@ -472,8 +640,18 @@ mod tests {
         assert_eq!(main.counts.workers_completed, 2);
         assert_eq!(main.counts.encoded_integer_rows, 4);
         assert_eq!(main.counts.ordinary_join_rows, 14);
+        assert_eq!(main.join_filters.unproved_build_text, 2);
+        assert_eq!(main.ordinary_stages[0].input_rows, 10);
+        assert_eq!(main.ordinary_stages[0].output_rows, 14);
+        assert_eq!(main.ordinary_stages[8].input_rows, 56);
+        assert_eq!(main.ordinary_stages[8].output_rows, 6);
         assert_eq!(main.counts.ordinary_join_batches, 2);
         assert_eq!(main.projected.carry, 2);
+        assert_eq!(main.counts.unsupported_storage, 2);
+        assert_eq!(main.counts.nonresident_storage, 0);
+        assert_eq!(main.rejected_storage.dictionary_labels, 3);
+        assert_eq!(main.rejected_storage.dictionary_codes, 2);
+        assert_eq!(main.unbound.segments, 2);
         assert_eq!(main.declined.underlying, 6);
         assert_eq!(main.carried.visible, 0);
         assert_eq!(memory.snapshot().reserved_bytes, 0);

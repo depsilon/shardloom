@@ -177,19 +177,16 @@ impl<'a> Plan<'a> {
                 }
                 continue;
             }
-            let Some((_, dtype)) = self
-                .stages
-                .values
-                .get(origin.source - 1)
-                .and_then(|stage| stage.right.fields.get(origin.column))
-            else {
+            let Some(build) = self.stages.values.get(origin.source - 1) else {
                 return Ok(false);
             };
-            if proof.build(dtype) {
+            if proof.build(build.right, origin.column) {
                 continue;
             }
-            if matches!(dtype, DType::Utf8(_))
-                && let Some(dim) = dimensions.get_mut(origin.source - 1)
+            if matches!(
+                build.right.fields.get(origin.column),
+                Some((_, DType::Utf8(_)))
+            ) && let Some(dim) = dimensions.get_mut(origin.source - 1)
                 && dim.prove_text(origin.column, context)?
             {
                 continue;

@@ -660,34 +660,45 @@ fn file_input<'a>(
         FileProbe::Narrow(updated) => &updated.plan,
         FileProbe::Exclude | FileProbe::Unchanged | FileProbe::Membership => path.plan,
     };
-    let Some(first) = path.file_expressions else {
+    let expressions = if let Some(first) = path.file_expressions {
+        if matches!(path.file_probe, FileProbe::Narrow(_)) {
+            let mut narrowed = BoundScanExpressions::bind_parts(
+                source.dtype(),
+                None,
+                plan.filter.as_ref(),
+                context.into(),
+                vortex_error,
+            )?;
+            narrowed.projection.clone_from(&first.projection);
+            Arc::new(narrowed)
+        } else {
+            Arc::clone(first)
+        }
+    } else {
         // A projected file kernel may have changed field order or folded
         // another predicate. Its input declaration still runs below the
         // original transforms, so only the declaration's binding is valid.
-        return Ok((
+        Arc::new(BoundScanExpressions::bind(
+            source.dtype(),
             plan,
-            Arc::new(BoundScanExpressions::bind(
-                source.dtype(),
-                plan,
-                context.into(),
-            )?),
-        ));
+            context.into(),
+        )?)
     };
-    if !matches!(path.file_probe, FileProbe::Narrow(_)) {
-        return Ok((plan, Arc::clone(first)));
-    }
-    let mut narrowed = BoundScanExpressions::bind_parts(
-        source.dtype(),
-        None,
-        plan.filter.as_ref(),
-        context.into(),
-        vortex_error,
-    )?;
-    narrowed.projection.clone_from(&first.projection);
-    Ok((plan, Arc::new(narrowed)))
+    #[cfg(feature = "native-plan-observation")]
+    context.observe_physical(|work| {
+        // A narrowed probe reuses its projection and binds a new predicate.
+        work.file_scan.bound(
+            &expressions,
+            path.file_expressions.is_some(),
+            matches!(path.file_probe, FileProbe::Narrow(_)),
+        );
+    })?;
+    Ok((plan, expressions))
 }
 
 pub(super) struct FileScan {
+    #[cfg(feature = "native-plan-observation")]
+    predicate: bool,
     #[cfg(all(test, debug_assertions))]
     pages: Arc<super::super::native_relational_observation::FilePages>,
     scan: vortex::layout::scan::repeated_scan::RepeatedScan<ArrayRef>,
@@ -908,6 +919,8 @@ pub(super) fn with_file(
         );
         let delivered = read(
             FileScan {
+                #[cfg(feature = "native-plan-observation")]
+                predicate: expressions.filter.is_some(),
                 #[cfg(all(test, debug_assertions))]
                 pages: Arc::clone(&pages),
                 scan,
@@ -919,6 +932,10 @@ pub(super) fn with_file(
         )?;
         #[cfg(all(test, debug_assertions))]
         pages.publish();
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            work.file_scan.preparations = work.file_scan.preparations.saturating_add(1);
+        })?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
@@ -939,6 +956,10 @@ pub(super) fn read_file_range(
         Some(cost) => Rows::from_cost(Owner::Scan, cost, scan_rows, 2),
         None => Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?,
     };
+    #[cfg(feature = "native-plan-observation")]
+    let mut pages = crate::native_physical_observation::FileScan::default();
+    #[cfg(feature = "native-plan-observation")]
+    let mut output = crate::native_physical_observation::Layout::default();
     let mut delivered = 0_u64;
     for extent in extents {
         let range = extent?;
@@ -955,6 +976,20 @@ pub(super) fn read_file_range(
                 .pop()
                 .ok_or_else(|| failed("native scan task is absent"))?;
             let page = context.runtime().block_on(task).map_err(native_error)?;
+            #[cfg(feature = "native-plan-observation")]
+            {
+                pages.page(
+                    end - start,
+                    scan.predicate,
+                    page.as_ref().map_or(0, |a| a.len() as u64),
+                );
+                if let Some(array) = &page {
+                    output.merge(crate::native_physical_observation::describe(
+                        array,
+                        context.memory(),
+                    ));
+                }
+            }
             #[cfg(all(test, debug_assertions))]
             scan.pages
                 .page(end - start, page.as_ref().is_none_or(ArrayRef::is_empty));
@@ -968,6 +1003,8 @@ pub(super) fn read_file_range(
             start = end;
         }
     }
+    #[cfg(feature = "native-plan-observation")]
+    context.observe_physical(|work| work.scan(pages, output))?;
     Ok(delivered)
 }
 

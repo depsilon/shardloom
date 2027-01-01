@@ -30,6 +30,8 @@ mod complete;
 mod complete_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+use contract_tests::materialization::MessageProjection;
 mod coverage;
 #[cfg(test)]
 mod coverage_tests;
@@ -171,7 +173,7 @@ impl LocalColumnarSource {
         )?;
         let region_selection = decisions::RegionSelection::demand(self, demand, row_groups.len())?;
         cancellation.check()?;
-        Ok(Arc::new(PreparedColumnarSource {
+        let prepared = Arc::new(PreparedColumnarSource {
             source: Arc::clone(self),
             projection,
             row_groups,
@@ -181,7 +183,14 @@ impl LocalColumnarSource {
             metadata: credit,
             region_selection,
             prefer_dictionary_on_miss: false,
-        }))
+        });
+        #[cfg(test)]
+        if self.message_projection.is_some() && prepared.scope == evidence::Scope::Predicates {
+            let mut indexed = prepared;
+            indexed.hold_complete_extent(session, cancellation)?;
+            return Ok(indexed);
+        }
+        Ok(prepared)
     }
 
     /// Ordered physical regions are independent of per-file logical alignment.
@@ -408,6 +417,10 @@ impl PreparedColumnarSource {
     /// input order. The provider still has to prove each key, payload type,
     /// selection and physical mapping before it can skip any values.
     pub(crate) fn can_stage_payload(&self) -> bool {
+        #[cfg(test)]
+        if self.message_projection().is_some() {
+            return true;
+        }
         self.evidence().key_first().is_some()
     }
 
@@ -604,21 +617,7 @@ impl ColumnarReader {
                 .validate_generation_controlled(context.cancellation())?;
             None
         } else if self.prepared.source.chunks.is_none() {
-            if let Some(generic::Decoded {
-                batch: owned,
-                first,
-            }) = self.next_import(context)?
-            {
-                let ownership = owned.ownership(context.memory(), crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader);
-                let (batch, owner) = owned.into_parts();
-                let source = ResidentMemorySource::from_local_arrow_with_ownership(
-                    session, batch, context, ownership,
-                )?;
-                drop(owner);
-                Some(OwnedSourceBatch::contiguous(source, first))
-            } else {
-                None
-            }
+            self.next_imported_batch(session, context)?
         } else {
             self.next_parquet_native(session, context)?
         };
@@ -638,12 +637,49 @@ impl ColumnarReader {
         Ok(next)
     }
 
+    /// Read through the bound decoder. Keep selection completion common to
+    /// retrieved payloads and ordinary batches.
+    fn next_imported_batch(
+        &mut self,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<OwnedSourceBatch>> {
+        #[cfg(test)]
+        if let Some(operation) = self.prepared.message_projection()
+            && let std::ops::ControlFlow::Break(selected) =
+                operation.read(self, session, context)?
+        {
+            return Ok(selected);
+        }
+        let Some(generic::Decoded {
+            batch: owned,
+            first,
+        }) = self.next_import(context)?
+        else {
+            return Ok(None);
+        };
+        let ownership = owned.ownership(
+            context.memory(),
+            crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
+        );
+        let (batch, owner) = owned.into_parts();
+        let source = ResidentMemorySource::from_local_arrow_with_ownership(
+            session, batch, context, ownership,
+        )?;
+        drop(owner);
+        Ok(Some(OwnedSourceBatch::contiguous(source, first)))
+    }
+
     fn next_import(
         &mut self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<generic::Decoded>> {
-        self.cursor
-            .next_query(&self.prepared, &self.metrics, context)
+        self.cursor.next_query(
+            &self.prepared,
+            &self.metrics,
+            context,
+            self.ranked_positions.as_ref().map(|w| w.values.as_slice()),
+        )
     }
 
     pub(crate) fn report(&self) -> Result<ColumnarReadReport> {

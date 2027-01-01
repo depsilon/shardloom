@@ -427,7 +427,14 @@ impl<'a> Join<'a> {
             self.index.seal_join(keys, context.cancellation())?;
             self.sequence = None;
         }
-        self.build_finished = true;
+        self.complete_build(context)
+    }
+
+    /// Serial and range-built indexes publish the same retained owner.
+    /// Moving an already sealed join to shared execution does no new work.
+    fn complete_build(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
+        debug_assert!(!self.build_finished);
+        context.check_cancelled()?;
         #[cfg(feature = "native-plan-observation")]
         context.observe_physical(|work| {
             work.counts.sealed_builds = work.counts.sealed_builds.saturating_add(1);
@@ -436,6 +443,7 @@ impl<'a> Join<'a> {
                 .retained_build_rows
                 .saturating_add(self.right.rows() as u64);
         })?;
+        self.build_finished = true;
         Ok(())
     }
 

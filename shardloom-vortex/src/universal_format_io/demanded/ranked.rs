@@ -14,6 +14,7 @@ mod admission;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Retrieval {
     Regions,
+    DisjointRegions,
     SelectedRows,
 }
 
@@ -24,6 +25,7 @@ pub(crate) struct Ranking<'a> {
     demand: &'a PreparedColumnarSource,
     pub(crate) phase: Arc<PreparedColumnarSource>,
     retrieval: Retrieval,
+    positions: Option<ReservedVec<u64>>,
     winners: Option<Arc<ReservedVec<u64>>>,
     visits: Vec<Visit>,
     next_group: usize,
@@ -103,7 +105,7 @@ impl RangeVisits {
 
 impl Ranking<'_> {
     pub(crate) fn reuses_keys(&self) -> bool {
-        self.retrieval == Retrieval::SelectedRows
+        self.retrieval != Retrieval::Regions
     }
 
     pub(crate) fn ranges(&self) -> RankRanges {
@@ -205,11 +207,16 @@ impl Ranking<'_> {
         )?);
         groups.truncate(kept);
         self.visits.truncate(kept);
-        if reuse_keys {
-            let mut winners = ReservedVec::new(context.memory())?;
-            winners.reserve(positions.len())?;
+        if self.retrieval == Retrieval::SelectedRows {
+            let mut winners = self
+                .positions
+                .take()
+                .filter(|owner| owner.values.capacity() >= positions.len())
+                .ok_or_else(|| failed("ranked winners exceed their admitted capacity"))?;
             winners.values.extend_from_slice(positions);
             self.winners = Some(Arc::new(winners));
+        }
+        if reuse_keys {
             // Keep the key indices at the front until the complement has
             // been formed. The original grant holds both disjoint sets.
             let keys = phase.projection.len();

@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for bounded stripe selection.
 
 use std::sync::Arc;
 
@@ -681,6 +683,23 @@ impl NaiveStripeDecoder {
             selection_index: 0,
             selection_consumed: 0,
         })
+    }
+
+    /// Advance one bounded interval in the current unfiltered stripe.
+    /// A failure may have advanced an earlier column. Discard the decoder.
+    pub(crate) fn skip_batch_rows(&mut self, count: usize) -> Result<()> {
+        ensure!(
+            self.row_selection.is_none()
+                && count > 0
+                && count <= self.batch_size
+                && count <= self.number_of_rows - self.index,
+            error::OutOfSpecSnafu {
+                msg: "ORC row skip exceeds the active batch or stripe"
+            }
+        );
+        self.skip_rows(count)?;
+        self.index += count;
+        Ok(())
     }
 
     /// Skip the specified number of rows by calling skip_values on each decoder

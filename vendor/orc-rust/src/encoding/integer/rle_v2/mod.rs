@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for checked whole-run advancement.
 
 use std::{io::Read, marker::PhantomData};
 
@@ -98,18 +100,8 @@ impl<N: NInt, R: Read, S: EncodingSign> RleV2Decoder<N, R, S> {
             sign: Default::default(),
         }
     }
-}
 
-impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> {
-    fn advance(&mut self, n: usize) {
-        self.current_head += n;
-    }
-
-    fn available(&self) -> &[N] {
-        &self.decoded_ints[self.current_head..]
-    }
-
-    fn decode_batch(&mut self) -> Result<()> {
+    fn read_run(&mut self, skip: usize) -> Result<usize> {
         self.current_head = 0;
         self.decoded_ints.clear();
         let header = match try_read_u8(&mut self.reader)? {
@@ -129,7 +121,12 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
                 header,
             )?,
             EncodingType::Direct => {
-                read_direct_values::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?
+                return read_direct_values::<_, _, S>(
+                    &mut self.reader,
+                    &mut self.decoded_ints,
+                    header,
+                    skip,
+                );
             }
             EncodingType::PatchedBase => {
                 read_patched_base::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?
@@ -142,7 +139,21 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
             )?,
         }
 
-        Ok(())
+        Ok(0)
+    }
+}
+
+impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> {
+    fn advance(&mut self, n: usize) {
+        self.current_head += n;
+    }
+
+    fn available(&self) -> &[N] {
+        &self.decoded_ints[self.current_head..]
+    }
+
+    fn decode_batch(&mut self) -> Result<()> {
+        self.read_run(0).map(|_| ())
     }
 
     fn skip_values(&mut self, n: usize) -> Result<()> {
@@ -160,11 +171,14 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
         remaining -= available;
 
         while remaining > 0 {
-            // Decode the next block into buffer
-            // TODO(optimization): avoid decode
-            self.decode_batch()?;
+            // A complete DIRECT run can advance without unpacking. Other
+            // encodings and partial runs retain their ordinary decoder.
+            let skipped = self.read_run(remaining)?;
+            if skipped != 0 {
+                remaining -= skipped;
+                continue;
+            }
 
-            // Skip from the newly decoded buffer
             let decoded_count = self.decoded_ints.len();
             let to_skip = decoded_count.min(remaining);
             self.advance(to_skip);
@@ -472,7 +486,7 @@ fn determine_variable_run_encoding<N: NInt, S: EncodingSign>(
     // bits in value otherwise it can overflow the maximum 8 bytes used to encode
     // the value when signed MSB encoding is used (adds an extra bit).
     let min = min.as_i64();
-    if min.abs() >= BASE_VALUE_LIMIT && min != i64::MIN {
+    if min.unsigned_abs() >= BASE_VALUE_LIMIT as u64 {
         for v in literals.iter_mut() {
             *v = S::zigzag_encode(*v);
         }
@@ -810,6 +824,132 @@ mod tests {
         assert_eq!(batch, vec![300, 300, 300]);
 
         Ok(())
+    }
+
+    #[test]
+    fn skipping_complete_direct_runs_consumes_only_padded_bytes_and_keeps_checks() {
+        use crate::encoding::integer::util::rle_v2_decode_bit_width;
+
+        for id in 0_u8..=31 {
+            let bits = rle_v2_decode_bit_width(id);
+            for count in [1_usize, 7, 8, 9, 129, 511, 512] {
+                let mut data = vec![
+                    0x40 | (id << 1) | (((count - 1) >> 8) as u8),
+                    (count - 1) as u8,
+                ];
+                data.resize(2 + (bits * count).div_ceil(8), 0xff);
+                let mut truncated = RleV2Decoder::<i64, _, SignedEncoding>::new(Cursor::new(
+                    &data[..data.len() - 1],
+                ));
+                assert!(truncated.skip(count).is_err());
+                data.extend_from_slice(&[0x00, 0x0e]);
+                let mut decoder = RleV2Decoder::<i64, _, SignedEncoding>::new(Cursor::new(&data));
+                decoder.skip(count).unwrap();
+                assert!(decoder.decoded_ints.is_empty());
+                let mut next = [0; 3];
+                decoder.decode(&mut next).unwrap();
+                assert_eq!(next, [7; 3]);
+            }
+        }
+        let mut invalid = RleV2Decoder::<i16, _, SignedEncoding>::new(Cursor::new([
+            0x7e, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]));
+        assert!(invalid.skip(1).is_err());
+    }
+
+    #[test]
+    fn selected_and_decoded_delta_runs_preserve_the_full_signed_domain() {
+        // A decreasing interval can start with -2^63. Taking its signed
+        // absolute value would overflow even when the result fits.
+        let mut fixed = BytesMut::new();
+        write_fixed_delta::<i64, SignedEncoding>(&mut fixed, 0, i64::MIN, 0);
+        let mut varying = BytesMut::new();
+        write_varying_delta::<i64, SignedEncoding>(&mut varying, 1, i64::MIN, 1, &[1]);
+        for (bytes, expected) in [
+            (&fixed[..], &[0, i64::MIN][..]),
+            (&varying[..], &[1, i64::MIN + 1, i64::MIN][..]),
+        ] {
+            test_helper::<SignedEncoding>(bytes, expected);
+            let mut reader = RleV2Decoder::<i64, _, SignedEncoding>::new(bytes);
+            reader.skip(expected.len() - 1).unwrap();
+            let mut last = [0];
+            reader.decode(&mut last).unwrap();
+            assert_eq!(last, [i64::MIN]);
+        }
+    }
+
+    #[test]
+    fn selected_and_decoded_delta_steps_are_unsigned_magnitudes() {
+        // The third step exceeds i64::MAX but leaves the running value in range.
+        let mut bytes = BytesMut::new();
+        write_varying_delta::<i64, SignedEncoding>(&mut bytes, i64::MIN, 1, i64::MAX, &[-2]);
+        test_helper::<SignedEncoding>(&bytes, &[i64::MIN, i64::MIN + 1, i64::MAX]);
+        let mut reader = RleV2Decoder::<i64, _, SignedEncoding>::new(&bytes[..]);
+        reader.skip(3).unwrap();
+    }
+
+    #[test]
+    fn selected_and_decoded_decreasing_steps_span_the_destination_or_fail() {
+        let mut bytes = BytesMut::new();
+        write_varying_delta::<i64, SignedEncoding>(&mut bytes, i64::MAX, -1, i64::MAX, &[-2]);
+        test_helper::<SignedEncoding>(&bytes, &[i64::MAX, i64::MAX - 1, i64::MIN]);
+        let mut selected = RleV2Decoder::<i64, _, SignedEncoding>::new(&bytes[..]);
+        selected.skip(2).unwrap();
+        let mut last = [0];
+        selected.decode(&mut last).unwrap();
+        assert_eq!(last, [i64::MIN]);
+
+        let mut invalid = BytesMut::new();
+        write_varying_delta::<i64, SignedEncoding>(&mut invalid, 0, 1, i64::MAX, &[-1]);
+        reject_entire_run(&invalid);
+        let mut underflow = BytesMut::new();
+        write_fixed_delta::<i64, SignedEncoding>(&mut underflow, 0, i64::MIN, 1);
+        reject_entire_run(&underflow);
+    }
+
+    fn reject_entire_run(data: &[u8]) {
+        let mut ordinary = RleV2Decoder::<i64, _, SignedEncoding>::new(data);
+        let mut selected = RleV2Decoder::<i64, _, SignedEncoding>::new(data);
+        let error = ordinary.decode(&mut [0]).unwrap_err();
+        assert_eq!(error.to_string(), selected.skip(1).unwrap_err().to_string());
+    }
+
+    #[test]
+    fn selected_and_decoded_variable_delta_require_two_initial_positions() {
+        reject_entire_run(&[0xc2, 0, 0, 2]);
+    }
+
+    #[test]
+    fn selected_and_decoded_patch_lists_require_complete_in_range_coordinates() {
+        // One reduced value, then no patch, an unfinished gap, an out-of-range
+        // index, two patches at one position or a trailing unfinished gap.
+        for data in [
+            &[0x80, 0, 0, 0, 0, 0][..],
+            &[0x80, 0, 0, 0xe1, 0, 0, 0xff, 0],
+            &[0x80, 0, 0, 1, 0, 0, 0xc0],
+            &[0x80, 0, 0, 2, 0, 0, 0x50],
+            &[0x80, 0, 0, 0xe2, 0, 0, 0x00, 0xff, 0x80],
+        ] {
+            reject_entire_run(data);
+        }
+    }
+
+    #[test]
+    fn selected_and_decoded_delta_reject_excess_bits_in_the_final_varint_byte() {
+        // The tenth byte of an i64 varint has only one available bit.
+        let mut data = vec![0xc0, 1, 0];
+        data.extend_from_slice(&[0x80; 9]);
+        data.push(2);
+        reject_entire_run(&data);
+    }
+
+    #[test]
+    fn selected_and_decoded_extreme_negative_base_roundtrips() {
+        let values = [i64::MIN, i64::MIN + 2, i64::MIN + 1, i64::MIN + 3];
+        assert_eq!(
+            roundtrip_helper::<_, SignedEncoding>(&values).unwrap(),
+            values
+        );
     }
 
     #[test]

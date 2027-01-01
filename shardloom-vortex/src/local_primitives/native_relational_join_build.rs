@@ -133,8 +133,7 @@ impl Join<'_> {
         };
         if let Some(keys) = keys {
             self.index.seal_join(keys, context.cancellation())?;
-            self.build_finished = true;
-            Ok(())
+            self.complete_build(context)
         } else {
             self.hash_from(0, context)
         }

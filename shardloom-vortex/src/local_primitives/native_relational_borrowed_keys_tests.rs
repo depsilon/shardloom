@@ -231,6 +231,10 @@ fn direct_join_aggregate_borrowed_dictionary_keeps_cross_codebook_value_identity
                     assert!(actual.equals_at(row, &reference, row, true)?);
                     assert!(actual.equals_at(row, &other, row, true)?);
                 }
+                // Code zero denotes different values in the two dictionaries.
+                // Equal codes cannot establish logical equality across owners.
+                assert!(!actual.equals_at(0, &other, 1, true)?);
+                assert!(!other.equals_at(1, &actual, 0, true)?);
                 let wrapped = ChunkedArray::try_new(vec![first.clone()], first.dtype().clone())
                     .unwrap()
                     .into_array();

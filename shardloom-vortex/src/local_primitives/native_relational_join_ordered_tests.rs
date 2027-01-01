@@ -210,6 +210,11 @@ fn ordered_marks_check_interior_and_cancel_before_publication() {
         let (mut join, parts) = assemble(&right, &[256, 512], &binding, context)?;
         token.cancel();
         let result = join.finish_build_ranges(parts, context);
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            assert_eq!(work.counts.sealed_builds, 0);
+            assert_eq!(work.counts.retained_build_rows, 0);
+        })?;
         assert_eq!(join.index.unique_rows(), 0);
         result
     });

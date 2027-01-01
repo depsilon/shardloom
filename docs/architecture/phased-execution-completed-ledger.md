@@ -23,6 +23,50 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, integrated parity 4E
+
+The [decision record](universal-physical-execution-parity-2027-01-01.md#4e-integrated-decision)
+closes the Series 4 implementation checklist for architectural review.
+On `41bd2d2fe` the ordinary and diagnostic wheels each passed 392
+independent checks. On every input Q03, Q10 and Q18 delivered 25,298,
+93,253 and 336 direct contributions respectively. Gathered dictionary
+keys and repeated selected decimal keys now reach the same native
+consumer. Both serial and parallel construction record each successfully
+sealed build once. All four readers reported 59 seals across 22 shapes.
+
+The [integrated record](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-execution)
+preserves per-operation counts, remaining validation differences, the
+asymmetric public matrix, owner checks and verification receipts.
+[Provider limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established)
+separate physical reader capabilities from test-only contracts.
+
+The [isolated G246 comparison](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
+passed all 444 answer checks. Its Parquet workflow increased by 115.631 ms
+against G223. The decision is `drop`. G223 remains the accepted performance
+reference and G245 retains its own disposition. No CPU profiling or
+additional comparison ran.
+
+### January 1, 2027 — item 20, execution lifecycle 4D
+
+The [lifecycle checks](universal-physical-execution-parity-2027-01-01.md#4d-scan-and-lifecycle-review)
+cover 28 completed direct scans and operator controls. The writer now
+returns excess conversion credit without releasing buffered rows or
+footer state. All 135 output files reopened under the three grants.
+Seven complete-reader forms rejected cancellation and generation changes
+before publication and released their owners. Typed delivery retains the
+two-credit contract. No performance decision was made.
+
+### January 1, 2027 — item 20, physical reader parity 4C
+
+The [ranked controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+verify full projections, region reads and selected positions. A previously
+declined short prefix now uses its physical positions. Held ORC stripes
+can supply priced projections and checked integer gaps. Independent IPC
+key windows exercise the shared source and certificate in tests only.
+The 224 ORC provider tests and 67 focused engine controls include malformed
+runs, cancellation, generation replacement, denied credit and fresh execution.
+These changes carry no performance disposition.
+
 ### January 1, 2027 — item 20, physical execution parity 4A and 4B
 
 Integrated the [bounded segment and consumer changes](universal-physical-execution-parity-2027-01-01.md#4a-and-4b-execution-evidence).

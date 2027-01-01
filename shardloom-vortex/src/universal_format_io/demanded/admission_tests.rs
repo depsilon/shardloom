@@ -13,6 +13,136 @@ fn csv_ids(mut discovery: TextDiscovery) -> Result<Arc<TextSource>> {
     discovery.admit(records, None, None, &["id".to_string()], None)
 }
 
+#[cfg(feature = "vortex-write")]
+fn write_publication_source(path: &Path, input: &str) {
+    match input {
+        "csv" | "tsv" => fs::write(path, b"id\n-7\n9\n").unwrap(),
+        "stream" => {
+            let batch = RecordBatch::try_from_iter([(
+                "id",
+                Arc::new(Int64Array::from(vec![-7, 9])) as arrow_array::ArrayRef,
+            )])
+            .unwrap();
+            let mut writer = arrow_ipc::writer::StreamWriter::try_new(
+                fs::File::create(path).unwrap(),
+                &batch.schema(),
+            )
+            .unwrap();
+            writer.write(&batch).unwrap();
+            writer.finish().unwrap();
+        }
+        _ => Fixture::write(
+            path,
+            input,
+            &["id".into(), "value".into()],
+            &int_rows(-7, 9),
+        ),
+    }
+}
+
+/// Complete ingestion keeps the original physical generation through the
+/// separate publication call, including a stream whose reader already ended.
+#[cfg(feature = "vortex-write")]
+#[test]
+fn complete_ingest_receipt_rejects_replaced_inputs_and_cancelled_publication() {
+    use crate::{
+        VortexPreparedOlapStateWriteRequest, VortexPreparedStateColumnarStreamWriteRequest,
+        write_flat_columnar_vortex_prepared_state_streaming_with_receipt,
+        write_vortex_prepared_olap_state_bundle_with_receipt,
+    };
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources, FloatPolicy};
+
+    for input in [
+        "parquet",
+        "orc",
+        "avro",
+        "arrow-ipc",
+        "stream",
+        "csv",
+        "tsv",
+    ] {
+        let fixture = Fixture::new();
+        let path = fixture.0.join(input);
+        let format = if input == "stream" {
+            "arrow-ipc"
+        } else {
+            input
+        };
+        write_publication_source(&path, input);
+        let pool = LiveMemoryPool::new(64 << 20).unwrap();
+        for state in ["replaced", "cancelled", "fresh"] {
+            let token = CancellationToken::default();
+            let local = if matches!(input, "csv" | "tsv") {
+                LocalColumnarSource::admit_text_discovery(
+                    &path, format, true, &pool, &token, csv_ids,
+                )
+            } else {
+                LocalColumnarSource::admit_complete(&path, format, true, &pool, &token)
+            }
+            .unwrap();
+            let source = local
+                .complete_ingest_stream_with_parallelism(None, 2, &pool, &token)
+                .unwrap();
+            let identity = Arc::downgrade(&source.source_identities[0]);
+            let target = fixture.0.join(format!("{state}.vortex"));
+            let resources =
+                ExecutionResources::from_bytes(64 << 20, 2, ExecutionResourceOrigin::ExecutionCall)
+                    .unwrap();
+            let request =
+                VortexPreparedStateColumnarStreamWriteRequest::new(&target, source, resources)
+                    .shared_native_memory_pool(pool.clone());
+            let (report, receipt) =
+                write_flat_columnar_vortex_prepared_state_streaming_with_receipt(
+                    request,
+                    &token,
+                    FloatPolicy::Strict,
+                )
+                .unwrap();
+            assert_eq!(report.reopen_row_count, 2);
+            let publication = VortexPreparedOlapStateWriteRequest::new_local(
+                "test-source",
+                "sha256:source-state",
+                format,
+                &local.content_fingerprints()[0],
+                local.source_byte_size().unwrap(),
+                "sha256:schema",
+                2,
+                &target,
+                &target,
+            )
+            .unwrap();
+            drop(local);
+            assert!(identity.upgrade().is_some(), "{input} lost the generation");
+            if state == "replaced" {
+                let copy = fixture.0.join("same-bytes");
+                fs::copy(&path, &copy).unwrap();
+                fs::rename(copy, &path).unwrap();
+            } else if state == "cancelled" {
+                token.cancel();
+            }
+            let result =
+                write_vortex_prepared_olap_state_bundle_with_receipt(publication, receipt.unwrap());
+            if state == "fresh" {
+                let ready = result.unwrap();
+                assert_eq!(ready.status, "prepared_olap_state_ready");
+                assert_eq!(ready.prepared_artifact_digest, report.artifact_digest);
+                assert_eq!(ready.artifact_fingerprint_payload_bytes_read, Some(0));
+                assert!(!ready.fallback_attempted && !ready.external_engine_invoked);
+            } else {
+                let error = result.unwrap_err().to_string();
+                let reason = if state == "cancelled" {
+                    "cancel"
+                } else {
+                    "prepared source changed"
+                };
+                assert!(error.contains(reason), "{input} {state}: {error}");
+            }
+            assert!(identity.upgrade().is_none(), "{input} {state}");
+            assert_eq!(pool.snapshot().reserved_bytes, 0, "{input} {state}");
+        }
+    }
+}
+
 #[test]
 fn text_inventory_accounts_each_stage_and_replays_on_the_same_generation() {
     let fixture = Fixture::new();

@@ -91,9 +91,25 @@ pub(in crate::local_primitives) fn expose_dictionary_codes(
 
 /// A checked sequence describes every label without decoding the label
 /// array or inferring anything about which labels are referenced.
-fn integer_labels(values: &ArrayRef, rows: usize) -> Result<bool> {
+fn integer_labels(values: &ArrayRef) -> Result<bool> {
+    use vortex::array::arrays::{Chunked, chunked::ChunkedArrayExt as _};
     use vortex::encodings::sequence::{Sequence, SequenceData};
 
+    // Vortex forwards a take on one complete chunk to that child. A
+    // multi-child take can build sort and scatter state outside this bound.
+    let chunks = values.as_opt::<Chunked>();
+    let values = if let Some(chunks) = &chunks {
+        if chunks.nchunks() != 1
+            || chunks.chunk_offset_values() != [0, values.len()]
+            || chunks.chunk(0).len() != values.len()
+            || chunks.chunk(0).dtype() != values.dtype()
+        {
+            return Ok(false);
+        }
+        chunks.chunk(0)
+    } else {
+        values
+    };
     if let Some(sequence) = values.as_opt::<Sequence>() {
         return Ok(sequence.data().ptype() == values.dtype().as_ptype()
             && SequenceData::validate(
@@ -104,7 +120,34 @@ fn integer_labels(values: &ArrayRef, rows: usize) -> Result<bool> {
             )
             .is_ok());
     }
-    Ok(values.is::<Primitive>() && super::complete_leaf(values, rows)?)
+    Ok(values.is::<Primitive>() && super::complete_leaf(values, values.len())?)
+}
+
+/// A required primitive code stream can lend every ordinal in order,
+/// including repeats. A partial visit cannot publish a selected key.
+pub(in crate::local_primitives) fn visit_required_codes(
+    codes: &ArrayRef,
+    rows: usize,
+    domain: usize,
+    context: &NativeExecutionContext<'_>,
+    visit: impl FnMut(usize) -> Result<()>,
+) -> Result<bool> {
+    if super::super::super::resident_codes(codes, rows).is_none() {
+        return Ok(false);
+    }
+    match codes::visit(
+        codes,
+        &vortex::array::validity::Validity::NonNullable,
+        Rows::All(rows),
+        domain,
+        context,
+        visit,
+    ) {
+        // Speculative validation may encounter an unreferenced bad code.
+        // Leave the original selected path in charge of any diagnostic.
+        Err(shardloom_core::ShardLoomError::InvalidOperation(_)) => Ok(false),
+        result => result,
+    }
 }
 
 /// A repeated match can use one numeric owner when a small dictionary
@@ -124,26 +167,20 @@ pub(in crate::local_primitives) fn integer_dictionary_scratch(
         || codes.len() != array.len()
         || codes.len() > 8 * vortex::encodings::fastlanes::FL_CHUNK_SIZE
         || values.is_empty()
-        || values.len() > array.len()
+        || values.len() > 8 * vortex::encodings::fastlanes::FL_CHUNK_SIZE
         || values
             .dtype()
             .union_nullability(codes.dtype().nullability())
             != *array.dtype()
-        || !integer_labels(values, array.len())?
+        || !integer_labels(values)?
         || !(codes.is::<Primitive>() || codes.is::<BitPacked>())
     {
         return Ok(None);
     }
     let validity = codes.validity().map_err(vortex_error)?;
-    match codes::collect(
-        codes,
-        &validity,
-        Rows::All(codes.len()),
-        values.len(),
-        context,
-    ) {
-        Ok(Some(_)) => {}
-        Ok(None) | Err(shardloom_core::ShardLoomError::InvalidOperation(_)) => return Ok(None),
+    match codes::in_bounds(codes, &validity, values.len(), context) {
+        Ok(true) => {}
+        Ok(false) | Err(shardloom_core::ShardLoomError::InvalidOperation(_)) => return Ok(None),
         Err(error) => return Err(error),
     }
     // Host primitives are already retained. Other approved operands can

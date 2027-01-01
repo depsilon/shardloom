@@ -4,8 +4,8 @@
 
 use super::super::{native_local_selection::Take, native_relational_matches::ProbeRows};
 use super::{
-    Join, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, SourceRow, Spec, Table,
-    failed,
+    Coverage, Join, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, SourceRow, Spec,
+    Table, failed,
 };
 
 pub(in crate::local_primitives) enum BuildRows<'a> {
@@ -272,19 +272,74 @@ impl Join<'_> {
         if !self.supplies_positions() || batch_rows == 0 {
             return Err(failed("exact join position contract is absent"));
         }
+        #[cfg(feature = "native-plan-observation")]
+        if self.spec.short_circuit() {
+            context.observe_physical(|work| {
+                let total = &mut work.counts.position_membership_probes;
+                *total = total.saturating_add(left.len() as u64);
+            })?;
+        }
         let mut parents = ReservedVec::new(context.memory())?;
         parents.reserve(batch_rows)?;
         let mut right = BuildBuffer::new(&self.spec, batch_rows, context)?;
-        let emit = |parents: &mut Vec<usize>,
-                    right: &mut BuildBuffer,
-                    position,
-                    ordinal,
-                    consume: &mut MatchConsumer<'_>| {
+        // An earlier join may lend its original probe batch. A later
+        // matched frame cannot stand in for the hidden fields of that batch.
+        let physical = match self.coverage {
+            Some(Coverage::Possible(_) | Coverage::Paired(_)) => Some(
+                &left
+                    .key_batch()
+                    .ok_or_else(|| failed("restricted join requires its original probe batch"))?
+                    .array,
+            ),
+            _ => None,
+        };
+        let mut selection = match physical {
+            Some(array) => self.paired_probe(array, context)?,
+            None => None,
+        };
+        let flush =
+            |parents: &mut Vec<usize>, right: &mut BuildBuffer, consume: &mut MatchConsumer<'_>| {
+                if let (Some(array), BuildBuffer::Exact(build)) = (physical, &mut *right) {
+                    #[cfg(feature = "native-plan-observation")]
+                    let before = parents.len();
+                    self.select_positions(array, parents, &mut build.values, Some, context)?;
+                    #[cfg(feature = "native-plan-observation")]
+                    if before != 0 && matches!(self.coverage, Some(Coverage::Possible(_))) {
+                        context.observe_physical(|work| {
+                            let counts = &mut work.counts;
+                            counts.position_restriction_inputs = counts
+                                .position_restriction_inputs
+                                .saturating_add(before as u64);
+                            counts.position_restriction_rows = counts
+                                .position_restriction_rows
+                                .saturating_add(parents.len() as u64);
+                        })?;
+                    }
+                }
+                #[cfg(feature = "native-plan-observation")]
+                if self.spec.short_circuit() && !parents.is_empty() {
+                    context.observe_physical(|work| {
+                        let total = &mut work.counts.position_membership_rows;
+                        *total = total.saturating_add(parents.len() as u64);
+                    })?;
+                }
+                right.flush(parents, self.right.rows(), context, consume)
+            };
+        let mut emit = |parents: &mut Vec<usize>,
+                        right: &mut BuildBuffer,
+                        position,
+                        ordinal,
+                        consume: &mut MatchConsumer<'_>| {
+            if let Some(filter) = &mut selection
+                && !filter.possible(position, ordinal, context)?
+            {
+                return Ok(());
+            }
             self.mark_accepted(ordinal);
             right.push(ordinal, self.right.rows())?;
             parents.push(position);
             if parents.len() == batch_rows {
-                right.flush(parents, self.right.rows(), context, consume)?;
+                flush(parents, right, consume)?;
             }
             Ok(())
         };
@@ -297,7 +352,7 @@ impl Join<'_> {
             self.consume_condition(batch, context, batch_rows, &mut |position, ordinal| {
                 emit(&mut parents.values, &mut right, position, ordinal, consume)
             })?;
-            right.flush(&mut parents.values, self.right.rows(), context, consume)?;
+            flush(&mut parents.values, &mut right, consume)?;
             return context.check_cancelled();
         }
         let integer = self.integer.probe(left)?;
@@ -307,9 +362,7 @@ impl Join<'_> {
             batch_rows,
             integer.as_ref(),
             |event| match event {
-                MatchEvent::End => {
-                    right.flush(&mut parents.values, self.right.rows(), context, consume)
-                }
+                MatchEvent::End => flush(&mut parents.values, &mut right, consume),
                 matches => matches.pairs(|position, ordinal| {
                     emit(&mut parents.values, &mut right, position, ordinal, consume)
                 }),

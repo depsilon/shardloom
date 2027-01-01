@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Structural checks for the operator experiments. No query execution."""
+import csv
+from datetime import date
 from pathlib import Path
 import sys
 import unittest
@@ -9,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks" / "traditional_analytics"))
 
 from query_surface.datasets import DatasetSpec, RowGenerator
+from query_surface.parity_join_rows import contribution_rows
 from query_surface.operator_inputs import (
     group_seams, input_facts, inspect, read_manifest, set_seams, source_indices, text_layout, window_runs,
 )
@@ -24,6 +27,111 @@ class OperatorInputTests(unittest.TestCase):
             with patch("query_surface.operator_inputs.read_manifest", return_value=manifest):
                 with self.assertRaisesRegex(ValueError, "request inventory"):
                     inspect(ROOT)
+
+    def test_pre_group_counts_preserve_duplicates_nulls_and_semijoin_membership(self):
+        boundary = date(1995, 3, 15)
+        after = date(1995, 3, 16)
+        start = date(1993, 10, 1)
+        rows = {
+            "nation": [(9,), (9,), (None,)],
+            "customer": [(3, "BUILDING", 9), (3, "AUTO", None), (None, "BUILDING", 9)],
+            "orders": [(1, 3, start), (1, 3, start), (2, 3, date(1994, 1, 1)),
+                       (3, None, start), (None, 3, start)],
+            "lineitem": [(1, after, "R", 300), (1, after, None, 1), (1, boundary, "R", None),
+                         (2, None, "R", 300), (3, after, "R", 301), (None, after, "R", 301)],
+        }
+        with patch("query_surface.parity_join_rows._rows",
+                   side_effect=lambda tables, name, *_: iter(tables[name])):
+            # Order 1 has two order rows. The semi-join retains all three
+            # lines once per matching order and customer, including the NULL.
+            self.assertEqual(contribution_rows(rows), {"q03": 4, "q10": 8, "q18": 12})
+
+    def test_integrated_execution_records_match_the_observed_and_ordinary_builds(self):
+        root = ROOT / "docs" / "benchmarks" / "evidence" / "physical-parity-2027-01-01"
+
+        def load(name, count):
+            with (root / name).open(newline="") as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual(len(rows), 4 * count)
+            self.assertEqual({r["binding"] for r in rows}, {"10dc77e1b563"})
+            self.assertEqual({r["ordinary_build_binding"] for r in rows}, {"c0dc4c3a2757"})
+            for row in rows:
+                with self.subTest(provider=row["provider"], case=row["control"]):
+                    self.assertEqual(row["ordinary_build_output_rows"], row["output_rows"])
+                    for key in ("ordinary_build_peak", "execution_resource_observed_native_peak_reserved_bytes"):
+                        self.assertGreater(int(row[key]), 0)
+                        self.assertLessEqual(int(row[key]), int(row["memory_grant"]))
+            index = {(r["provider"], r["control"]): r for r in rows}
+            self.assertEqual(len(index), len(rows))
+            controls = {case for _, case in index}
+            self.assertEqual(len(controls), count)
+            self.assertEqual(set(index), {(provider, case) for provider in providers for case in controls})
+            return index
+
+        providers = ("parquet", "vortex", "orc", "ipc")
+        checks = load("integrated.csv", 28)
+        selected = load("selected.csv", 70)
+        analytical = {f"q{number:02}" for number in range(1, 23)}
+        other = {"constrained", "duplicates", "high_groups", "lookup", "wide_sum", "wide_top"}
+        self.assertEqual({case for _, case in checks}, analytical | other)
+        populations = {}
+        contributions = {}
+        changed = set()
+        for (provider, case), work in checks.items():
+            with self.subTest(provider=provider, case=case):
+                for field, origin in (
+                    ("matches", "match_rows"),
+                    ("validated", "validated_cells"),
+                    ("declined", "source_batches_declined"),
+                ):
+                    self.assertEqual(work["ordinary_build_" + field], work["join_direct_aggregate_" + origin])
+                direct = int(work["join_direct_aggregate_aggregate_rows"])
+                self.assertEqual(direct, int(work["ordinary_build_direct"]))
+                ordinary = int(work["counts.ordinary_join_rows"])
+                decisions = sum(int(v) for k, v in work.items()
+                                if k.startswith("projected.") and k != "projected.considered")
+                self.assertEqual(decisions, int(work["projected.considered"]))
+                seals = int(work["counts.sealed_builds"])
+                if seals != int(work["before_fix_sealed_builds"]):
+                    changed.add(case)
+                    self.assertGreater(seals, int(work["before_fix_sealed_builds"]))
+                    self.assertGreater(int(work["counts.retained_build_rows"]),
+                                       int(work["before_fix_retained_build_rows"]))
+                if case in analytical:
+                    values = (direct, ordinary, seals, int(work["counts.aggregate_value_rows"]),
+                              int(work["counts.finalized_groups"]), int(work["output_rows"]))
+                    self.assertEqual(populations.setdefault(case, values), values)
+                self.assertEqual(bool(work["expected_contributions"]), case in {"q03", "q10", "q18"})
+                if work["expected_contributions"]:
+                    count = int(work["expected_contributions"])
+                    self.assertEqual(count, contributions.setdefault(case, count))
+                    self.assertEqual((direct, ordinary), (count, 0))
+                    self.assertFalse(any(v for k, v in work.items() if k.startswith("stage_")))
+                    self.assertEqual(work["projected.admitted"], "1")
+                    self.assertGreater(int(work["join_direct_aggregate_source_batches_direct"]), 0)
+                    self.assertEqual(int(work["join_direct_aggregate_source_batches_declined"]), 0)
+                    if case in ("q10", "q18"):
+                        self.assertEqual((int(work["prior_direct"]), int(work["prior_ordinary"])), (0, count))
+        self.assertEqual(set(populations), analytical)
+        self.assertEqual(sum(values[0] for values in populations.values()), 1_409_938)
+        self.assertEqual(sum(values[2] for values in populations.values()), 59)
+        self.assertEqual(changed, {"q02", "q03", "q05", "q10", "q18"})
+        self.assertEqual(contributions, {"q03": 25_298, "q10": 93_253, "q18": 336})
+        for (provider, case), work in selected.items():
+            with self.subTest(provider=provider, case=case):
+                for key in (
+                    "native_source_ranked_sources",
+                    "native_source_ranked_selected_rows",
+                    "native_source_ranked_payload_rows",
+                    "sort_payload_delivered_rows",
+                ):
+                    self.assertEqual(work[key], work["ordinary_build_" + key])
+        for provider in providers:
+            for shape, groups in (("clustered", 1), ("scattered", 7)):
+                wide = selected[provider, f"{shape}_w64_k4_o3"]
+                self.assertEqual(int(wide["output_rows"]), 4)
+                key = "sort_payload_delivered_rows" if provider == "vortex" else "native_source_ranked_payload_rows"
+                self.assertEqual(int(wide[key]), groups * 8192 if provider == "ipc" else 7)
 
     def test_partition_runs_keep_stable_ties_and_late_inversions(self):
         rows = [(None, 1), (3, 2), (None, 1), (None, 5), (3, -2), (None, 0)]

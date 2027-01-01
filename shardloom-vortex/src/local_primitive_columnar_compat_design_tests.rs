@@ -65,7 +65,7 @@ fn write_batches(
             None,
             |_| Ok(()),
         )
-        .unwrap();
+        .unwrap_or_else(|err| panic!("{} after {emitted} batches: {err}", path.display()));
     assert!(!path.exists());
     let completed = staged.publish().unwrap();
     assert_eq!(invoked, 1);
@@ -433,10 +433,34 @@ fn write_without_interner(
                     &mut |_| Ok(()),
                 )
             };
+            if batches.is_empty() {
+                let snapshot = memory.snapshot();
+                let pressure =
+                    memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 8192)?;
+                assert!(
+                    writer
+                        .bind(prepared, None, &mut owner, &mut work)?
+                        .is_none()
+                );
+                drop(pressure);
+                writer.finish()?;
+                // Empty output still needs a positive sizing bound.
+                assert_eq!(rows, 0);
+                assert_eq!(work.native_batches, 0);
+                return Ok(work);
+            }
             let last = if prepared.plan.replay_profile.is_some() || prepared.plan.row_count < 512 {
                 0
             } else {
-                batches.len() - 1
+                let target = prepared.plan.row_count.min(1024);
+                let mut seen = 0;
+                batches
+                    .iter()
+                    .position(|batch| {
+                        seen += batch.len() as u64;
+                        seen >= target
+                    })
+                    .unwrap()
             };
             for fragment in &batches[..last] {
                 emit(fragment, &mut writer, &mut owner, &mut work)?;
@@ -483,11 +507,10 @@ fn inspect_design(
             column.encodings().any(|e| e == Encoding::BYTE_STREAM_SPLIT),
         )
     };
-    let first = groups[0]
-        .columns()
-        .iter()
-        .map(encodings)
-        .collect::<Vec<_>>();
+    assert_eq!(groups.is_empty(), rows == 0);
+    let first = groups.first().map_or_else(Vec::new, |group| {
+        group.columns().iter().map(encodings).collect::<Vec<_>>()
+    });
     for group in groups {
         assert_eq!(
             group.columns().iter().map(encodings).collect::<Vec<_>>(),
@@ -500,13 +523,35 @@ fn inspect_design(
         .unwrap()
         .collect::<std::result::Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(
-        parts
+    let mut position = 0_i64;
+    for part in &parts {
+        let nested = part
+            .column(5)
+            .as_any()
+            .downcast_ref::<ArrowStructArray>()
+            .unwrap();
+        for (index, column) in part.columns()[..4]
             .iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        rows
-    );
+            .chain([nested.column(0)])
+            .enumerate()
+        {
+            let values = column.as_any().downcast_ref::<Decimal128Array>().unwrap();
+            for (i, value) in values.iter().enumerate() {
+                let row = position + i64::try_from(i).unwrap();
+                assert_eq!(value, prices(row, index != 1).map(i128::from));
+            }
+        }
+        let flags = part
+            .column(4)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap();
+        for value in flags {
+            assert_eq!(value, Some(position % 2 == 0));
+            position += 1;
+        }
+    }
+    assert_eq!(usize::try_from(position).unwrap(), rows);
     (first, parts)
 }
 
@@ -515,13 +560,32 @@ fn inspect_design(
 fn parquet_design_uses_identical_encodings_for_whole_and_fragmented_intervals() {
     use crate::writer_physical::{Observation, ReplaySamples};
     let fixture = Fixture::new();
-    for rows in [511, 512, 600, 639, 640, 1023, 1024, 1025] {
-        let input = batch(rows, true);
-        let fragments = [0, 31, 115, 254, 478, 501, 743, 1025]
-            .windows(2)
-            .filter(|pair| pair[0] < rows)
-            .map(|pair| input.slice(pair[0]..pair[1].min(rows)).unwrap())
-            .collect::<Vec<_>>();
+    for rows in [
+        0, 1, 127, 128, 255, 256, 511, 512, 600, 639, 640, 1023, 1024, 1025, 16_385,
+    ] {
+        let input = batch(rows.max(1), true);
+        // The prefix fits in one legal delivery, independently of how
+        // many bounded batches the rest of the result needs.
+        let windows = |edges: &[usize]| {
+            let mut start = 0;
+            let mut batches = Vec::new();
+            for end in edges.iter().copied().chain(
+                (1025..rows)
+                    .step_by(STREAMING_COMPAT_BATCH_ROWS)
+                    .map(|at| at + STREAMING_COMPAT_BATCH_ROWS),
+            ) {
+                if start >= rows {
+                    break;
+                }
+                let end = end.min(rows);
+                batches.push(input.slice(start..end).unwrap());
+                start = end;
+            }
+            assert_eq!(start, rows);
+            batches
+        };
+        let whole = windows(&[1025]);
+        let fragments = windows(&[31, 115, 254, 478, 501, 743, 1025]);
         for (name, budget) in [("full", 32 << 20), ("partial", 5 << 19), ("none", 3 << 20)] {
             let mut prepared = prepare_output(&input, rows as u64, budget);
             let session = prepared.plan.session.clone();
@@ -534,7 +598,7 @@ fn parquet_design_uses_identical_encodings_for_whole_and_fragmented_intervals() 
             } else {
                 write_batches
             };
-            let direct = write(&prepared, &direct_path, std::slice::from_ref(&input));
+            let direct = write(&prepared, &direct_path, &whole);
             let fragmented_path = fixture.0.join(format!("fragmented-{rows}-{name}.parquet"));
             {
                 let fragmented = write(&prepared, &fragmented_path, &fragments);
@@ -557,9 +621,9 @@ fn parquet_design_uses_identical_encodings_for_whole_and_fragmented_intervals() 
                     }
                     sample.finish(rows as u64, ctx)
                 })
-                .unwrap()
                 .unwrap();
-            prepared.plan.replay_profile = Some(profile);
+            assert_eq!(profile.is_some(), rows >= 64);
+            prepared.plan.replay_profile = profile;
             let replay = write(&prepared, &replay_path, &fragments);
             assert_eq!(
                 direct.parquet_byte_stream_split_columns,

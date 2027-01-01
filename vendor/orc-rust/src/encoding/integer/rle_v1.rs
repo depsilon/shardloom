@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for checked whole-run advancement.
 
 //! Handling decoding of Integer Run Length Encoded V1 data in ORC files
 
@@ -196,8 +198,13 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV1Decoder<N, R, S> 
                 Some(EncodingType::Run { length, delta }) => {
                     // Check if within skip range
                     if length <= remaining {
-                        // Skip entire run, only read base value without computing sequence
-                        read_varint_zigzagged::<N, _, S>(&mut self.reader)?;
+                        // Runs are monotone and at most 130 elements long.
+                        // The endpoint proves every skipped value fits N.
+                        let base = read_varint_zigzagged::<N, _, S>(&mut self.reader)?;
+                        base.add_i64(i64::from(delta) * (length - 1) as i64)
+                            .context(OutOfSpecSnafu {
+                                msg: "over/underflow when decoding patched base integer",
+                            })?;
                         remaining -= length;
                     } else {
                         // Run exceeds remaining count, decode to buffer then skip from buffer
@@ -463,6 +470,34 @@ mod tests {
         ];
         test_helper(&original, &encoded);
         Ok(())
+    }
+
+    #[test]
+    fn skipping_a_complete_run_proves_the_same_integer_domain_as_decoding() {
+        use crate::encoding::integer::SignedEncoding;
+
+        for (base, delta, valid) in [
+            (i16::MAX, 1_i8, false),
+            (i16::MIN, -1, false),
+            (i16::MAX - 2, 1, true),
+            (i16::MIN + 256, i8::MIN, true),
+            (i16::MIN + 255, i8::MIN, false),
+        ] {
+            let mut run = BytesMut::new();
+            run.extend_from_slice(&[0, delta as u8]);
+            write_varint_zigzagged::<_, SignedEncoding>(&mut run, base);
+            let decoder = || RleV1Decoder::<i16, _, SignedEncoding>::new(Cursor::new(&run));
+            let decoded = decoder().decode(&mut [0; 3]);
+            let skipped = decoder().skip(3);
+            assert_eq!(decoded.is_ok(), valid);
+            assert_eq!(skipped.is_ok(), valid, "base={base} delta={delta}");
+            if !valid {
+                assert_eq!(
+                    skipped.unwrap_err().to_string(),
+                    decoded.unwrap_err().to_string()
+                );
+            }
+        }
     }
 
     #[test]

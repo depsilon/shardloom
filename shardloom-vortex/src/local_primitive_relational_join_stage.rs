@@ -181,6 +181,9 @@ impl Execution<'_, '_, '_> {
                 spec,
                 &sealed.filters,
             );
+            #[cfg(feature = "native-plan-observation")]
+            self.context
+                .observe_physical(|work| work.mapped_filters(mapped.bindings))?;
             earlier.filters.extend(mapped.into_proven_probes());
         }
         Ok((sealed, earlier))
@@ -292,6 +295,10 @@ impl Execution<'_, '_, '_> {
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
         let (build_input, deferred, mut filters) =
             self.bind_input(&mut join, left, right, spec, consumer)?;
+        #[cfg(feature = "native-plan-observation")]
+        if filters.bindings.considered != 0 {
+            context.observe_physical(|work| work.mapped_filters(filters.bindings))?;
+        }
         let can_capture = restriction.is_none()
             && parameter.is_none()
             && matches!(consumer, Consumer::Rows { pair: None, .. });

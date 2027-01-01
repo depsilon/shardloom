@@ -2,15 +2,16 @@
 //! Neither an offset nor a successful prior lookup certifies any other row.
 
 use super::{
-    ArrayRef, BitPacked, Constant, ExecutionCtx, FSST, FSSTArray, FoR, Primitive, PrimitiveArray,
-    Slice, VortexResult, decode_integer, integer_workspace, size_overflow, visit_code_row,
-    vortex_ensure, vortex_err,
+    ArrayRef, BitPacked, Constant, Dict, ExecutionCtx, FSST, FSSTArray, FoR, Primitive,
+    PrimitiveArray, Slice, VortexResult, decode_integer, integer_workspace, size_overflow,
+    visit_code_row, vortex_ensure, vortex_err,
 };
 use crate::owned_buffers::has_headroom;
-use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
+use crate::resident_session::NativeExecutionContext;
+use shardloom_exec::live_memory::MemoryLease;
 use vortex::{
     array::{
-        dtype::{DType, Nullability, PType},
+        dtype::{DType, Nullability},
         match_each_integer_ptype,
     },
     buffer::BufferMut,
@@ -42,6 +43,7 @@ fn metadata_bytes(input: &ArrayRef) -> Option<u64> {
             || input.is::<Constant>()
             || input.is::<BitPacked>()
             || input.is::<FoR>()
+            || input.is::<Dict>()
             || input.is::<Slice>())
     {
         return None;
@@ -69,9 +71,11 @@ impl Prepared {
     pub(crate) fn bind(
         array: &ArrayRef,
         ctx: &mut ExecutionCtx,
-        memory: &LiveMemoryPool,
+        context: &NativeExecutionContext<'_>,
         participants: usize,
     ) -> shardloom_core::Result<Option<Box<Self>>> {
+        context.check_cancelled()?;
+        let memory = context.memory();
         if !Self::supports(array)
             || !array.is_host()
             || !array.validity().is_ok_and(|v| v.definitely_no_nulls())
@@ -97,12 +101,7 @@ impl Prepared {
                 .checked_add(metadata_bytes(lengths)?)?;
             if let Some(a) = &tokens {
                 let table = a.dict_offsets();
-                if table.len() > 65_537
-                    || !matches!(
-                        a.codes().dtype(),
-                        DType::Primitive(PType::U16, Nullability::NonNullable)
-                    )
-                {
+                if table.len() > 65_537 {
                     return None;
                 }
                 bytes = bytes
@@ -122,14 +121,14 @@ impl Prepared {
             return Ok(None);
         };
         let bind = || -> VortexResult<Self> {
-            let offsets = decode_integer(offsets, ctx, 0)?;
-            let lengths = decode_integer(lengths, ctx, 0)?;
+            let offsets = decode_integer(offsets, ctx, 0, Some(context.cancellation()))?;
+            let lengths = decode_integer(lengths, ctx, 0, Some(context.cancellation()))?;
             let encoding = if let Some(a) = fsst {
                 Encoding::Symbols(a.into_owned())
             } else {
                 let a = tokens.expect("admitted token array");
-                let codes = decode_integer(a.codes(), ctx, 0)?;
-                let table = decode_integer(a.dict_offsets(), ctx, 0)?;
+                let codes = decode_integer(a.codes(), ctx, 0, Some(context.cancellation()))?;
+                let table = decode_integer(a.dict_offsets(), ctx, 0, Some(context.cancellation()))?;
                 let mut widened = BufferMut::<u32>::with_capacity(table.len());
                 match_each_integer_ptype!(table.ptype(), |P| {
                     for &value in table.as_slice::<P>() {
@@ -152,7 +151,9 @@ impl Prepared {
         };
         // Optional metadata cannot reject a row outside the requested set.
         // On an unproved layout the original native take remains authoritative.
-        let Ok(prepared) = bind() else {
+        let prepared = bind();
+        context.check_cancelled()?;
+        let Ok(prepared) = prepared else {
             return Ok(None);
         };
         Ok(Some(Box::new(prepared)))
@@ -229,13 +230,19 @@ impl Prepared {
             }
             Encoding::Tokens { dictionary, codes } => {
                 let dict = dictionary.as_view();
-                for &code in &codes.as_slice::<u16>()[range] {
-                    vortex_ensure!(
-                        usize::from(code) < dict.num_tokens(),
-                        "selected text code exceeds dictionary"
-                    );
-                    append(dict.token(code))?;
-                }
+                // OnPair may narrow the integer storage of its tokens.
+                // Keep the admitted width and check only referenced codes.
+                match_each_integer_ptype!(codes.ptype(), |P| {
+                    for &code in &codes.as_slice::<P>()[range] {
+                        let code = u16::try_from(i128::from(code))
+                            .map_err(|_| vortex_err!("invalid selected text token"))?;
+                        vortex_ensure!(
+                            usize::from(code) < dict.num_tokens(),
+                            "selected text code exceeds dictionary"
+                        );
+                        append(dict.token(code))?;
+                    }
+                });
             }
         }
         vortex_ensure!(

@@ -126,6 +126,198 @@ fn onpair_runs_only_prove_admitted_coordinates_and_keep_mixed_ordinals() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+#[test]
+fn carried_domains_check_the_physical_width_of_token_codes() {
+    use crate::local_primitives::native_relational_keys::Cell;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut table = b"ab".to_vec();
+            table.resize(18, 0);
+            for (codes, valid_first) in [
+                (PrimitiveArray::from_iter([0_u8, 1, 0]).into_array(), true),
+                (PrimitiveArray::from_iter([0_u16, 1, 0]).into_array(), true),
+                // Invalid discarded tokens do not invalidate this selection.
+                (
+                    PrimitiveArray::from_iter([-1_i32, 1, 0]).into_array(),
+                    false,
+                ),
+                (
+                    PrimitiveArray::from_iter([65536_u32, 1, 0]).into_array(),
+                    false,
+                ),
+            ] {
+                let strings = onpair(
+                    table.clone(),
+                    &[0, 1, 2],
+                    codes,
+                    &[0, 1, 2, 3],
+                    ConstantArray::new(1_u8, 3).into_array(),
+                );
+                let first = PrimitiveArray::from_iter([0_u16]).into_array();
+                let mut referenced = source(&[record(strings.take(first).unwrap())], ctx)?;
+                assert_eq!(referenced.carry_key(0, 1, ctx)?, valid_first);
+                let take = PrimitiveArray::from_iter([1_u16, 2, 1]).into_array();
+                let mut build = source(&[record(strings.take(take).unwrap())], ctx)?;
+                assert!(build.carry_key(0, 3, ctx)?);
+                for (i, expected) in [b"b", b"a", b"b"].into_iter().enumerate() {
+                    let (key, row) = build.validated(0, 3).unwrap().locate(i)?;
+                    let Cell::Utf8(value) = key.cell(row)? else {
+                        panic!("narrow token changed type")
+                    };
+                    assert_eq!(value.as_slice(), expected);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn carried_domains_check_encoded_token_indices_before_gathering_text() {
+    use crate::local_primitives::native_relational_keys::Cell;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut execution = ctx.native_session().create_execution_ctx();
+            let mut table = b"01".to_vec();
+            table.resize(18, 0);
+            for last in [2_u16, 0] {
+                // This is the integer dictionary of the token stream. Its
+                // positions and the outer string selection are independent.
+                let raw = PrimitiveArray::from_iter(
+                    (0..12288_u16).map(|i| if i == 12287 { last } else { i % 2 }),
+                )
+                .into_array();
+                let indices = BitPackedData::encode(&raw, 2, &mut execution)
+                    .unwrap()
+                    .into_array();
+                let codes = PrimitiveArray::from_iter([1_u16, 0])
+                    .into_array()
+                    .take(indices)
+                    .unwrap();
+                let offsets = (0..=12288_u16).collect::<Vec<_>>();
+                let strings = onpair(
+                    table.clone(),
+                    &[0, 1, 2],
+                    codes,
+                    &offsets,
+                    ConstantArray::new(1_u8, 12288).into_array(),
+                );
+                let take = PrimitiveArray::from_iter([2_u16, 1, 2, 12287]).into_array();
+                let mut build = source(&[record(strings.take(take).unwrap())], ctx)?;
+                let before = ctx.memory().snapshot().reserved_bytes;
+                assert_eq!(build.carry_key(0, 4, ctx)?, last == 0);
+                if last == 0 {
+                    for (i, expected) in [b"1", b"0", b"1", b"1"].into_iter().enumerate() {
+                        let (key, row) = build.validated(0, 4).unwrap().locate(i)?;
+                        let Cell::Utf8(value) = key.cell(row)? else {
+                            panic!("encoded token changed type")
+                        };
+                        assert_eq!(value.as_slice(), expected);
+                    }
+                } else {
+                    assert!(build.validated(0, 4).is_none());
+                    assert!(build.column(0)?.selected().is_some());
+                    assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn carried_domains_bind_only_selected_token_or_symbol_strings() {
+    use crate::local_primitives::native_relational_keys::Cell;
+    use vortex::array::arrays::SliceArray;
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let token = packed(ctx);
+            let symbols = encoded(ctx);
+            for (owner, expected) in [
+                (token, ["a", "b", "b", "a", "a"]),
+                (
+                    symbols,
+                    [
+                        "dimension label 000006",
+                        "dimension label 000003",
+                        "dimension label 000003",
+                        "dimension label 000008",
+                        "dimension label 000006",
+                    ],
+                ),
+            ] {
+                let labels = SliceArray::try_new(owner, 3..12).unwrap().into_array();
+                let selected = labels
+                    .take(PrimitiveArray::from_iter([3_u16, 0, 0, 5, 3]).into_array())
+                    .unwrap();
+                let mut build = source(&[record(selected)], ctx)?;
+                let before = ctx.memory().snapshot();
+                let lease = ctx
+                    .memory()
+                    .reserve(before.limit_bytes - before.reserved_bytes - 1024)?;
+                assert!(!build.carry_key(0, expected.len(), ctx)?);
+                assert!(build.column(0)?.selected().is_some());
+                drop(lease);
+                assert_eq!(
+                    ctx.memory().snapshot().reserved_bytes,
+                    before.reserved_bytes
+                );
+                assert!(build.carry_key(0, expected.len(), ctx)?);
+                assert!(build.validated(0, 9).is_none());
+                let observed = ctx.memory().snapshot().reserved_bytes;
+                assert!(build.carry_key(0, expected.len(), ctx)?);
+                assert_eq!(ctx.memory().snapshot().reserved_bytes, observed);
+                let bound = build.validated(0, expected.len()).unwrap();
+                for (i, token) in expected.into_iter().enumerate() {
+                    let (values, row) = bound.locate(i)?;
+                    let Cell::Utf8(text) = values.cell(row)? else {
+                        panic!("unexpected carried type")
+                    };
+                    assert_eq!(text.as_slice(), token.as_bytes());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn carried_domains_decline_invalid_referenced_token_without_losing_the_source() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut bytes = b"a\xff".to_vec();
+            bytes.resize(18, 0);
+            let tokens = onpair(
+                bytes,
+                &[0, 1, 2],
+                PrimitiveArray::from_iter([0_u16, 1, 0]).into_array(),
+                &[0, 1, 2, 3],
+                ConstantArray::new(1_u8, 3).into_array(),
+            );
+            for last in [1, 2] {
+                let indices = PrimitiveArray::from_iter([0_u16, 2, 0, last]).into_array();
+                let mut build = source(&[record(tokens.take(indices).unwrap())], ctx)?;
+                let before = ctx.memory().snapshot().reserved_bytes;
+                assert_eq!(build.carry_key(0, 4, ctx)?, last == 2);
+                if last == 1 {
+                    assert!(build.validated(0, 4).is_none());
+                    assert!(build.column(0)?.selected().is_some());
+                    assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
 fn nullable(
     input: &Source,
     rows: &[Option<usize>],

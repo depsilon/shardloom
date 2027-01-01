@@ -32,8 +32,9 @@ impl Slot {
         count: usize,
     ) -> Result<Option<&Prepared>> {
         let mut failure = None;
-        let ready = self.0.get_or_init(|| {
-            match Prepared::bind(array, execution, context.memory(), count) {
+        let ready = self
+            .0
+            .get_or_init(|| match Prepared::bind(array, execution, context, count) {
                 Ok(prepared) => {
                     #[cfg(all(test, debug_assertions))]
                     if prepared.is_some() {
@@ -47,8 +48,7 @@ impl Slot {
                     failure = Some(error);
                     None
                 }
-            }
-        });
+            });
         if let Some(error) = failure {
             return Err(error);
         }

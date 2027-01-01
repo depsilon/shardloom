@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for projected stripe pricing.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -80,6 +82,50 @@ impl StripeMetadata {
 
     pub fn footer_offset(&self) -> u64 {
         self.offset + self.index_length + self.data_length
+    }
+
+    /// Count all bytes this stripe would request for each physical mask.
+    /// The one footer inspection uses the decoder's caller-funded workspace.
+    /// Each projected read must still pay for its own footer and root streams.
+    pub fn projected_read_bytes<R: ChunkReader, const N: usize>(
+        &self,
+        reader: &mut R,
+        file: &FileMetadata,
+        projections: &[crate::projection::ProjectionMask; N],
+        memory: &Arc<dyn DecoderMemory>,
+    ) -> Result<[u64; N]> {
+        let footer = self.read_footer(reader, file, Some(memory))?;
+        let mut totals = [self.footer_length(); N];
+        for stream in &footer.streams {
+            for (projection, total) in projections.iter().zip(&mut totals) {
+                if projection.is_index_projected(stream.column() as usize) {
+                    *total = total
+                        .checked_add(stream.length())
+                        .context(error::OutOfSpecSnafu {
+                            msg: "ORC projected stream length overflow",
+                        })?;
+                }
+            }
+        }
+        Ok(totals)
+    }
+
+    fn read_footer<R: ChunkReader>(
+        &self,
+        reader: &mut R,
+        file: &FileMetadata,
+        memory: Option<&Arc<dyn DecoderMemory>>,
+    ) -> Result<Arc<crate::column::ColumnFooter>> {
+        let footer = reader
+            .get_bytes(self.footer_offset(), self.footer_length())
+            .context(IoSnafu)?;
+        footer::read(
+            footer,
+            file.compression(),
+            memory,
+            self,
+            file.root_data_type(),
+        )
     }
 }
 
@@ -150,16 +196,7 @@ impl Stripe {
         info: &StripeMetadata,
         memory: Option<Arc<dyn DecoderMemory>>,
     ) -> Result<Self> {
-        let footer = reader
-            .get_bytes(info.footer_offset(), info.footer_length())
-            .context(IoSnafu)?;
-        let mut footer = footer::read(
-            footer,
-            file_metadata.compression(),
-            memory.as_ref(),
-            info,
-            file_metadata.root_data_type(),
-        )?;
+        let mut footer = info.read_footer(reader, file_metadata, memory.as_ref())?;
         let structure_credit = admit_structure(projected_data_type, &mut footer, memory.as_ref())?;
 
         let columns: Vec<Column> = projected_data_type

@@ -277,7 +277,7 @@ fn selected_text_declines_under_pressure_and_honors_cancellation_without_leaks()
         let segment = &table.segments.values[0];
         let field = super::super::logical_field_from_native_array(&segment.batch.array, "value")?;
         let mut execution = context.native_session().create_execution_ctx();
-        assert!(super::Prepared::bind(&field, &mut execution, context.memory(), 2)?.is_none());
+        assert!(super::Prepared::bind(&field, &mut execution, context, 2)?.is_none());
         drop(pressure);
         assert_eq!(
             memory.snapshot().denied_reservations,

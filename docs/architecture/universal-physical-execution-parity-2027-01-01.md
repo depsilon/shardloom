@@ -810,6 +810,272 @@ proof, preserving normal error order. This proof cannot certify other
 coordinates or an encoded decimal reconstruction.
 
 
+### 4C physical projection binding
+
+Vortex 0.97.0 already provides projected native scans and selection
+coordinates. Its layouts do not describe the compressed stream extents
+of another provider. Keep the original reader, its metadata lease and
+its validated footer parser. The pinned ORC provider can select a held
+stripe, project physical roots and advance nullable streams. It does not
+export exact per-projection stripe bytes or a bounded way to advance one
+already admitted stripe. Expose only those operations. The engine retains
+the existing ranking owner, issued positions, key values, checked region
+map and final completion barrier.
+
+The [prior stripe trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md)
+stays dropped. The new admission prices the actual projected streams,
+including directory reads, repeated footers and the most expensive
+possible winning regions. Require identity-mapped optional integer
+fields and a reusable rank record before authorizing disjoint stream
+access. Missing evidence or denied optional credit leaves the original
+demand unopened. A winning stripe still pays its full projected read
+and decoder workspace. Only a verified sparse selection may skip
+integer runs inside it. Crossing a selected boundary, a malformed run or
+a changed generation fails the committed operation. No shared policy
+inspects a source name, and no additional scheduler or output queue is
+required.
+
+### 4C access, cost and commitment
+
+The engine now tries the strongest proved operation before whole-region
+retrieval, even when the winning prefix is shorter than the number of
+regions. On a 2,048-row Rust fixture the group reader previously delivered
+512 payload rows for three selected positions. The
+[ranked comparison](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+records the same distinction on the installed binding under independent
+sessions. Parquet can read disjoint chunks. IPC messages require their
+own directory and still supply whole payload batches. ORC integer roots
+can supply exact positions within a stripe only if paying for complete
+projected streams, including repeated framing, still saves bytes.
+Unpriced roots, unreadable coordinates and unsupported validation domains
+have no such permission. A declined optimization leaves the original
+native demand available. Once opened, malformed input, changed identity
+or cancellation terminates the request.
+
+The [independent message provider](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/message_projection.rs)
+supplies a test-only physical operation, from binding through opening,
+charged key windows, payload composition, generation validation and
+certification. The ordinary IPC provider still declines staged filtering.
+The same physical bytes can therefore exercise either evidence set without
+a new relational implementation. No diagnostic observation can grant
+production access.
+
+### 4D scan and lifecycle review
+
+Vortex 0.97.0 [RepeatedScan](../../vendor/vortex-layout/src/scan/repeated_scan.rs)
+already prepares once and returns a task for each admitted split. A completed
+task can return no array. ShardLoom's relational scanner owns the requested
+range, actual expression binding, live worker grant and delivery. The file
+contract counts provider invocations and delivered rows. It cannot establish
+the number of bounded tasks per invocation. Collect those facts at the
+existing request and worker completion boundaries in the observation build,
+then reconcile both counts with the independent contract. Keep page requests,
+returned arrays, compared operands and physical storage reads separate.
+Report the maximum underlying child extent visible through a returned array.
+An upstream decoder's unexposed intermediate buffers remain unknown.
+
+#### Credited writer handoff
+
+The [writer control](../../shardloom-vortex/src/local_primitive_columnar_compat_design_tests.rs)
+first failed on the sixth producer batch with 16,385 nested rows and
+2,621,440 bytes. The prior conversion still held its peak reservation. A
+second trace showed that a short slice could inflate the width estimate
+from 83 to 984 bytes per row. The next conversion charged the prior
+slice's fixed headers again. Extra small groups consumed footer credit.
+
+Upstream Vortex already slices struct children with their validity. The
+[native conversion](../../shardloom-vortex/src/native_arrow_preparation.rs)
+charges a fixed header per array. Keep the full current conversion, both
+schemas when a nested slice requires a compact copy, and the live native
+values charged together. Narrow the width estimate only for the current
+pre-write split. Keep completed adaptive row feedback.
+
+The pinned [Parquet writer](../../vendor/parquet/src/arrow/arrow_writer/mod.rs)
+writes leaves synchronously and consumes its in-progress group on flush.
+Carry one set of top-level headers per group plus all value, validity,
+nested and view bytes. After each conversion drops, return only excess
+credit above the fixed encoder, outstanding group and actual footer
+inventory. Reconcile provider observations against the current reservation.
+Keep the peak separately for reporting. Other codecs retain their
+conservative envelopes. No input or completed write is retried.
+
+The original grant now completes. For all 15 populations in §15 the
+three deliveries (whole prefix, fragmented prefix and replay) agree under
+full, partial and denied interner grants. Each of the 135 files is reopened.
+Check schema, every group's dictionary and byte-split choices, decimal
+coefficients, nested values, booleans, order, NULLs and final credit.
+The independent [carried-key fixture](../../python/tests/test_native_carried_key_binding.py)
+also substitutes MAX for SUM. All four readers report the measure refusal,
+then account for the 48 ordinary grouping rows. Both results are computed
+independently from the input lines.
+
+#### Scope, publication and recovery
+
+The [scan record](../benchmarks/evidence/physical-parity-2027-01-01/README.md#direct-vortex-scan-lifecycle)
+covers 22 analytical and six operator controls. All 66 analytical scan
+preparations reused their projection. The existing scheduler keeps decoder
+tasks, delivered batches, retained owners and acknowledgments separate.
+The observations give no reason to rebind per page or change lane grants.
+
+* [Complete preparation](../../shardloom-vortex/src/universal_format_io/demanded/complete.rs)
+  binds an ordered region producer, continuation policy and profile scope
+  from the held reader. A profile can come from held metadata, discovery
+  or the first live frame. Only a private, independently credited buffer
+  can cross the corresponding ownership boundary. Public or foreign
+  allocations still require the validated copy. ORC stripes and IPC
+  messages do not confer the Parquet region producer's contract.
+* [Receipt tests](../../shardloom-vortex/src/universal_format_io/demanded/admission_tests.rs)
+  replace the input with identical bytes or cancel after EOF and before
+  publication. Parquet, ORC, IPC file and stream, Avro, CSV and TSV reject
+  both cases. Fresh preparation succeeds, reads zero artifact bytes for
+  the existing digest, drops the held identity and returns pool credit.
+  [Coverage controls](../../shardloom-vortex/src/universal_format_io/demanded/coverage_tests.rs)
+  require compatible complete intervals before adding missing fields.
+  Repeated consumers of a declared external producer keep one start.
+* [Writer observations](../../shardloom-vortex/src/writer_physical/prefix.rs)
+  keep up to 1,024 logical positions including NULLs. The final length
+  determines both halves. Destination requests share one compatible
+  observation. A prefix cannot authorize the native complete-domain
+  decision for a longer chunk. Native and compatibility writers retain
+  their own schema, encoding and publication requirements.
+* [Streaming checks](../../python/tests/test_native_output_window_binding.py)
+  cover requested delivery, refusal, terminal validation and retained
+  aliases. The CLI, native runtime and Python adapter use the typed
+  consumer. No in-tree Rust caller needs a second Boolean entry point.
+  The two FIFO credits still cap each batch at 2 MiB and the window at
+  4 MiB. Only the last alias releases the backing lease.
+
+### 4E integrated refusal review
+
+The installed controls expose a common refusal on Q10 and different
+build obligations on Q18. Before changing admission, identify the domain
+that fails. A parent with multiple encodings or a truncated traversal
+cannot establish which child failed. Keep this inspection in the
+observation build and use the worker completion merge.
+
+Vortex 0.97.0 [take](../../vendor/vortex-array/src/array/erased.rs)
+can retain an entire input behind dictionary codes. Its physical label
+domain may exceed the selected population. Test referenced coordinates
+against the full domain, including repetitions, NULLs and a final invalid
+code. Preserve `KeyColumn`, the original owner, logical validation and the
+ordinary execution contract where the proof or credit is missing.
+The [shared dictionary checks](../../shardloom-vortex/src/local_primitives/native_payload_dictionary_codes.rs)
+own code bounds. A text reference bitmap cannot bound all integer gathers.
+Account for any temporary decoding at the underlying extent.
+
+#### Carried dictionary and decimal keys
+
+In 4D all four readers grouped returned orders through assembled rows.
+The first refusal came from a small take into a larger dictionary.
+A 2,048-row gather can legally reference 8,192 labels. The bounds-only visitor now checks the referenced codes
+against the original label domain, independently of the text bitmap.
+The admitted sequence or complete primitive child, outer gather, local
+selection and backing owner stay together. A sliced required record
+can supply its unmasked field only when the held child covers the whole
+interval with the same dtype and no record-level mask. The match source
+retains the parent. Other projections keep their existing validity checks.
+
+[Carried keys](../../shardloom-vortex/src/local_primitives/native_relational_match_carry.rs)
+bind only the positions in the current gather. The existing selected text
+reader checks the original offset and token domains, including one- and
+two-byte OnPair codes. It produces checked strings for the referenced
+positions. Narrow decimal parts reuse the Vortex take on admitted integer
+storage. Invalid, deferred or unfunded optional proofs leave the original
+ordered match evaluation responsible for the values. A proved gather
+cannot extend validation to unused labels.
+
+#### Restricted positions and multiplicity
+
+[Join output](../../shardloom-vortex/src/local_primitives/native_relational_join_output.rs)
+now applies the same restriction to a row pair and a pair of borrowed
+positions. Before compacting, the first join checks the hidden probe
+fields on the original matches. Later frames lack that probe batch and
+decline such a restriction. A sealed semi or anti stage may lend a
+probe coordinate only. Its witness cannot enter the grouping key.
+[Match frames](../../shardloom-vortex/src/local_primitives/native_relational_matches.rs)
+take repeated build positions in terminal order. Proving that each
+physical decimal segment can supply coefficients leaves every selected
+value check in force. The engine does not prepare an entire dimension
+for a sparse gather.
+
+The controls check full-domain code bounds, unused invalid labels,
+nested text, compressed token widths, nonzero slice offsets, repeated
+matches, hidden invalid values before filtering, unsupported tails, denied
+credit, cancellation and final owner release. The independent
+[pre-group count](../../benchmarks/traditional_analytics/query_surface/parity_join_rows.py)
+uses source rows, quantity sums, exact dimension multiplicity
+and one membership result per order. It runs only on development
+inputs outside native execution. The installed control checks both the
+final ordered answers and the direct contributions before any limit.
+
+#### Validation on the original join input
+
+An ordinary join could move a later filter past a proved float on the
+probe side, yet declined the same proof for a retained build field.
+[Both consumers](../../shardloom-vortex/src/local_primitive_relational_join_probe.rs)
+now look up the original scan and ordinal. The
+[matched-position consumer](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+follows the stage that owns the value. The existing Vortex statistics
+must prove the exact type and complete finite or decimal domain of
+that held field. No other file, alias or partial selection can lend the
+proof. The lookup takes place at binding and requires no new read.
+
+[Chained file controls](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
+check ordinary output and aggregation. With finite evidence the ordinary
+remap count changes from zero to one and the aggregate can push both
+filters. With no evidence the first join still checks the payload before
+the later dimension can discard it. A key-only count allows the binder
+to remove a proved decimal but retains the check on an unproved one.
+NaN and infinity keep the original failure on repeated execution.
+Replacing the held file invalidates the prepared request.
+
+#### Completion of range-built indexes
+
+The [range owner](../../shardloom-vortex/src/local_primitives/native_relational_join_build.rs)
+can finish an index from ordered marks or prepared positions. Its coordinator
+previously marked that index complete before the ordinary seal could report
+the retained table. This made a completed build invisible to the diagnostic
+reader. The discrepancy affected counts on the four-lane control. Serial
+execution and the range that needed the ordinary hash build reported one
+seal each.
+
+Both paths now [complete the join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+once after successful index construction. Sharing that same join adds no
+event. The [reader test](../../shardloom-vortex/src/local_primitive_relational_join_build_range_tests.rs)
+checks one seal and all 16,384 retained rows with one and four lanes.
+[Cancellation](../../shardloom-vortex/src/local_primitives/native_relational_join_ordered_tests.rs)
+before publication records neither. A summary that stores no right-hand
+rows can still complete one build. Retained rows measure the held table.
+Key examinations have a different population. Earlier observations of these two fields
+are incomplete for the affected route.
+
+### 4E integrated decision
+
+**Correctness passed for the covered inputs.** The [verification record](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-verification)
+identifies the installed artifacts, feature gates, counts and ignored tests.
+The asymmetric checks require both inputs to participate. A rejected
+specialization keeps the original native operator. An error after a
+committed read ends the request. No completed certificate authorizes a
+future operation.
+
+**The architectural exit is met for the declared controls.** The four
+installed providers agreed on per-shape contributions, ordinary assembled
+rows, ordinary aggregate value rows, finalized groups and sealed build
+counts. Direct joins reached all 25,298, 93,253 and 336 eligible contributions
+in the three independently counted populations. These are fixture counts.
+No runtime decision depends on those numbers or the query identity.
+[Physical work](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-execution)
+shows where the original layouts and validation obligations still differ.
+[Provider limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established)
+distinguish deployed readers from independent test adapters.
+
+**Performance is a separate decision.** [G246](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
+records the single authorized comparison against G223 and preserves G245.
+The performance decision is `drop`. G223 remains the retained performance
+parent. All 444 answers passed. The four-input scorecard is supplemental.
+Stop here for architectural review. The separate Vortex trial review
+remains queued after that boundary.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

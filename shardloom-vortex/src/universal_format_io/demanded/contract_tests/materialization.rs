@@ -2,7 +2,11 @@
 //! from independently addressed messages and from held column chunks.
 
 use super::*;
+
+#[path = "message_projection.rs"]
+mod message_projection;
 use arrow_ipc::writer::{FileWriter, StreamWriter};
+pub(in crate::universal_format_io::demanded) use message_projection::MessageProjection;
 
 fn ranked_inputs() -> (ParquetFixture, PathBuf, PathBuf) {
     let fixture = ParquetFixture::new("rank-evidence", 2, 2);
@@ -159,6 +163,7 @@ enum MessageCase {
 
 struct Messages<'a> {
     keys: &'a Arc<PreparedColumnarSource>,
+    payload: &'a Arc<PreparedColumnarSource>,
     schema: &'a Schema,
     case: MessageCase,
     windows: &'a std::cell::Cell<usize>,
@@ -168,7 +173,7 @@ struct Messages<'a> {
 
 impl projected_selection::ProjectedRead for Messages<'_> {
     type Keys = ColumnarReader;
-    type Payload = ResidentMemorySource;
+    type Payload = OwnedSourceBatch;
 
     fn columns<'a>(
         &'a self,
@@ -177,6 +182,7 @@ impl projected_selection::ProjectedRead for Messages<'_> {
     ) -> Option<early_filter::InputColumns<'a>> {
         let directory = source.evidence().exact_groups()?;
         if !Arc::ptr_eq(&self.keys.source, &source.source)
+            || !Arc::ptr_eq(&self.payload.source, &source.source)
             || directory.len() != 4
             || group.first_row != 0
             || source.bound_extent()? != group.rows
@@ -199,7 +205,7 @@ impl projected_selection::ProjectedRead for Messages<'_> {
         roots: &[usize],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<early_filter::ProjectionCost>> {
-        if roots != self.keys.projection && roots != source.projection {
+        if roots != self.keys.projection && roots != self.payload.projection {
             return Ok(None);
         }
         context.check_cancelled()?;
@@ -218,14 +224,16 @@ impl projected_selection::ProjectedRead for Messages<'_> {
 
     fn keys(
         &self,
-        _: &mut ColumnarReader,
+        reader: &mut ColumnarReader,
         _: SourceGroup,
         roots: &[usize],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self::Keys> {
         assert_eq!(roots, self.keys.projection);
         assert_eq!(self.windows.get(), 0);
-        self.keys.open(context)
+        let mut keys = self.keys.open(context)?;
+        keys.metrics = Arc::clone(&reader.metrics);
+        Ok(keys)
     }
 
     fn next(
@@ -256,12 +264,13 @@ impl projected_selection::ProjectedRead for Messages<'_> {
         mut result: early_filter::Stage1Result,
         ctx: &NativeExecutionContext<'_>,
     ) -> Result<Self::Payload> {
-        let output = &reader.prepared;
+        let output = self.payload;
         assert_eq!(result.payload_indices, output.projection);
         assert_eq!(result.positions.count(), 1);
         let session = self.session;
         let mut selected = result.positions.into_cursor(group.first_row, group.rows)?;
-        let first = selected.take(1)?.contiguous_first()?;
+        let selection = selected.take(1)?;
+        let first = selection.contiguous_first()?;
         assert_eq!(first, 4096);
         // The adapter can address a complete message. Apply the selected
         // coordinate to its real payload, retaining the owner while converting.
@@ -271,6 +280,7 @@ impl projected_selection::ProjectedRead for Messages<'_> {
             .position(|g| (g.first_row..g.first_row + g.rows).contains(&first))
             .unwrap();
         let mut payload = output.open_row_group_range(index..index + 1, None, false, false, ctx)?;
+        payload.metrics = Arc::clone(&reader.metrics);
         let decoded = payload.next_import(ctx)?.unwrap();
         self.payload_import_rows.set(
             self.payload_import_rows
@@ -293,13 +303,23 @@ impl projected_selection::ProjectedRead for Messages<'_> {
         )?;
         drop(decoded);
         assert!(payload.next_import(ctx)?.is_none());
-        assert_eq!(payload.report()?.rows_decoded, 2);
+        let rows = payload.report()?.rows_decoded;
+        assert_eq!(rows, 2);
+        // This fixture has exactly one addressed two-row payload window.
+        assert_eq!(reader.payload_rows_decoded, 0);
+        reader.payload_rows_decoded = rows;
+        reader.cursor.decoded_rows = rows;
+        reader.cursor.rows = 1;
         let composed = result.staged.compose_batch(&data, 1, session, ctx)?;
         result.staged.check_complete()?;
         output
             .source
             .validate_generation_controlled(ctx.cancellation())?;
-        Ok(composed)
+        Ok(OwnedSourceBatch {
+            source: composed,
+            selection,
+            filter_status: result.staged.filter_satisfaction,
+        })
     }
 }
 
@@ -329,7 +349,7 @@ fn projection(name: &str) -> Result<SourceDemand> {
 
 fn verify_stage(
     case: MessageCase,
-    stage: Result<Option<ResidentMemorySource>>,
+    stage: Result<Option<OwnedSourceBatch>>,
     token: &CancellationToken,
     demand: &ColumnarReader,
     ctx: &NativeExecutionContext<'_>,
@@ -368,7 +388,7 @@ fn verify_stage(
             let result = stage?.unwrap();
             assert_eq!(demand.key_filter_rows_decoded, N as u64);
             assert_eq!(demand.key_filter_rows_selected, 1);
-            check_selected(&result, ctx)?;
+            check_selected(&result.source, ctx)?;
         }
     }
     Ok(())
@@ -416,6 +436,7 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
             let payload_import_rows = std::cell::Cell::new(0);
             let provider = |schema| Messages {
                 keys: &keys,
+                payload: &output,
                 schema,
                 windows: &windows,
                 case,

@@ -533,6 +533,7 @@ if loaded:
             ("shared-sealed-dimension-matches", "shared-universal-physical-execution"),
             ("shared-sealed-dimension-matches", "shared-provider-inheritance"),
             ("shared-sealed-dimension-matches", "shared-physical-execution-decisions"),
+            ("shared-sealed-dimension-matches", "shared-representation-parity"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -572,6 +573,39 @@ if loaded:
                 for limit, used in peaks.items():
                     self.assertGreater(used, 0)
                     self.assertLessEqual(used, int(limit) << 20)
+
+    def test_integrated_scorecard_uses_complete_input_totals(self):
+        from statistics import geometric_mean
+        root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
+        trial = root / "shared-representation-parity"
+        report_text = (trial / "README.md").read_text()
+        with (trial / "pairs.csv").open(newline="") as stream:
+            pairs = list(csv.DictReader(stream))
+        with (trial / "families.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        inputs = ("Parquet", "Direct Vortex", "ORC", "Arrow IPC")
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(len(pairs), 444)
+        groups = {(r["input"], r["family"]) for r in pairs}
+        self.assertEqual(len(groups), len(rows))
+        self.assertEqual({(r["input"], r["family"]) for r in rows}, groups)
+        for row in rows:
+            selected = [r for r in pairs if (r["input"], r["family"]) == (row["input"], row["family"])]
+            self.assertEqual(len(selected), int(row["calls"]))
+            for clock in ("engine_ns", "sql_to_arrow_ns"):
+                before = sum(int(r["before_" + clock]) for r in selected)
+                after = sum(int(r["after_" + clock]) for r in selected)
+                self.assertEqual((before, after, after - before),
+                                 tuple(int(row[key + clock]) for key in ("parent_", "", "delta_")))
+        for clock in ("engine_ns", "sql_to_arrow_ns"):
+            ratios = []
+            for name in inputs:
+                selected = [row for row in rows if row["input"] == name]
+                self.assertEqual(sum(int(row["calls"]) for row in selected), 111)
+                self.assertEqual([int(row["calls"]) for row in selected if row["family"] == "TPC-H"], [22])
+                ratios.append(sum(int(row[clock]) for row in selected)
+                              / sum(int(row["parent_" + clock]) for row in selected))
+            self.assertIn(f"**{geometric_mean(ratios):.6f}**", report_text)
 
     def test_investigation_groups_reconcile_the_retained_comparison(self):
         path = ROOT / "docs/benchmarks/overall-workload-2026-12-22/resident-join-input/cases.csv"
@@ -1893,6 +1927,12 @@ if loaded:
                 "Vortex": (7_053_283_288, 7_608_514_123),
                 "ORC": (5_152_693_204, 5_557_423_455),
                 "IPC": (3_572_492_581, 3_993_257_910),
+            }),
+            ("shared-sealed-dimension-matches", "shared-representation-parity", "drop", {
+                "ShardLoom": (4_009_172_915, 4_457_294_131),
+                "Vortex": (7_138_566_629, 7_704_257_370),
+                "ORC": (5_198_551_578, 5_626_722_164),
+                "IPC": (3_818_493_171, 4_242_386_709),
             }),
         ]:
             with self.subTest(trial=name):

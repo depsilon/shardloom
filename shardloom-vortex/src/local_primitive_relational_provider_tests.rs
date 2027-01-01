@@ -1283,6 +1283,35 @@ fn bounded_scan_accounts_for_empty_pages_separately_from_delivered_batches() {
         assert_eq!(counts.file_scan_empty_pages > 0, expected < rows);
         assert!(counts.file_scan_executions >= 12);
         assert_eq!(result.execution.scan_rows_delivered, expected as u64);
+        #[cfg(feature = "native-plan-observation")]
+        {
+            // The test-only page observer shares counters across readers.
+            // Independently reconcile it with the completed worker deltas.
+            let proof = &result
+                .execution
+                .native_io_certificate
+                .source_pushdown_report
+                .proof_basis;
+            let completed: serde_json::Value = serde_json::from_str(
+                proof
+                    .split_ascii_whitespace()
+                    .find_map(|token| token.strip_prefix("native_completed_v1="))
+                    .unwrap(),
+            )
+            .unwrap();
+            let scan = &completed["file_scan"];
+            assert_eq!(scan["preparations"], counts.file_scan_preparations);
+            assert_eq!(scan["executions"], counts.file_scan_executions);
+            assert_eq!(scan["requested_rows"], counts.file_scan_requested_rows);
+            assert_eq!(scan["empty_pages"], counts.file_scan_empty_pages);
+            assert_eq!(scan["delivered_rows"], expected);
+            assert_eq!(scan["predicate_pages"], counts.file_scan_executions);
+            assert_eq!(scan["predicate_reuses"], 1);
+            assert_eq!(scan["predicate_bindings"], 0);
+            let visible = completed["scan_output"]["visible"].as_u64().unwrap();
+            assert!((1..=expected as u64).contains(&visible));
+            assert!(completed["scan_output"]["underlying"].as_u64().unwrap() >= visible);
+        }
         drop(result);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),

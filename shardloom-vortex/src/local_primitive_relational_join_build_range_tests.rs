@@ -58,6 +58,22 @@ fn check(key: impl Fn(usize) -> Option<i64>, probe: &[Option<i64>], kind: JoinKi
         let execution = &result.execution;
         let cert = &execution.native_io_certificate;
         assert!(cert.is_certified() && !cert.fallback_attempted);
+        #[cfg(feature = "native-plan-observation")]
+        {
+            let completed: serde_json::Value = serde_json::from_str(
+                cert.source_pushdown_report
+                    .proof_basis
+                    .split_ascii_whitespace()
+                    .find_map(|token| token.strip_prefix("native_completed_v1="))
+                    .unwrap(),
+            )
+            .unwrap();
+            // The coordinator seals once, whether workers supplied ordered
+            // marks, mixed positions or records requiring a serial index.
+            let counts = &completed["counts"];
+            assert_eq!(counts["sealed_builds"], 1, "lanes={lanes}");
+            assert_eq!(counts["retained_build_rows"], ROWS as u64, "lanes={lanes}");
+        }
         assert_eq!(execution.operator_workers, lanes.min(2) as u64);
         assert_eq!(
             cert.join_work.runtime_filter.ordered_range_builds,

@@ -39,24 +39,28 @@ impl<'a> ProbeValidation<'a> {
     /// Follow the bound ordinal. A same-named value in another input
     /// cannot inherit the file's finite-value or reader's text proof.
     pub(super) fn probe(&mut self, column: usize) -> bool {
-        let Some((name, dtype)) = self.fact.fields.get(column) else {
+        // A previous join validates its own gather. It still decides
+        // independently which filters may cross its inputs.
+        let checked = self.typed_fact || matches!(self.fact.semantic_kind(), NodeKind::Join { .. });
+        self.field(self.fact, column, checked)
+    }
+
+    pub(super) fn build(&mut self, right: &Node, column: usize) -> bool {
+        self.field(right, column, self.detached_build)
+    }
+
+    /// A later filter can cross either side only with evidence from
+    /// that field's actual owner. A checked copy proves text and decimal
+    /// validity. A held file can instead prove exact numeric bounds.
+    fn field(&mut self, node: &Node, column: usize, checked: bool) -> bool {
+        let Some((name, dtype)) = node.fields.get(column) else {
             return false;
         };
-        // The previous join's checked gather owns its values. It still
-        // decides independently which filters may cross its own inputs.
-        if safe_storage(dtype)
-            || (self.typed_fact || matches!(self.fact.semantic_kind(), NodeKind::Join { .. }))
-                && intake_validated(dtype)
-        {
+        if safe_storage(dtype) || checked && intake_validated(dtype) {
             return true;
         }
-        let Some(proof) = file_proof(
-            self.prepared,
-            self.fact.semantic_kind(),
-            column,
-            name,
-            dtype,
-        ) else {
+        let Some(proof) = file_proof(self.prepared, node.semantic_kind(), column, name, dtype)
+        else {
             return false;
         };
         self.used_footer |= matches!(proof, FileProof::Finite);
@@ -68,12 +72,6 @@ impl<'a> ProbeValidation<'a> {
             return false;
         };
         self.probe(column)
-    }
-
-    /// Detaching a streamed build validated its payload. A resident
-    /// build can supply additional evidence from its actual held values.
-    pub(super) fn build(&self, dtype: &DType) -> bool {
-        safe_storage(dtype) || self.detached_build && intake_validated(dtype)
     }
 
     pub(super) fn record(&self, metrics: &Metrics<'_>) {
@@ -197,6 +195,8 @@ pub(super) struct Filters {
     pub(super) after_match: Option<ProbeRuntimeFilter>,
     deferred: Option<ProbeRuntimeFilter>,
     check_text: bool,
+    #[cfg(feature = "native-plan-observation")]
+    pub(super) bindings: crate::native_physical_observation::JoinFilters,
 }
 
 impl Filters {
@@ -299,6 +299,7 @@ pub(super) fn input_filters(
     let small = spec.kind == Kind::Inner
         && !spec.right_keys.is_empty()
         && small_text_build(prepared, right);
+    let mut filters = Filters::default();
     // Hidden keys and validation-only fields still belong to this join.
     let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
         && spec.columns.iter().all(|(side, name)| match side {
@@ -306,12 +307,19 @@ pub(super) fn input_filters(
             Side::Right => right
                 .fields
                 .iter()
-                .find(|(field, _)| field == name)
-                .is_some_and(|(_, dtype)| {
-                    proof.build(dtype) || small && matches!(dtype, DType::Utf8(_))
+                .enumerate()
+                .find(|(_, (field, _))| field == name)
+                .is_some_and(|(column, (_, dtype))| {
+                    let text = matches!(dtype, DType::Utf8(_));
+                    let proved = proof.build(right, column) || small && text;
+                    #[cfg(feature = "native-plan-observation")]
+                    if !proved {
+                        filters.bindings.unproved_build_text = u64::from(text);
+                        filters.bindings.unproved_build_other = u64::from(!text);
+                    }
+                    proved
                 }),
         });
-    let mut filters = Filters::default();
     let mut can_build = None;
     for filter in downstream
         .iter()
@@ -344,6 +352,17 @@ pub(super) fn input_filters(
                 filters.after_match = Some(mapped);
             }
         }
+    }
+    #[cfg(feature = "native-plan-observation")]
+    {
+        let b = &mut filters.bindings;
+        b.considered = 1;
+        b.unproved_probe =
+            u64::from(!can_probe && b.unproved_build_text == 0 && b.unproved_build_other == 0);
+        b.unproved_build_filter = u64::from(can_build == Some(false));
+        b.probe = filters.probe.len() as u64;
+        b.build = filters.build.len() as u64;
+        b.after_match = u64::from(filters.after_match.is_some());
     }
     filters.check_text = small && (filters.deferred.is_some() || !filters.probe.is_empty());
     if !filters.probe.is_empty() {

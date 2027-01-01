@@ -15,6 +15,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for bounded stripe selection.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -286,6 +288,7 @@ impl<R: ChunkReader> ArrowReaderBuilder<R> {
             schema_ref,
             current_stripe: None,
             selected_stripe: None,
+            signed_skip_checked: false,
             batch_size: self.batch_size,
             row_selection: self.row_selection,
             predicate: self.predicate,
@@ -301,6 +304,7 @@ pub struct ArrowReader<R> {
     schema_ref: SchemaRef,
     current_stripe: Option<Box<NaiveStripeDecoder>>,
     selected_stripe: Option<usize>,
+    signed_skip_checked: bool,
     batch_size: usize,
     row_selection: Option<RowSelection>,
     predicate: Option<Predicate>,
@@ -377,6 +381,47 @@ impl<R: ChunkReader> ArrowReader<R> {
                 Err(error)
             }
         }
+    }
+
+    /// Skip at most one batch of signed integers in an explicitly selected stripe.
+    /// Consume the same presence and value streams as ordinary selection.
+    /// The caller retains responsibility for the original row coordinates.
+    pub fn skip_selected_stripe_rows(&mut self, count: usize) -> Result<(), ArrowError> {
+        let Some(stripe) = self
+            .current_stripe
+            .as_mut()
+            .filter(|_| !self.failed && self.selected_stripe.is_some())
+        else {
+            return Err(ArrowError::InvalidArgumentError(
+                "ORC row skip requires a prepared stripe selection".into(),
+            ));
+        };
+        // Only a signed physical projection has this bounded skip contract.
+        // The immutable reader schema is shared by every selected stripe.
+        if !self.signed_skip_checked {
+            use arrow::datatypes::DataType;
+            if self.schema_ref.fields().is_empty()
+                || !self.schema_ref.fields().iter().all(|field| {
+                    matches!(
+                        field.data_type(),
+                        DataType::Int16 | DataType::Int32 | DataType::Int64
+                    )
+                })
+            {
+                self.failed = true;
+                self.current_stripe = None;
+                return Err(ArrowError::InvalidArgumentError(
+                    "ORC row skip requires a signed integer projection".into(),
+                ));
+            }
+            self.signed_skip_checked = true;
+        }
+        if let Err(error) = stripe.skip_batch_rows(count) {
+            self.failed = true;
+            self.current_stripe = None;
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     fn load_next_stripe(&mut self) -> Result<bool, ArrowError> {

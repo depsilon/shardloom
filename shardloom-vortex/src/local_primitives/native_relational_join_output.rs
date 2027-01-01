@@ -113,10 +113,32 @@ impl Join<'_> {
         pairs: &mut Pairs,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        self.select_positions(
+            left,
+            &mut pairs.left.values,
+            &mut pairs.right.values,
+            super::SourceRow::get,
+            context,
+        )
+    }
+
+    /// Row publication and lending matched positions owe the same checks
+    /// on the complete page, including pairs the downstream join can skip.
+    pub(super) fn select_positions<T: Copy>(
+        &self,
+        left: &ArrayRef,
+        probe: &mut Vec<T>,
+        build: &mut Vec<T>,
+        position: impl Fn(T) -> Option<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         let Some(Coverage::Possible(possible)) = &self.coverage else {
             return Ok(());
         };
-        let rows = pairs.len();
+        let rows = probe.len();
+        if build.len() != rows {
+            return Err(failed("restricted join position counts differ"));
+        }
         if rows == 0 {
             return Ok(());
         }
@@ -128,7 +150,13 @@ impl Join<'_> {
         for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
             if *side == Side::Left && !safe(dtype) {
                 if indices.is_none() {
-                    indices = pairs.left_indices(left.len(), false, context)?;
+                    indices = Some(super::take_indices(
+                        left.len(),
+                        rows,
+                        false,
+                        context,
+                        |i| Ok(position(probe[i])),
+                    )?);
                 }
                 let source = logical_field_from_native_array(left, name)?;
                 native_payload::validate_selection(
@@ -144,17 +172,16 @@ impl Join<'_> {
             if i.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let ordinal = pairs.right.values[i]
-                .get()
+            let ordinal = position(build[i])
                 .ok_or_else(|| failed("inner join is missing a build ordinal"))?;
             if possible.contains(ordinal) {
-                pairs.left.values[kept] = pairs.left.values[i];
-                pairs.right.values[kept] = pairs.right.values[i];
+                probe[kept] = probe[i];
+                build[kept] = build[i];
                 kept += 1;
             }
         }
-        pairs.left.values.truncate(kept);
-        pairs.right.values.truncate(kept);
+        probe.truncate(kept);
+        build.truncate(kept);
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|c| {
             c.join_output_rejections += (rows - kept) as u64;

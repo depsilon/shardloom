@@ -174,6 +174,151 @@ fn source_facts_footer_aggregate_preserves_strict_float_validation() {
     }
 }
 
+#[test]
+fn source_facts_join_filters_bind_the_original_build_field_on_both_consumers() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+
+    let facts = Fixture::new(
+        single("row_id", PrimitiveArray::from_iter(0_i64..8).into_array()),
+        2,
+    );
+    let last = Fixture::new(
+        single("id", PrimitiveArray::from_iter([3_i64]).into_array()),
+        1,
+    );
+    for statistics in [true, false] {
+        let decimal = DecimalArray::from_option_iter(
+            (0..8_i128).map(|row| (row != 4).then_some(row * 100)),
+            DecimalDType::new(5, 2),
+        );
+        for (build, finite) in [
+            (float_fixture(PType::F64, statistics, None), true),
+            (payload_fixture(decimal.into_array(), statistics), false),
+        ] {
+            let first = join_payload(facts.scan(), &build, "row_id", Side::Right);
+            let joined = attach_payload(first, &last);
+            for grouped in [false, true] {
+                let input = if grouped {
+                    // A retained float exercises the join proof itself. For a
+                    // decimal, count the key and keep the earlier validation
+                    // obligation unless held demand discharged it at binding.
+                    let column = if finite { "value" } else { "row_id" };
+                    aggregate(
+                        joined.clone(),
+                        &[],
+                        vec![measure("count", Some(column), "n")],
+                    )
+                } else {
+                    joined.clone()
+                };
+                let expected = plan_result(&input, false).unwrap();
+                let prepared = prepare_relational(&input, policy()).unwrap();
+                let before = prepared.snapshot().reserved_without_source_segment_cache();
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let result = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                #[cfg(debug_assertions)]
+                {
+                    let observed = observation.finish();
+                    if !grouped {
+                        assert_eq!(
+                            observed.source_probe_remaps,
+                            u64::from(statistics),
+                            "finite={finite} stats={statistics}"
+                        );
+                    }
+                }
+                let rows = json_rows(&result);
+                assert_eq!(rows, expected);
+                if grouped {
+                    assert_eq!(rows, [serde_json::json!({"n":1})]);
+                } else {
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0]["row_id"], 3);
+                }
+                let cert = &result.execution.native_io_certificate;
+                assert!(cert.is_certified() && !cert.fallback_attempted);
+                if grouped {
+                    assert_eq!(
+                        cert.join_work.direct_aggregate.probe_filters_pushed,
+                        if statistics { 2 } else { 1 },
+                        "finite={finite}"
+                    );
+                }
+                assert_eq!(
+                    cert.source_pushdown_report
+                        .accepted_operations
+                        .iter()
+                        .any(|op| op == "source_footer_finite_float_join_probe"),
+                    finite && statistics,
+                    "finite={finite} grouped={grouped}"
+                );
+                drop(result);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+                build.replace();
+                assert!(
+                    prepared
+                        .collect_jsonl(&CancellationToken::default())
+                        .is_err()
+                );
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn source_facts_invalid_build_payload_precedes_a_later_rejecting_join() {
+    let facts = Fixture::new(
+        single("row_id", PrimitiveArray::from_iter(0_i64..8).into_array()),
+        2,
+    );
+    let later = Fixture::new(
+        single("id", PrimitiveArray::from_iter([3_i64]).into_array()),
+        1,
+    );
+    for bad in [f64::INFINITY, f64::NAN] {
+        let dimension = float_fixture(PType::F64, true, Some(bad));
+        let first = join_payload(facts.scan(), &dimension, "row_id", Side::Right);
+        let expected = plan_result(&first, false);
+        assert!(
+            expected.as_ref().unwrap_err().contains("finite"),
+            "{expected:?}"
+        );
+        let joined = attach_payload(first, &later);
+        let count = aggregate(
+            joined.clone(),
+            &[],
+            vec![measure("count", Some("row_id"), "n")],
+        );
+        for input in [joined, count] {
+            let prepared = prepare_relational(&input, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            for _ in 0..2 {
+                let error = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .err()
+                    .unwrap();
+                assert_eq!(&error.to_string(), expected.as_ref().unwrap_err());
+                assert_eq!(prepared.snapshot().completed_executions, 0);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
+}
+
 fn plan_result(
     plan: &VortexRelationalPlan,
     kernels: bool,
