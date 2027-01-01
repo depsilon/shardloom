@@ -97,13 +97,15 @@ def query_breakdown(common, run):
     return lines
 
 
-def table(packet, runs):
+def table(packet, runs, *, observation=False):
     common = comparison(packet, runs)
     columns = [clocks(run, [key(c) for c in common]) for run in runs.values()]
     lines = [f"## Local Parquet timing on {len(common)} common answers", "",
              HEAD.format("Clock in seconds"), RULE]
     lines += [line(label, (t[name] for t in columns)) for label, name in METRICS]
-    lines += ["", "The SQL-through-Arrow row governs trials. It includes declaration, collection and export.",
+    timing = ("SQL through Arrow includes declaration, collection and export." if observation else
+              "The SQL-through-Arrow row governs trials. It includes declaration, collection and export.")
+    lines += ["", timing,
               "The last row adds each represented session’s setup once. A dash means the API does",
               "not expose a comparable split. These are sums of measured calls. Warmups, retries",
               "and query construction outside the clock are absent."]
@@ -212,14 +214,15 @@ def clock_table(title, columns, cohort):
     return lines
 
 
-def supplemental(packet, runs, controls, rows):
+def supplemental(packet, runs, controls, rows, *, observation=False):
     """Report each complete input independently. Never shrink the decision cohort."""
     parquet = runs["ShardLoom"]
     cases = packet["cases"]
     source = parquet["comparison"]
     local = {"Parquet": checked_native(parquet)}
-    lines = ["## ShardLoom by input on the same build", "",
-             "File preparation is separate. Only the full Parquet workflow determines retention.", ""]
+    scope = ("This is an informational observation. File preparation is separate." if observation else
+             "File preparation is separate. Only the full Parquet workflow determines retention.")
+    lines = ["## ShardLoom by input on the same build", "", scope, ""]
     for name, run in controls.items():
         other = run["comparison"]
         if (run["engine"] != "ShardLoom" or other["protocol"] != protocol_for(name)
@@ -267,6 +270,14 @@ def supplemental(packet, runs, controls, rows):
     return "\n".join(lines) + "\n\n"
 
 
+def observation_totals(run):
+    """Record complete verified native clocks without making a performance decision."""
+    cast = verified_cast_clocks(run)
+    totals = clocks(checked_native(run), list(run["rows"]))
+    return dict(cases=len(run["rows"]), verified_cast=cast, engine_ns=totals["engine_ns"],
+                sql_to_arrow_ns=totals["sql_to_arrow_ns"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -274,7 +285,10 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--shardloom", default="shardloom-base")
-    parser.add_argument("--parent")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--parent", help="Apply the performance rule against this parent receipt")
+    mode.add_argument("--observation", action="store_true",
+                      help="Report verified native clocks without making a performance decision")
     for name, label in LABELS.items():
         parser.add_argument("--" + name, help=f"Supplemental same-wheel {label} receipt")
     args = parser.parse_args()
@@ -283,14 +297,18 @@ def main():
     workers = args.root / "workers"
     runs = {e: load_run(workers / (args.shardloom if e == "ShardLoom" else e.lower() + "-base"),
                         packet, answers) for e in ENGINES}
-    report = table(packet, runs)
+    report = table(packet, runs, observation=args.observation)
     rows = list(details(packet, runs))
     metadata = {"comparison": runs["ShardLoom"]["comparison"],
                 "engines": {e: {k: r[k] for k in ("build", "receipt_sha256", "sessions")} for e, r in runs.items()}}
     controls = {name: load_run(workers / getattr(args, name), packet, answers)
                 for name in LABELS if getattr(args, name)}
+    if args.observation:
+        metadata["observation"] = observation_totals(runs["ShardLoom"])
+        for run in controls.values():
+            verified_cast_clocks(run)
     if controls:
-        report = supplemental(packet, runs, controls, rows) + report
+        report = supplemental(packet, runs, controls, rows, observation=args.observation) + report
         for name, run in controls.items():
             metadata[name] = {k: run[k] for k in (
                 "build", "receipt_sha256", "sessions", "comparison", "manifest_sha256")}
@@ -314,6 +332,8 @@ def main():
             after += sum(s["setup_ns"] for s in runs["ShardLoom"]["sessions"])
             report += line("Including session setup", (before, after, after - before)) + "\n"
             report += f"\n**{outcome['decision'].capitalize()}** on the SQL-through-Arrow total.\n"
+    if args.observation:
+        report = "# Informational timing observation\n\nNo performance decision was requested.\n\n" + report
     write_report(args.output, report, rows, metadata)
 
 

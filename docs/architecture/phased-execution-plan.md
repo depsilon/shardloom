@@ -258,7 +258,8 @@ Current autonomous execution order:
 ### Current execution
 
 **Item 20 is active.** Implement the remaining shared computation in Series 5.
-Start 5C next, correct resource evidence in 8A now, and run 9A throughout.
+Continue 5D with Q03 group-state ownership and remapping. Carry the 8A
+reservation boundaries forward and run 9A throughout.
 The next major architecture change is cost-aware planning in the production
 binder. The [implementation roadmap](engine-to-production-roadmap-2027-01-01.md)
 maps the January 1 review to these owners, test fixtures and acceptance criteria.
@@ -315,9 +316,10 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
   - Execution checklist:
     - [x] **5A · First decision.** [Six boundaries, four installed comparisons and 30 held controls](../benchmarks/evidence/shared-computation-2027-01-01/README.md). Replaying Q03 as joined arrays would replace the checked position consumer. Keep the direct proof and the refusal.
     - [x] **5B.** [Typed decimal blocks and ordered group weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md), [nonadjacent preparations, resident reductions and short spans](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md) on their verified domains.
-    - [ ] **5C.** Reduce physical arithmetic construction and preserve conditional error order.
+    - [x] **5C.** [Reduce physical arithmetic construction and preserve conditional error order](../benchmarks/evidence/shared-computation-2027-01-01/arithmetic.md) for the verified consumers.
       - [x] Retain compatible operands through last use with independent SUM and AVG state, including aliases and denied optional credit.
-      - [ ] Bind consumer lifetimes, prove completed decimal child reuse and extend bounded arithmetic to aggregate consumers. Compare actual construction for Q01, Q06, Q12, Q14 and independent arithmetic.
+      - [x] Verify structural reuse, bounded decimal adjustments and direct scalar contributions on Q01, Q06, Q12, Q14 and independent arithmetic. Both release builds passed 148 controls apiece. Keep unsupported demands on the existing checked path.
+      - [x] Record the separately authorized [G247 timing observation](../benchmarks/overall-workload-2026-12-22/shared-arithmetic-consumers/README.md) after installed verification. All 444 answers verified. This observation carries no performance decision or additional authorization.
     - [ ] **5D.** Select group representations by complete domain, cardinality, state width, order, ownership and credit.
       - [x] [Combine compatible integer and count updates and merge typed partials](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md#combined-updates-and-partial-ownership).
       - [ ] Reconcile Q03 concurrent states, remaps and merges. Verify compact and high-cardinality grouping, exact DISTINCT over overlapping domains and worker-count invariance.
@@ -325,7 +327,7 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
     - [ ] **5F.** Separate immutable computational work from input acquisition. Test ordered merge, pressure, failure, cancellation, useful work by lane and preservation of cheap serial execution.
     - [ ] **5G.** Bound repeated subplans, intermediate lifetimes and representation transitions. Reconcile Q12 and Q17 fragmented work. Cover dictionary text, ordering, Top-K, DISTINCT, sets, windows, statistics and final results.
     - [ ] **5H.** Close each retained mechanism in the [inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) with the production owner, eligibility, positive and negative controls, independent values, resource recovery and displaced work. Record architectural, computational and full-workflow decisions separately.
-  - **Sequence.** Complete 5C, the remaining 5D work, then 5E through 5H.
+  - **Sequence.** Complete the remaining 5D work, then 5E through 5H.
     Verify each transfer through applicable public entry points and keep
     the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
     current. Timings never determine computational eligibility.
@@ -1393,7 +1395,8 @@ Use the same plan for SQL, DataFrame and CLI requests.
 - [ ] **9B–9C · P0. Verify competitiveness and the first production workload independently.**
   - Execution checklist:
     - [ ] **9B · Authorization required.** Preserve G223, G246, the official 111-query decision and 444 answer checks. Add the distribution scorecard and separately authorized workload families.
-    - [ ] **9C.** Verify mixed ready and blocked workload declarations. Refresh all ten categories for one local ETL release candidate. Require deployment, recovery, support, rollback and explicit release approval.
+    - [x] **9C validator.** Separate [declaration validity, workload readiness, product readiness and performance claims](../release/production-certification-gate.md). Verify a qualified local fixture alongside blocked profiles.
+    - [ ] **9C certification.** Refresh all ten categories for one local ETL release candidate. Require deployment, recovery, support, rollback and explicit release approval.
   - **ShardLoom technique review:** Apply the [independent gates](engine-to-production-roadmap-2027-01-01.md#9b-and-9c-independent-acceptance) and [preview exit criteria](../release/production-certification-gate.md#local-engine-preview-exit-criteria). CG-5, CG-6, CG-16, CG-18 through CG-21 and release decisions keep their own scope. No permission to measure or publish is implied.
 
 ### Developer experience and adoption

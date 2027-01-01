@@ -337,6 +337,14 @@ of every eligible expression.
 
 ### 5C.1–5C.3 Typed programs, intermediates and consumers
 
+[Installed arithmetic evidence](../benchmarks/evidence/shared-computation-2027-01-01/arithmetic.md)
+covers same-domain structural reuse, checked decimal tiles, scalar SUM
+and AVG, retained output and the refusal controls. Q01 constructed
+153,988,520 numeric value bytes per input, down from 307,976,968. Q06
+contributed all 92,903 selected products directly. These counts describe
+the executed work. Keep the existing numerical and error contracts for
+conditional, grouped and multi-consumer cases.
+
 Resolve operation, width, validity and constants during binding. Compare
 numeric chunk programs with checked decimal operations and existing Vortex
 kernels. Account for each Q01 discount factor, discounted price and tax
@@ -649,6 +657,11 @@ verified outcomes in the [completion ledger](phased-execution-completed-ledger.m
 
 ### Performance decision when authorized
 
+[The single 5C observation](../benchmarks/overall-workload-2026-12-22/shared-arithmetic-consumers/README.md)
+was authorized after installed verification. It recorded 444 answers and
+timings for information only. It carries no performance decision. Applying
+the rule below requires separate performance acceptance authorization.
+
 Preserve [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
 as the accepted performance parent and
 [G246](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
@@ -673,9 +686,10 @@ Supplemental comparisons cannot change the official decision.
 ## 7 Development sequence
 
 Keep the historical review and executable controls active throughout.
-Retain the verified 5B work and first 5D transfers. Finish 5C, then the
-remaining 5D work, 5E, 5F, 5G and integrated 5H. Correct 8A evidence now
-and apply 9A throughout. The [roadmap](engine-to-production-roadmap-2027-01-01.md)
+Retain the verified 5B and 5C work and first 5D transfers. Continue with
+5D partial-state ownership, 5E, 5F, 5G and integrated 5H. Use the 8A
+reservation evidence and apply 9A throughout.
+The [roadmap](engine-to-production-roadmap-2027-01-01.md)
 keeps subsequent planning and production decisions separate.
 
 | Package | Primary controls | Required decision or deliverable |

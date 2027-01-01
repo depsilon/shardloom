@@ -109,7 +109,9 @@ The reversed and isolated requests use new sessions.
 
 The [validator](../../../../benchmarks/traditional_analytics/query_surface/evidence.py)
 requires the complete computation record. The archived `computation-v1`
-contains 54 counters. The current `computation-v2` contains 72. The outer
+contains 54 counters. Series 5B recorded 72 in `computation-v2`.
+[Series 5C](arithmetic.md) records 74 in `computation-v3`, adding tiled
+and direct decimal rows. Earlier records leave those unavailable. The outer
 `native_completed_v1` certificate retains its own version. Only explicit
 archival checks select the old computation schema. Unknown, absent, duplicate,
 noninteger and out-of-range counters cannot stand for zero. Disabled

@@ -121,6 +121,13 @@ needs its own authorization and output directory.
   --shardloom "$TRIAL" --parent "$RETAINED"
 ```
 
+For an informational run, replace `--parent "$RETAINED"` with
+`--observation` and supply the same saved worker receipts. These flags
+are mutually exclusive. The observation report requires all verified
+native answers including the truncating cast. It preserves raw measurements
+and emits an `observation` record without a parent or a performance decision.
+Use the offline pairing tool to compare with existing references.
+
 Reports revalidate the saved results without executing queries. The local
 clock starts at SQL construction and ends at Arrow return. After coverage
 was restored, the maintainer selected the sum of all 111 ShardLoom calls.

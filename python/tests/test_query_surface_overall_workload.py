@@ -566,6 +566,7 @@ if loaded:
             ("shared-sealed-dimension-matches", "shared-provider-inheritance"),
             ("shared-sealed-dimension-matches", "shared-physical-execution-decisions"),
             ("shared-sealed-dimension-matches", "shared-representation-parity"),
+            ("shared-sealed-dimension-matches", "shared-arithmetic-consumers"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -607,9 +608,13 @@ if loaded:
                     self.assertLessEqual(used, int(limit) << 20)
 
     def test_integrated_scorecard_uses_complete_input_totals(self):
-        from statistics import geometric_mean
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
-        trial = root / "shared-representation-parity"
+        for trial in ("shared-representation-parity", "shared-arithmetic-consumers"):
+            with self.subTest(trial=trial):
+                self.check_complete_totals(root / trial)
+
+    def check_complete_totals(self, trial):
+        from statistics import geometric_mean
         report_text = (trial / "README.md").read_text()
         with (trial / "pairs.csv").open(newline="") as stream:
             pairs = list(csv.DictReader(stream))
@@ -638,6 +643,42 @@ if loaded:
                 ratios.append(sum(int(row[clock]) for row in selected)
                               / sum(int(row["parent_" + clock]) for row in selected))
             self.assertIn(f"**{geometric_mean(ratios):.6f}**", report_text)
+
+    def test_informational_observation_preserves_the_original_four_inputs_without_a_verdict(self):
+        import runpy
+        root = ROOT / "docs/benchmarks/overall-workload-2026-12-22"
+        trial = root / "shared-arithmetic-consumers"
+        env = json.loads((trial / "environment.json").read_text())
+        self.assertEqual(set(env), {"observation", "comparison", "engines", "ipc", "orc", "vortex"})
+        self.assertEqual(env["observation"]["cases"], 111)
+        self.assertIn("Informational timing observation", (trial / "timings.md").read_text())
+        self.assertIn("Informational timing comparison", (trial / "comparison.md").read_text())
+        self.check_four_inputs(trial, None, {
+            "ShardLoom": (4_388_449_206, 5_096_210_671),
+            "Vortex": (7_402_210_737, 8_068_339_084),
+            "ORC": (5_379_274_877, 6_041_505_125),
+            "IPC": (6_915_969_456, 7_547_479_292),
+        })
+        compare = runpy.run_path(str(root / "compare_trials.py"))
+        baseline = root / "shared-representation-parity"
+        self.assertEqual(len(compare["pair"](baseline, trial)), 444)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "cases.csv").write_bytes((trial / "cases.csv").read_bytes())
+            for error, change in (
+                ("observation cannot", lambda e: e.update(decision={})),
+                ("incomplete observation", lambda e: e["observation"].update(cases=110)),
+                ("total does not reconcile", lambda e: e["observation"].update(engine_ns=0)),
+                ("changed input", lambda e: e["ipc"].update(manifest_sha256="f" * 64)),
+                ("mixed program", lambda e: e["orc"].update(comparison=json.loads(
+                    (baseline / "environment.json").read_text())["orc"]["comparison"])),
+            ):
+                damaged = deepcopy(env)
+                change(damaged)
+                (path / "environment.json").write_text(json.dumps(damaged))
+                with self.assertRaisesRegex(ValueError, error):
+                    compare["pair"](baseline, path)
 
     def test_investigation_groups_reconcile_the_retained_comparison(self):
         path = ROOT / "docs/benchmarks/overall-workload-2026-12-22/resident-join-input/cases.csv"
@@ -875,6 +916,10 @@ if loaded:
             recheck.verified_cast([monthly], oracle)
         candidate = deepcopy(parent)
         candidate["rows"][next(iter(parent["rows"]))]["sql_to_arrow_ns"] -= 1
+        observed = report.observation_totals(parent)
+        self.assertEqual(set(observed), {"cases", "engine_ns", "sql_to_arrow_ns", "verified_cast"})
+        self.assertEqual(observed["cases"], 111)
+        self.assertEqual(observed["engine_ns"], 111 * 12)
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "retain")
         candidate["verified_cast"].update(arrow_export_ns=16, sql_to_arrow_ns=61)
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "drop")
@@ -883,8 +928,12 @@ if loaded:
         candidate["verified_cast"]["engine_ns"] = 41
         with self.assertRaisesRegex(ValueError, "invalid verified cast"):
             report.full_decision(parent, candidate)
+        with self.assertRaisesRegex(ValueError, "invalid verified cast"):
+            report.observation_totals(candidate)
         candidate["rows"][special] = dict(status="error")
         self.assertEqual(report.full_decision(parent, candidate)["decision"], "invalid")
+        with self.assertRaisesRegex(ValueError, "independently verified"):
+            report.observation_totals(candidate)
 
     def test_reader_pair_requires_the_same_input_and_all_answers(self):
         data, expected, run = fixture()
@@ -2436,13 +2485,18 @@ if loaded:
 
     def check_four_inputs(self, folder, verdict, expected):
         env = json.loads((folder / "environment.json").read_text())
-        self.assertEqual(env["decision"]["decision"], verdict)
+        if verdict is None:
+            self.assertNotIn("decision", env)
+            self.assertNotIn("comparable_110", env)
+        else:
+            self.assertEqual(env["decision"]["decision"], verdict)
         with (folder / "cases.csv").open(newline="") as stream:
             rows = list(csv.DictReader(stream))
         self.assertEqual(len(rows), 111)
         for prefix, totals in expected.items():
             if prefix == "ShardLoom":
-                cast = env["decision"]["candidate_cast"]
+                cast = (env["observation"]["verified_cast"] if verdict is None
+                        else env["decision"]["candidate_cast"])
             else:
                 run = env[prefix.lower()]
                 self.assertEqual(run["comparison"]["protocol"], score.protocol_for(prefix.lower()))

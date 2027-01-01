@@ -36,7 +36,16 @@ def read(folder):
     meta = json.loads((folder / "environment.json").read_text())
     with (folder / "cases.csv").open(newline="") as stream:
         rows = indexed([dict(r, budget_mib=int(r["budget_mib"])) for r in csv.DictReader(stream)])
-    require(meta["decision"]["cases"] == 111, "incomplete decision")
+    if "observation" in meta:
+        require(not {"decision", "comparable_110", "parent_sha256"}.intersection(meta),
+                "observation cannot carry a performance decision")
+        observed = meta["observation"]
+        require(observed["cases"] == 111, "incomplete observation")
+        for metric in ("engine_ns", "sql_to_arrow_ns"):
+            require(sum(clocks(r, meta, "ShardLoom")[metric] for r in rows.values()) == observed[metric],
+                    "observation total does not reconcile")
+    else:
+        require(meta["decision"]["cases"] == 111, "incomplete decision")
     for r in rows.values():
         require((r["family"], r["suite"], r["focus"]) ==
                 (packet.family(r), packet.suite(r), impact.focus(r)), "changed grouping")
@@ -61,8 +70,11 @@ def clocks(row, meta, name):
     if row["case"] == "monthly_like":
         require(row[name + "_status"] == "semantics" and
                 row[name + "_detail"] == "verified truncating cast", "unverified cast")
-        restored = (meta["decision"]["candidate_cast"] if name == "ShardLoom"
-                    else evidence(meta, name)["verified_cast"])
+        if name == "ShardLoom":
+            restored = (meta["observation"]["verified_cast"] if "observation" in meta
+                        else meta["decision"]["candidate_cast"])
+        else:
+            restored = evidence(meta, name)["verified_cast"]
         values = {k: restored[k] for k in CLOCKS}
     else:
         require(row[name + "_status"] == "pass", "incomplete answer")
@@ -123,7 +135,9 @@ def pair(before, after):
             rows.append(item)
     for side, meta in (("before", a), ("after", b)):
         total = sum(r[side + "_sql_to_arrow_ns"] for r in rows if r["input"] == "Parquet")
-        require(total == meta["decision"]["candidate_ns"], "decision total does not reconcile")
+        expected = (meta["observation"]["sql_to_arrow_ns"] if "observation" in meta
+                    else meta["decision"]["candidate_ns"])
+        require(total == expected, "Parquet total does not reconcile")
     require(sum(bool(r["reference_ns"]) for r in rows) == 109, "incomplete reference")
     return rows
 
@@ -168,8 +182,15 @@ def table(rows, column, a, b, total):
 def describe(rows, before, after):
     par = [r for r in rows if r["input"] == "Parquet"]
     rivals = [r for r in par if r["reference_ns"]]
+    observed = any("observation" in json.loads((folder / "environment.json").read_text())
+                   for folder in (before, after))
+    title = ("Informational timing comparison" if observed else
+             "Where the retained changes helped and where time remains")
+    scope = (["These observations carry no performance decision."] if observed else [
+        "Only the full Parquet workflow determines the speed decision for each trial.",
+        "This comparison spans multiple changes and does not revise those decisions."])
     lines = [
-        "# Where the retained changes helped and where time remains", "",
+        f"# {title}", "",
         f"[Control](../{before.name}/README.md) · [Current](../{after.name}/README.md) ·",
         "[Every paired call, largest workflow regression first](pairs.csv)", "",
         "One observation per request and build. Each table partitions its own population.",
@@ -191,8 +212,7 @@ def describe(rows, before, after):
         "## Paired ShardLoom observations", "",
         "These tables use the integrated control on identical inputs. The monthly cast",
         "uses the verified truncating result on both builds. Session setup is separate.",
-        "Only the full Parquet workflow determines the speed decision for each trial.",
-        "This comparison spans multiple changes and does not revise those decisions.", "",
+        *scope, "",
         "### First and later Parquet calls in the six sessions", "",
         "First calls include one-time work such as loading Arrow. Each session starts",
         "with a different query or dataset, so their totals cannot isolate that cost.",

@@ -1,0 +1,15 @@
+revision,stage,aggregate_value_rows,aggregate_batches,aggregate_output_rows,expression_decimal_passes,expression_decimal_rows,expression_output_reuses,expression_result_rows,numeric_arrays_built,numeric_value_bytes_built,expression_decimal_tile_rows
+before,1,23846,21,12,0,0,0,0,1,24,
+before,2,23846,21,12,0,0,0,0,1,24,
+before,3,23846,21,12,0,0,0,0,1,24,
+before,4,23846,21,12,0,0,0,0,1,24,
+before,5,23846,21,12,0,0,42,166922,22,190792,
+before,6,23846,17,12,34,47692,51,286152,52,953864,
+before,7,23846,17,12,68,95384,85,405382,86,1716936,
+after,1,23846,21,12,0,0,0,0,1,24,0
+after,2,23846,21,12,0,0,0,0,1,24,0
+after,3,23846,21,12,0,0,0,0,1,24,0
+after,4,23846,21,12,0,0,0,0,1,24,0
+after,5,23846,21,12,0,0,42,166922,22,190792,0
+after,6,23846,17,12,17,47692,51,262306,35,572328,23846
+after,7,23846,17,12,34,95384,85,357690,52,953864,47692

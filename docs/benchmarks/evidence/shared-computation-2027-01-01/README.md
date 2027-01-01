@@ -23,6 +23,11 @@ remains the performance reference and G246 the architectural comparison.
 Each installed result has `fallback_attempted=false`,
 `external_engine_invoked=false` and `claim_gate_status=not_claim_grade`.
 
+[5B shared preparations](inputs.md), [8A memory evidence](memory.md) and
+[5C arithmetic through publication](arithmetic.md) extend this baseline.
+The [inheritance review](inheritance.md) records historical decisions,
+live owners and remaining limitations.
+
 ## What determines a computation boundary
 
 The links below identify the current owners. The last column distinguishes
