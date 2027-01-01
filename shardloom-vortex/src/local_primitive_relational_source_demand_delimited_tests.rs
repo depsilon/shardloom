@@ -1,6 +1,7 @@
 //! Discovery is the only source of complete delimited record boundaries.
 use super::indexed::Indexed;
 use super::*;
+use crate::local_primitives::prepared_relational::OutputConsumer;
 use crate::universal_format_io::text_stream::{TextDiscovery, TextRecords, TextSource};
 
 const ROWS: usize = 4 * 8192 + 9;
@@ -369,7 +370,12 @@ fn discovered_population_is_independent_of_text_offsets() {
         assert_eq!(pool.snapshot().reserved_bytes, 0);
 
         let limited = prepare(&path, 2, Some(3000));
-        assert!(limited.output_credit_window(true).unwrap().is_none());
+        assert!(
+            limited
+                .output_credit_window(OutputConsumer::TEST_FIFO)
+                .unwrap()
+                .is_none()
+        );
     }
 }
 

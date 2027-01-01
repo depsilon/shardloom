@@ -98,6 +98,12 @@ verified all 444 answers. Its 111 Parquet workflows changed by +250.116 ms
 was `drop`. G223 remains the accepted performance reference.
 The maintainer requested a stop for review with the implementation intact.
 
+[G245, shared physical execution decisions](shared-physical-execution-decisions/README.md)
+verified 444 results. Its 111 Parquet workflows changed by +91.585 ms
+(+2.11%) against G223. The [decision](shared-physical-execution-decisions/timings.md)
+was `drop`. G223 remains the performance reference.
+The implementation is preserved for review.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -267,6 +273,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Compose sealed dimensions before assembling payloads](shared-composed-sealed-dimensions/README.md) | Sealed join preparation | 4.156943 | 4.708725 | Drop |
 | [Universal physical execution](shared-universal-physical-execution/README.md) | Sealed join preparation | 4.044075 | 4.556643 | Review, recorded drop |
 | [Shared execution across providers](shared-provider-inheritance/README.md) | Sealed join preparation | 4.050079 | 4.591778 | Review, recorded drop |
+| [Shared physical execution decisions](shared-physical-execution-decisions/README.md) | Sealed join preparation | 4.008301 | 4.433248 | Review, recorded drop |
 
 ### CPU and parallelism
 

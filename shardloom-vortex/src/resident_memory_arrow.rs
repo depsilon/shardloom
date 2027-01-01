@@ -340,7 +340,7 @@ impl ResidentMemorySource {
                 transfer_report: super::NativeTransferReport::default(),
                 metadata: Some(metadata),
                 local_batch_capacity,
-                is_batch,
+                origin: super::MemoryOrigin::from_batch(is_batch),
                 generated_range: None,
             })),
             retained_capacity,

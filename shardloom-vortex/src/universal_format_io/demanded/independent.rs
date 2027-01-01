@@ -36,6 +36,10 @@ pub(super) enum Coordinates {
 }
 
 impl BatchDirectory {
+    pub(super) fn reader_cost(self) -> Option<ReaderCost> {
+        self.workspace.map(Into::into)
+    }
+
     pub(super) fn messages(total: usize) -> Self {
         Self {
             total,
@@ -187,9 +191,9 @@ impl PreparedColumnarSource {
             if !context.memory().owns(&self.metadata) {
                 return Err(failed("independent input changed its memory owner"));
             }
-            return Ok(directory.workspace.map(|workspace| IndependentRead {
+            return Ok(directory.reader_cost().map(|workspace| IndependentRead {
                 source: Arc::clone(self),
-                workspace: workspace.into(),
+                workspace,
             }));
         }
         if self.source.regions == super::source::RegionAccess::Records {

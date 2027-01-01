@@ -124,7 +124,7 @@ fn key_input() -> (ParquetFixture, PathBuf, Arc<Schema>) {
         Field::new("v", DataType::Utf8, false),
     ]));
     let mut writer = FileWriter::try_new(fs::File::create(&path).unwrap(), &schema).unwrap();
-    for (start, end) in [(0, 67), (67, 2048), (2048, 4096), (4096, N)] {
+    for (start, end) in [(0, 67), (67, 2048), (2048, 4095), (4095, N)] {
         writer
             .write(
                 &RecordBatch::try_new(
@@ -150,16 +150,31 @@ fn check_selected(
     mut result: early_filter::Stage1Result,
     session: &ResidentVortexSession,
     ctx: &NativeExecutionContext<'_>,
-    schema: &Schema,
+    output: &Arc<PreparedColumnarSource>,
 ) -> Result<()> {
     let mut selected = result.positions.into_cursor(0, N as u64)?;
-    assert_eq!(selected.take(1)?.positions(), [4096]);
-    let payload = RecordBatch::try_new(
-        Arc::new(schema.project(&[1]).unwrap()),
-        vec![Arc::new(StringArray::from(vec!["v-4096"]))],
-    )
-    .unwrap();
-    let data = ResidentMemorySource::from_arrow_in_context(session, payload, ctx, true)?;
+    let first = selected.take(1)?.contiguous_first()?;
+    assert_eq!(first, 4096);
+    // The adapter can address a complete message. Apply the selected
+    // coordinate to its real payload, retaining the owner while converting.
+    let index = output
+        .row_groups
+        .iter()
+        .position(|g| (g.first_row..g.first_row + g.rows).contains(&first))
+        .unwrap();
+    let mut payload = output.open_row_group_range(index..index + 1, None, false, false, ctx)?;
+    let decoded = payload.next_import(ctx)?.unwrap();
+    let offset = usize::try_from(first - decoded.first).unwrap();
+    assert_eq!(offset, 1);
+    let data = ResidentMemorySource::from_arrow_in_context(
+        session,
+        decoded.batch.slice(offset, 1),
+        ctx,
+        true,
+    )?;
+    drop(decoded);
+    assert!(payload.next_import(ctx)?.is_none());
+    assert_eq!(payload.report()?.rows_decoded, 2);
     let composed = result.staged.compose_batch(&data, 1, session, ctx)?;
     result.staged.check_complete()?;
     let field =
@@ -192,9 +207,13 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
         })
     };
     let source = LocalColumnarSource::admit(&path, "arrow-ipc", &memory, &token)?;
-    let output = source.prepare(&projection("v")?, &session, &token)?;
+    let mut output = source.prepare(&projection("v")?, &session, &token)?;
     let keys = source.prepare(&projection("k")?, &session, &token)?;
     assert!(!output.can_stage_payload());
+    assert_eq!(
+        output.hold_complete_extent(&session, &token)?,
+        Some(N as u64)
+    );
     let group = SourceGroup {
         file: 0,
         index: 0,
@@ -263,7 +282,7 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
             assert_eq!(cursor.report()?.rows_decoded, N as u64);
             assert_eq!(result.payload_indices, [1]);
             assert_eq!(result.positions.count(), 1);
-            check_selected(result, &session, ctx, &schema)
+            check_selected(result, &session, ctx, &output)
         })?;
         assert_eq!(
             session.snapshot().reserved_without_source_segment_cache(),

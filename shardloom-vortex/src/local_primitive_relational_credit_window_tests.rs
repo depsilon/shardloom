@@ -26,12 +26,22 @@ fn prepared(
     let bytes = 64 << 20;
     let session = ResidentVortexSession::new(bytes, 1).unwrap();
     let source = ResidentMemorySource::from_int64_range(&session, "n", -3, 2, rows).unwrap();
+    let prepared = prepare_source(&session, source, transform);
+    (prepared, session)
+}
+
+fn prepare_source(
+    session: &ResidentVortexSession,
+    source: ResidentMemorySource,
+    transform: impl FnOnce(VortexRelationalPlan) -> VortexRelationalPlan,
+) -> PreparedVortexRelational {
+    let bytes = session.memory().snapshot().limit_bytes;
     let uri = DatasetUri::new("memory://credit-window").unwrap();
     let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(
         ExecutionResources::from_bytes(bytes, 1, ExecutionResourceOrigin::Context).unwrap(),
     )
     .unwrap();
-    let prepared = prepare_relational_with_schema_in_session(policy, &session, |schemas| {
+    prepare_relational_with_schema_in_session(policy, session, |schemas| {
         schemas.register_memory_source(uri.clone(), |_| Ok(source))?;
         Ok(transform(VortexRelationalPlan::Scan(
             VortexRelationalScan {
@@ -41,8 +51,89 @@ fn prepared(
             },
         )))
     })
-    .unwrap();
-    (prepared, session)
+    .unwrap()
+}
+
+#[test]
+fn credit_window_keeps_producer_effects_across_residency_and_session_transfer() {
+    use crate::resident_memory_source::MemoryBatchSourceBuilder;
+    use arrow_array::{Int64Array, RecordBatch};
+
+    let token = CancellationToken::default();
+    let origin = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let other = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let mut builder = MemoryBatchSourceBuilder::new(&origin, token.clone())
+        .unwrap()
+        .one_shot();
+    let values = Int64Array::from_iter_values(0..4_097);
+    builder
+        .push_arrow(
+            RecordBatch::try_from_iter([(
+                "n",
+                std::sync::Arc::new(values) as arrow_array::ArrayRef,
+            )])
+            .unwrap(),
+        )
+        .unwrap();
+    let source = builder.finish().unwrap();
+    for session in [&origin, &other] {
+        let prepared = prepare_source(
+            session,
+            source.in_session(session, &token).unwrap(),
+            |scan| scan,
+        );
+        let mut rows = 0;
+        let result = prepared
+            .for_each_arrow_batch_with_output_window(
+                &token,
+                || OutputConsumer::TEST_FIFO,
+                |window| {
+                    assert!(window.is_none());
+                    Ok(())
+                },
+                |batch| {
+                    for &value in batch.column(0).as_primitive::<Int64Type>().values() {
+                        assert_eq!(value, rows);
+                        rows += 1;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(rows, 4_097);
+        assert!(result.execution.native_io_certificate.is_certified());
+    }
+    drop(source);
+    for session in [&origin, &other] {
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn credit_window_requires_the_actual_transport_capacity_on_the_same_scan() {
+    let (prepared, session) = prepared(4_097, |scan| scan);
+    let before = session.memory().snapshot().reserved_bytes;
+    let batch = BATCH_BYTES as u64;
+    let window = WINDOW_BYTES as u64;
+    for (capacity, batch_bytes, window_bytes, admitted) in [
+        (1, batch, window, false),
+        (2, batch - 1, window, false),
+        (2, batch, window - 1, false),
+        (2, batch, window, true),
+    ] {
+        let consumer = OutputConsumer::Fifo {
+            capacity,
+            batch_bytes,
+            window_bytes,
+            variable_batches: false,
+        };
+        assert_eq!(
+            prepared.output_credit_window(consumer).unwrap().is_some(),
+            admitted
+        );
+        assert_eq!(session.memory().snapshot().reserved_bytes, before);
+    }
+    assert_eq!(prepared.snapshot().completed_executions, 0);
 }
 
 fn project(input: VortexRelationalPlan, fields: usize) -> VortexRelationalPlan {
@@ -188,7 +279,7 @@ fn credit_window_requires_completion_before_certifying_even_when_consumer_return
     let error = prepared
         .for_each_arrow_batch_with_output_window(
             &CancellationToken::default(),
-            || true,
+            || OutputConsumer::TEST_FIFO,
             |window| {
                 *ledger.borrow_mut() = window;
                 Ok(())
@@ -220,9 +311,16 @@ fn credit_window_admission_uses_actual_row_and_field_boundaries() {
         let (prepared, session) = prepared(rows, std::convert::identity);
         let pool = session.shared_memory_pool();
         let baseline = pool.snapshot().reserved_bytes;
-        assert!(prepared.output_credit_window(false).unwrap().is_none());
+        assert!(
+            prepared
+                .output_credit_window(OutputConsumer::Direct)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(pool.snapshot().reserved_bytes, baseline);
-        let admission = prepared.output_credit_window(true).unwrap();
+        let admission = prepared
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap();
         assert_eq!(admission.is_some(), rows <= 65_536);
         if let Some(window) = &admission {
             assert_eq!(window.expected_rows(), rows);
@@ -246,7 +344,10 @@ fn credit_window_admission_uses_actual_row_and_field_boundaries() {
             });
             let pool = session.shared_memory_pool();
             assert_eq!(
-                prepared.output_credit_window(true).unwrap().is_some(),
+                prepared
+                    .output_credit_window(OutputConsumer::TEST_FIFO)
+                    .unwrap()
+                    .is_some(),
                 fields <= 64
             );
             drop((prepared, session));
@@ -267,7 +368,7 @@ fn credit_window_flat_projection_preserves_exact_partitions_and_owned_values() {
     let completed = prepared
         .for_each_arrow_batch_with_output_window(
             &CancellationToken::default(),
-            || true,
+            || OutputConsumer::TEST_FIFO,
             |window| {
                 *ledger.borrow_mut() = Some(window.expect("equivalent projection admitted"));
                 Ok(())
@@ -305,7 +406,12 @@ fn credit_window_rejects_operator_and_dynamic_roots_without_running_them() {
             count: 17,
         }))
     });
-    assert!(limited.output_credit_window(true).unwrap().is_none());
+    assert!(
+        limited
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_none()
+    );
     let (nested, _) = prepared(17, |scan| {
         VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
             input: project(scan, 1),
@@ -318,12 +424,22 @@ fn credit_window_rejects_operator_and_dynamic_roots_without_running_them() {
             )],
         }))
     });
-    assert!(nested.output_credit_window(true).unwrap().is_none());
+    assert!(
+        nested
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_none()
+    );
     let (mut dynamic, _) = prepared(17, std::convert::identity);
     dynamic.root = PreparedRoot::Dynamic(Box::new(|_| {
         panic!("admission must not lower dynamic input")
     }));
-    assert!(dynamic.output_credit_window(true).unwrap().is_none());
+    assert!(
+        dynamic
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -334,11 +450,18 @@ fn credit_window_metadata_pressure_is_explicit_and_retryable() {
     let occupied = pool
         .reserve(pool.snapshot().limit_bytes - baseline - 1023)
         .unwrap();
-    assert!(prepared.output_credit_window(true).is_err());
+    assert!(
+        prepared
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .is_err()
+    );
     assert_eq!(pool.snapshot().reserved_bytes, baseline + occupied.bytes());
     assert_eq!(session.snapshot().completed_executions, 0);
     drop(occupied);
-    let admitted = prepared.output_credit_window(true).unwrap().unwrap();
+    let admitted = prepared
+        .output_credit_window(OutputConsumer::TEST_FIFO)
+        .unwrap()
+        .unwrap();
     drop(admitted);
     assert_eq!(pool.snapshot().reserved_bytes, baseline);
 }
@@ -354,7 +477,7 @@ fn credit_window_initialization_is_inside_native_clock_and_arrow_owners_outlive_
     let completed = prepared
         .for_each_arrow_batch_with_output_window(
             &CancellationToken::default(),
-            || true,
+            || OutputConsumer::TEST_FIFO,
             |window| {
                 let window = window.unwrap();
                 #[cfg(feature = "output-window-observation")]
@@ -414,7 +537,7 @@ fn credit_window_initializer_failure_precedes_output_and_cleans_reservation() {
     let error = prepared
         .for_each_arrow_batch_with_output_window(
             &CancellationToken::default(),
-            || true,
+            || OutputConsumer::TEST_FIFO,
             |window| {
                 assert_eq!(window.unwrap().metadata_bytes(), METADATA_BYTES);
                 Err(failed("consumer admission refused"))

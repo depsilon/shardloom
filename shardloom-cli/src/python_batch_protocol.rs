@@ -229,7 +229,8 @@ impl Transport {
         if *streaming {
             return crate::native_memory_rows::build_batch(schema, &[], session);
         }
-        let mut builder = MemoryBatchSourceBuilder::new(session, self.cancellation.clone())?;
+        let mut builder =
+            MemoryBatchSourceBuilder::new(session, self.cancellation.clone())?.one_shot();
         if self.wire_format == WireFormat::ArrowIpc {
             crate::native_memory_rows::append_batch(schema, &[], &mut builder)?;
         }

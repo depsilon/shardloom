@@ -30,11 +30,7 @@ impl Execution<'_, '_> {
             .get(index)
             .ok_or_else(|| failed("integer aggregate input declaration is absent"))?;
         context.check_cancelled()?;
-        if state.started()
-            || state.directory_read.get()
-            || state.local_reader.borrow().is_some()
-            || !state.usage.get().admits_independent_read()
-        {
+        if !state.independent()? || !state.can_bind_regions() {
             if columns.is_empty() {
                 decline(context, NativeIoDecisionReason::SharedSourceUsage)?;
             }

@@ -37,7 +37,7 @@ pub struct MemoryBatchSourceBuilder {
     columnar_copy_reasons: ArrowCopyReasons,
     transfer_report: NativeTransferReport,
     cancellation: CancellationToken,
-    is_batch: bool,
+    origin: super::MemoryOrigin,
 }
 
 impl MemoryBatchSourceBuilder {
@@ -59,13 +59,21 @@ impl MemoryBatchSourceBuilder {
             columnar_copy_reasons: ArrowCopyReasons::default(),
             transfer_report: NativeTransferReport::default(),
             cancellation,
-            is_batch: false,
+            origin: super::MemoryOrigin::Immutable,
         })
+    }
+
+    /// Preserve the effects of a producer consumed during preparation, even
+    /// after all its batches have become resident in the session.
+    #[must_use]
+    pub fn one_shot(mut self) -> Self {
+        self.origin = super::MemoryOrigin::Producer;
+        self
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn set_is_batch(&mut self, is_batch: bool) {
-        self.is_batch = is_batch;
+        self.origin = super::MemoryOrigin::from_batch(is_batch);
     }
 
     /// Admit a boundary adapter's temporary frame/conversion storage before it
@@ -513,7 +521,7 @@ impl MemoryBatchSourceBuilder {
             metadata: Some(credit),
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             local_batch_capacity: None,
-            is_batch: self.is_batch,
+            origin: self.origin,
             generated_range: None,
         })))
     }

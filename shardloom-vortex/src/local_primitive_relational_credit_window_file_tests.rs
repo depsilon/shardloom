@@ -13,7 +13,7 @@ pub(super) fn verify_held_rows(prepared: &PreparedVortexRelational, rows: usize)
         prepared
             .for_each_arrow_batch_with_output_window(
                 &CancellationToken::default(),
-                || true,
+                || OutputConsumer::TEST_FIFO,
                 |window| {
                     let admitted = window.expect("complete fixed-width delivery");
                     assert_eq!(admitted.expected_rows(), rows);
@@ -76,7 +76,7 @@ fn credit_window_held_scan_references_survive_both_logical_credits() {
     let completed = prepared
         .for_each_arrow_batch_with_output_window(
             &CancellationToken::default(),
-            || true,
+            || OutputConsumer::TEST_FIFO,
             |window| {
                 let window = window.expect("held complete scan admitted");
                 assert_eq!(window.expected_rows(), ROWS);
@@ -144,7 +144,7 @@ fn credit_window_held_consumer_readiness_changes_only_the_outstanding_count() {
         let completed = prepared
             .for_each_arrow_batch_with_output_window(
                 &CancellationToken::default(),
-                || true,
+                || OutputConsumer::TEST_FIFO,
                 |window| {
                     *ledger.borrow_mut() = window;
                     Ok(())
@@ -210,21 +210,43 @@ fn credit_window_requires_exact_unfiltered_source_and_available_credit() {
         assert!(
             fixture
                 .prepare(&plan)
-                .output_credit_window(true)
+                .output_credit_window(OutputConsumer::TEST_FIFO)
                 .unwrap()
                 .is_none()
         );
     }
     let prepared = fixture.prepare(&scan);
-    assert!(prepared.output_credit_window(false).unwrap().is_none());
+    assert!(
+        prepared
+            .output_credit_window(OutputConsumer::Direct)
+            .unwrap()
+            .is_none()
+    );
+    let fixed_only = OutputConsumer::Fifo {
+        capacity: 2,
+        batch_bytes: 2 << 20,
+        window_bytes: 4 << 20,
+        variable_batches: false,
+    };
+    assert!(prepared.output_credit_window(fixed_only).unwrap().is_none());
     let pool = prepared.session.shared_memory_pool();
     let before = pool.snapshot();
     let pressure = pool
         .reserve(before.limit_bytes - before.reserved_bytes - (4 << 20))
         .unwrap();
-    assert!(prepared.output_credit_window(true).unwrap().is_none());
+    assert!(
+        prepared
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_none()
+    );
     drop(pressure);
-    assert!(prepared.output_credit_window(true).unwrap().is_some());
+    assert!(
+        prepared
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(pool.snapshot().reserved_bytes, before.reserved_bytes);
     assert_eq!(prepared.snapshot().completed_executions, 0);
 }
@@ -240,7 +262,7 @@ fn credit_window_refusal_or_cancellation_at_two_credits_releases_and_retries() {
         let mut seen = 0;
         let result = prepared.for_each_arrow_batch_with_output_window(
             &token,
-            || true,
+            || OutputConsumer::TEST_FIFO,
             |window| {
                 *ledger.borrow_mut() = window;
                 Ok(())
@@ -290,7 +312,13 @@ fn credit_window_late_corrupt_chunk_preserves_the_prefix_and_never_certifies_it(
         let mut delivered = 0;
         let result = prepared.for_each_arrow_batch_with_output_window(
             &CancellationToken::default(),
-            || requested,
+            || {
+                if requested {
+                    OutputConsumer::TEST_FIFO
+                } else {
+                    OutputConsumer::Direct
+                }
+            },
             |window| {
                 assert_eq!(window.is_some(), requested);
                 *ledger.borrow_mut() = window;
@@ -340,7 +368,7 @@ fn credit_window_generation_change_after_final_ack_prevents_success() {
     let mut delivered = 0;
     let result = prepared.for_each_arrow_batch_with_output_window(
         &CancellationToken::default(),
-        || true,
+        || OutputConsumer::TEST_FIFO,
         |window| {
             *ledger.borrow_mut() = window;
             Ok(())

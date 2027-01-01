@@ -21,6 +21,36 @@ const METADATA_BYTES: u64 = 1024;
 // one short batch or a transient pause between physical regions.
 const READY_STREAK: u8 = 4;
 
+/// The transport declares its actual protocol at first demand. Only an
+/// explicit request with ordered acknowledgments and a terminal validation
+/// barrier can offer space for an outstanding successor.
+#[derive(Clone, Copy)]
+pub enum OutputConsumer {
+    /// Acknowledge each batch before advancing.
+    Direct,
+    /// Drain every FIFO acknowledgment before certifying the source.
+    Fifo {
+        /// Total outstanding owners, including the one under consumption.
+        capacity: usize,
+        /// Maximum referenced bytes in one batch.
+        batch_bytes: u64,
+        /// Maximum referenced bytes across all outstanding batches.
+        window_bytes: u64,
+        /// Accept short batches at arbitrary physical boundaries.
+        variable_batches: bool,
+    },
+}
+
+#[cfg(test)]
+impl OutputConsumer {
+    pub(super) const TEST_FIFO: Self = Self::Fifo {
+        capacity: 2,
+        batch_bytes: BATCH_BYTES as u64,
+        window_bytes: WINDOW_BYTES as u64,
+        variable_batches: true,
+    };
+}
+
 #[derive(Clone, Copy)]
 enum Partition {
     Native,
@@ -234,25 +264,60 @@ impl OutputCreditWindow {
 impl PreparedVortexRelational {
     pub(super) fn output_credit_window(
         &self,
-        requested: bool,
+        consumer: OutputConsumer,
     ) -> Result<Option<OutputCreditWindow>> {
-        if !requested
-            || self.spill.is_some()
+        let OutputConsumer::Fifo {
+            capacity,
+            batch_bytes,
+            window_bytes,
+            variable_batches,
+        } = consumer
+        else {
+            return Ok(None);
+        };
+        if capacity < 2 || batch_bytes < BATCH_BYTES as u64 || window_bytes < WINDOW_BYTES as u64 {
+            return Ok(None);
+        }
+        let Some((rows, partition)) = self.output_extent() else {
+            return Ok(None);
+        };
+        let pool = self.session.memory();
+        match partition {
+            Partition::Native => OutputCreditWindow::new(rows, pool).map(Some),
+            Partition::Physical if !variable_batches || rows <= BATCH_ROWS => Ok(None),
+            Partition::Physical => {
+                let snapshot = pool.snapshot();
+                if snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes)
+                    < METADATA_BYTES + WINDOW_BYTES as u64
+                {
+                    return Ok(None);
+                }
+                Ok(pool
+                    .try_reserve(METADATA_BYTES)?
+                    .map(|metadata| OutputCreditWindow::admitted(rows, partition, metadata)))
+            }
+        }
+    }
+
+    // An exact input count becomes an output count only through a single
+    // cardinality-preserving scan and its permitted projection.
+    fn output_extent(&self) -> Option<(usize, Partition)> {
+        if self.spill.is_some()
             || !self.preparation_sources.is_empty()
             || !self.repeated_files.is_empty()
             || !self.owned_array_sources.is_empty()
         {
-            return Ok(None);
+            return None;
         }
         let PreparedRoot::Bound(root) = &self.root else {
-            return Ok(None);
+            return None;
         };
         if !(1..=64).contains(&root.fields.len()) {
-            return Ok(None);
+            return None;
         }
         let memory = !self.memory_sources.is_empty();
         let mut projections = 0;
-        let Some(source) = source_path::walk(&root.kind, &root.fields, |step| match step {
+        let source = source_path::walk(&root.kind, &root.fields, |step| match step {
             Step::ProjectionKernel(_) if !memory => Some(()),
             Step::Project(_, expressions)
                 if projections == 0 && (memory || transform::column_projection(expressions)) =>
@@ -261,9 +326,7 @@ impl PreparedVortexRelational {
                 Some(())
             }
             _ => None,
-        }) else {
-            return Ok(None);
-        };
+        })?;
         let NodeKind::Scan {
             source,
             plan,
@@ -272,7 +335,7 @@ impl PreparedVortexRelational {
             ..
         } = source.kind
         else {
-            return Ok(None);
+            return None;
         };
         if plan.filter.is_some()
             || plan.pushdown_predicate.is_some()
@@ -281,23 +344,24 @@ impl PreparedVortexRelational {
             || plan.source_order_offset != 0
             || !plan.embedded_derived_column_rewrites.is_empty()
         {
-            return Ok(None);
+            return None;
         }
-        let pool = self.session.memory();
         if let ScanSource::Memory(projection) = source {
             if self.memory_sources.len() != 1
                 || !self.sources.is_empty()
                 || !self.source_paths.is_empty()
                 || !self.batch_sources.is_empty()
-                || projection.source_rows() > 65_536
                 || root
                     .fields
                     .iter()
                     .any(|(_, dtype)| !matches!(dtype, DType::Primitive(PType::I64, _)))
             {
-                return Ok(None);
+                return None;
             }
-            return OutputCreditWindow::new(projection.source_rows(), pool).map(Some);
+            return projection
+                .complete_output_rows()
+                .filter(|&rows| rows <= 65_536)
+                .map(|rows| (rows, Partition::Native));
         }
         if memory
             || root
@@ -305,7 +369,7 @@ impl PreparedVortexRelational {
                 .iter()
                 .any(|(_, dtype)| !matches!(dtype, DType::Bool(_) | DType::Primitive(..)))
         {
-            return Ok(None);
+            return None;
         }
         let rows = match (
             source,
@@ -323,21 +387,7 @@ impl PreparedVortexRelational {
             }
             _ => None,
         };
-        // A single output has no successor to overlap. The physical reader
-        // supplies boundaries. Additional payload leases stay with their
-        // original owners even after the consumer acknowledges delivery.
-        let Some(rows) = rows.filter(|&rows| rows > BATCH_ROWS) else {
-            return Ok(None);
-        };
-        let snapshot = pool.snapshot();
-        if snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes)
-            < METADATA_BYTES + WINDOW_BYTES as u64
-        {
-            return Ok(None);
-        }
-        Ok(pool
-            .try_reserve(METADATA_BYTES)?
-            .map(|metadata| OutputCreditWindow::admitted(rows, Partition::Physical, metadata)))
+        rows.map(|rows| (rows, Partition::Physical))
     }
 }
 

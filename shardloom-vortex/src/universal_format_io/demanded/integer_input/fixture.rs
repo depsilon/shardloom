@@ -44,11 +44,13 @@ impl ContributionFixture {
         if source.source.schema.field(*index).data_type() != &DataType::Int64 {
             return Ok(None);
         }
-        Ok(Some(if self.fault == Fault::NoCredit {
-            u64::MAX
-        } else {
-            source.bound_workspace(context)?.live(1)
-        }))
+        if self.fault == Fault::NoCredit {
+            return Ok(Some(u64::MAX));
+        }
+        if let Some(directory) = source.indexed_file_batches {
+            return Ok(directory.reader_cost().map(|cost| cost.live(1)));
+        }
+        Ok(Some(source.bound_workspace(context)?.live(1)))
     }
 
     pub(super) fn read(

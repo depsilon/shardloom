@@ -977,10 +977,11 @@ behavior, correctness fixes and conditional experiments.
 
 ### Remaining decisions
 
-G244 exercised the first provider paths. The December 31 follow-up on
-[PR #2019](https://github.com/depsilon/shardloom/pull/2019) keeps those
-controls and reopens decisions that still depended on all-or-nothing
-resource thresholds or did not use the available work evidence.
+[PR #2019](https://github.com/depsilon/shardloom/pull/2019) and
+[PR #2020](https://github.com/depsilon/shardloom/pull/2020)
+resolved the decisions reopened after G244. The table records the gaps
+at review time. The [acceptance record](#architectural-acceptance)
+links them to the final controls.
 
 | Missing decision | Existing caller and extension | Verification |
 | --- | --- | --- |
@@ -988,12 +989,9 @@ resource thresholds or did not use the available work evidence.
 | Which columns benefit when only some dictionaries fit? | Extend the shared numeric probe on values already held by the writer. Lower the objective with the provider's translated schema and actual interner grants. Preserve native compression decisions for unsupported layouts. | Verify physical leaf encodings, allocation counts, single production, schema and independent readback under full, partial and denied grants. |
 | Does the consumer need a second outstanding batch? | Use the existing credit ledger and observe FIFO demand only on explicitly admitted file delivery. Keep the original fixed memory partition, alias owners and final validation. | Check immediate, delayed and changing demand, error order, cancellation, short tails, aliases and final drain. |
 
-These are separate from changing row-group boundaries, shared probe
-batches, unconditional prefetch and increasing queue depth. Preserve the
-ordinary paths when there is no evidence or grant. Complete writer and
-streaming checks without timing. Run the unchanged analytical population
-once after the remaining work and stop for review. A single integrated
-comparison cannot attribute elapsed time to any one of these decisions.
+The work kept the existing region boundaries and bounded queues. The
+writer and streaming checks were untimed. A single integrated comparison
+cannot attribute elapsed time to an individual decision.
 
 #### Inheritance criteria
 
@@ -1158,6 +1156,145 @@ Release-surface Clippy and three narrower writer/reader feature combinations
 passed. The existing ignored timing exercise stayed excluded. These are
 architecture and correctness results. No writer latency comparison was run.
 
+#### Producer and consumer delivery
+
+Removing the Python eligibility check exposed a one-shot input as an
+immutable scan. The public producer test selected two credits for its three
+rows. Preparation now carries the original effect on the resident owner,
+including across session copies. A private decoder batch still needs its
+own ownership proof. The same test now opens each producer exactly once,
+delivers the three rows in order and declines overlap.
+
+The [native admission](../../shardloom-vortex/src/local_primitive_relational_credit_window.rs)
+combines an exact cardinality-preserving projection with the consumer's
+requested FIFO protocol, live slots, byte limits and batch boundaries.
+Direct demand and requested overlap share one execution and completion
+call. Only the explicitly requested FIFO promises final acknowledgment.
+The Python channel still holds one queued event plus one under consumption.
+A fixed-partition consumer can accept the native memory contract. File
+delivery requires variable partitions. An unknown extent, insufficient
+file credit or an effectful source keeps one-at-a-time demand. No header
+pass is started for delivery.
+
+The [public checks](../../python/tests/test_native_output_window_binding.py)
+exercised SQL and DataFrame projections of 5,157 CSV and Parquet rows.
+Complete text discovery suffices without a record index. Both unindexed
+streaming IPC and file addresses alone preserved ordinary delivery.
+A held, paid row directory admitted the same indexed input, while a prefix
+or changed generation did not certify success. The 26 focused Rust checks,
+57 observation-feature Rust checks, six targeted binding tests, 14 Python
+observation checks and release-surface Clippy passed. These suites overlap.
+They include limits, retained aliases, cancellation and source replacement
+after the last acknowledgment. No delivery timing was collected.
+
+#### Source commitment and reuse
+
+A second request after an injected ranked payload failure originally
+returned an ordinary admission miss. A second read was already illegal.
+The [existing source state](../../shardloom-vortex/src/local_primitive_relational_batch_input.rs)
+now makes that distinction once. A ready producer can begin its original
+read. Only a declared, completed replay can supply another consumer.
+A committed failure rejects subsequent ranked, integer and ordinary demand
+in the same execution. The original consumer error still propagates.
+
+The integer, ranking and range decisions share the check for an already
+opened cursor or a paid directory visit. An unsuccessful cost probe leaves
+the original data cursor available. Its header bytes are still recorded.
+Decisions consult the held source, its current use and the resource owner.
+Completed capability reports only describe the resulting work. No extra
+queue, source scan, allocation or retry was introduced.
+
+The [lifecycle regression](../../shardloom-vortex/src/local_primitive_relational_source_demand_ranked_lifecycle_tests.rs)
+verifies unchanged callback counts, rejected certification and recovery in a
+new execution. The 92 targeted release-feature controls cover rank, integer
+contributions, directory refusal, original owner release and declared replay.
+The final focused check and release-surface Clippy passed.
+
+#### Independent provider controls
+
+The [contribution fixture](../../shardloom-vortex/src/universal_format_io/demanded/integer_input/fixture.rs)
+supplies short borrowed dictionaries and repeated values from held ORC stripes
+and IPC messages. It uses the normal region reader, scalar admission, checked
+populations, merge and finalizer. Only this test adapter produces codes from
+these inputs. The production page reader still consumes original Parquet IDs.
+No IPC or ORC file acquires that ability by supplying a row count.
+
+The [same-file control](../../shardloom-vortex/src/local_primitive_relational_source_demand_integer_facts_tests.rs)
+initially failed with a funded IPC directory because the admission check only
+recognized regions present at open. Exact coordinates now come from a held
+region list or a validated cumulative directory. A complete demand must
+cover that directory. Record offsets and discovered counts cannot substitute
+for coordinates. With addresses alone or no usable workspace, ordinary
+execution returns the same aliases, count, mean, sum and extrema. With both
+proofs and the test adapter, the same 12,291 rows contribute runs and codes
+without a relational payload batch. Final owner release returns to zero.
+
+| Evidence varied | Shared behavior exercised |
+| --- | --- |
+| Complete, incomplete and inconsistent statistics | Exact facts precede value contributions. Reads with missing facts still check the requested values. |
+| Validation, cancellation and credit | The ORC fixture rejects invalid codes, inconsistent validity and short input after commitment. It records one start per execution and restores the grant before the next request. Denied optional credit never starts the adapter. |
+| Addresses, hidden keys and payload coordinates | [Materialization controls](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/materialization.rs) use priced Parquet and IPC regions and decline a sequential stream. The test reads the winning two-row IPC message, selects the second value and completes the staged result. Only whole messages are addressable by this reader. |
+| Reader and allocation lifetimes | The same budget distinguishes direct, ordered and assisted work. Unique, already credited and unverified buffers exercise transfer, retention and copy through the last alias. |
+| Destination and consumer | Numeric observations require an eligible destination. Unsupported objectives retain their admitted encoding. Exact output, eligible producer effects and FIFO capacity together allow requested overlap. |
+
+All 122 targeted controls and feature Clippy passed. These are untimed
+inheritance checks. There is no additional directory read, writer pass,
+operator or runtime registration for the test provider.
+
+#### Production entry points and providers
+
+The [public fixture](../../python/tests/native_adaptive_resource_cases.py)
+runs the same 257 input records, with shuffled order, variable strings and
+nullable integers, on nine format declarations and ten physical inputs.
+[All five entry points](../../python/tests/test_native_shared_provider_binding.py)
+compare exact rows and schemas. The first four run in-process with process
+launch denied. Only the explicit CLI case starts a binary.
+
+| Entry | Binding that reaches the resident relational engine | Delivery exercised |
+| --- | --- | --- |
+| Lazy DataFrame | [Connected declarations](../../python/src/shardloom/_connected.py) bind a typed plan or SQL in the selected session. | Collect, write, direct demand and requested overlap. |
+| Python SQL | [Session SQL](../../shardloom-python/src/session.rs) binds named owners and a SQL declaration. | Collect, write, direct demand and requested overlap. |
+| Typed relation | The same session binds the relation and its declared inputs. [Plan preparation](../../shardloom-python/src/plan.rs) calls `prepare_admitted`. | Collect, write, early close and both delivery policies on the same prepared plan. |
+| Embedded workflow | [Workflow preparation](../../shardloom-cli/src/native_runtime_workflow.rs) binds command arguments with the session grant. | Collect, write, early close and both delivery policies. |
+| CLI | [Prepared commands](../../shardloom-cli/src/public_prepared_command.rs) use the same workflow preparation. SQL and typed requests converge at [native binding](../../shardloom-cli/src/public_relational_native_declaration.rs). | Collect and write. The subprocess transport rejects the explicit window before producer demand. |
+
+For each file row below, all five entries ran two hidden-field predicates,
+projection and sort. Each also ran a single-source read and a union with
+direct Vortex under both 16 MiB with one worker and 128 MiB with two workers.
+That gives 100 projection checks and 200 single or mixed reads. Another 80
+writes combine Parquet and IPC, order the result and reopen eight output
+formats at both grants. TSV is input-only in this matrix. Read and write
+checks require the declared resources, a native decision report,
+`fallback_attempted=false` and `external_engine_invoked=false`.
+The controls remain `claim_gate_status=not_claim_grade`.
+
+| Input | Evidence, decision and owner | Refusal or failure control |
+| --- | --- | --- |
+| Vortex | Held layouts and fields feed the native scan. Hidden predicates stay in scan demand. Regional aggregates and owned results retain native arrays. | Reopen individual imported fields and read results after source teardown. |
+| Parquet | Held statistics, roots and physical IDs permit exact facts, staged keys or original-code reduction. The admitted reader owns selected compressed bytes. | Mixed pages, unsupported measures, corrupt final payload, rejected credit and changed generations. |
+| IPC file | Priced independently addressable messages support region retrieval. The existing paid row directory can prove extent. Framing and shared backing allocations stay with the decoder. | Addresses alone decline overlap. Prefix, dictionary, small grant and replacement controls cannot invent exact coordinates. |
+| IPC stream | Sequential framed intake supplies the same native operators. | No file index or implicit replay. A malformed stream fails once. |
+| ORC | Checked stripe and file facts allow metadata, pruning and independent reads. Exact decoded allocations in the same pool keep their credit. | Inconsistent statistics require values. A partial view cannot inherit a full transfer proof. |
+| Avro | Held record offsets can fund independent block reads. Block decoding and framing validation remain mandatory. | Provisional framing cannot certify the population. Invalid blocks, cancellation and later reuse are checked separately. |
+| CSV and TSV | Checked discovery and replay can establish extent separately from offsets. A fixed-width CSV projection reaches requested delivery. | Invalid discarded values still fail discovery. Record framing alone never proves output. |
+| JSON and JSON Lines | The text reader binds projected and hidden fields and keeps validation on discarded values. | Alias and compression controls check declared input rules. No independently selectable rows are assumed. |
+| Iceberg, Delta and Hudi | [Table tests](../../python/tests/test_native_table_binding.py) bind a current or historical snapshot across all five entries. Mappings, partitions and deletes precede native selection, joins and aggregation. | A physical file count cannot certify visibility. Invalid snapshots and unsupported states fail before publication. |
+| In-memory Arrow and native arrays | SQL, typed declarations and DataFrames hold immutable memory, native results or Arrow owners. Only verified buffers move. The other entries accept declared values through [command inputs](../../shardloom-cli/tests/public_memory_inputs.rs). | A process cannot borrow a live Python object. Exhausted credit, conflicting names and aliases preserve owner lifetimes. Constant, dictionary, run-end and primitive reduction are exercised directly in Rust. |
+| External batches | [Typed declarations and SQL](../../python/tests/test_native_input_ownership_binding.py) bind factories before demand. [DataFrame and SQL terminals](../../python/tests/test_native_binding.py) preserve order, close and original effects. | A live callback cannot be supplied as workflow command arguments or a CLI pointer. Denial precedes demand. Cancellation, close and late exceptions prevent publication, preserve retained results and permit a new execution. |
+
+[Delivery controls](../../python/tests/test_native_output_window_binding.py)
+retain a batch across early termination and session close. Both a typed
+projection and an embedded workflow subsequently complete direct and FIFO
+consumption of 5,157 rows with the same preparation. The final alias releases
+the remaining credit. Ordinary collection has no consumer acknowledgment.
+
+The focused public run passed 79 distinct Python tests and seven CLI memory
+tests. The [physical controls](#independent-provider-controls) exercise grant
+denial, cancellation and recovery at their shared owners. The table records
+representative paths. The shared owners carry the fault injection tests.
+Only supported physical operations are admitted. No new transport or
+reader was registered.
+
 #### Writer admission after G244
 
 The original grant treated all dictionary candidates as a unit. On
@@ -1187,6 +1324,30 @@ two, two and five interners. Checks cover high bits, hash collisions,
 slices, NULLs, nested leaves, a distribution shift, physical column
 metadata and final release. Keep the admission change for review.
 No elapsed storage cost or change to existing input files follows.
+
+### Architectural acceptance
+
+The [final build](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md)
+closes the [ten steps](phased-execution-plan.md#series-3--physical-representation-and-throughput)
+for the existing execution contract. Each decision below has a production
+caller and an executable control. A missing proof rules out an optional
+operation before consumption. A failure during execution ends that request.
+
+| Requirement | Evidence and boundary |
+| --- | --- |
+| Sequential access and incremental capabilities | [Five public entry points](#production-entry-points-and-providers) give a sequential IPC stream and an indexed file the same relational work. A file can independently supply addresses, costs or a funded row directory. Only the proved properties apply. |
+| Equivalent facts and shared aggregate semantics | [Scalar intake](#one-scalar-integer-input) and [independent controls](#independent-provider-controls) converge on the same native finalizer for metadata, original codes, runs and values. Test adapters supplying codes for ORC and IPC do not grant those readers production code access. |
+| Selection, completion and error order | [Priced key and payload decisions](#share-physical-evidence-region-selection-and-late-materialization) keep mappings inside readers. IPC can retrieve winning messages. Exact row retrieval needs a separate proof. A [committed failure](#source-commitment-and-reuse) cannot reopen a producer. |
+| Resource grants and lifetime | [Two readers under one grant](#source-extent-and-live-ownership) distinguish synchronous reduction from ordered delivery. Credit for a retained alias survives the last acknowledgment. |
+| Writing and delivery | [Ingestion, export and fanout](#numeric-writer-evidence-and-one-output-replay) share eligible numeric evidence. Each destination owns its encoding and reservations. [Delivery](#producer-and-consumer-delivery) requires both the original producer and an explicitly capable consumer. |
+| Engine boundaries | [Bound evidence](#source-extent-and-live-ownership) comes from the current owners. Completed observations describe what happened. The public matrix uses the existing Vortex engine, range scheduler and memory pool. No implicit conversion pass, extra scheduler or external execution was added. |
+
+The [comparison and verification](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md#verification)
+record the release build, tests, files and scope. Provider-specific
+read costs and legal physical operations still vary. A new provider must
+bind its generation, mappings and owners and demonstrate each operation.
+This work adds no file format or public transport. The CPU and worker
+studies remain paused. Public support claims are unchanged.
 
 ### Series 3 evidence
 

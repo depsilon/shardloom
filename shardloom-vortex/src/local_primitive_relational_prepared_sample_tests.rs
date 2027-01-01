@@ -772,7 +772,7 @@ fn prepared_sampling_arrow_completion_cancellation_clears_successful_native_mode
         let result = if output_window {
             prepared.for_each_arrow_batch_with_output_window(
                 &cancellation,
-                || false,
+                || OutputConsumer::Direct,
                 |window| {
                     assert!(window.is_none());
                     Ok(())

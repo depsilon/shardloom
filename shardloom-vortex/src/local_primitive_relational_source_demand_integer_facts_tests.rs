@@ -361,6 +361,80 @@ fn integer_contributions_share_one_completion_and_never_restart_a_committed_read
 }
 
 #[test]
+fn integer_contributions_require_both_validated_coordinates_and_a_funded_reader() {
+    use super::super::{indexed::Indexed, track_a_tests::with_parallelism};
+    use crate::universal_format_io::demanded::{ContributionFixture, Fault};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let files = Indexed::new();
+    let path = files.0.join("source.arrow");
+    let values = RecordBatch::try_from_iter([(
+        "n",
+        Arc::new(Int64Array::from_iter(
+            (0..12_291_i64).map(|n| (n % 7 != 0).then_some(n / 5 - 5)),
+        )) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    let batches = [0, 4_097, 8_194].map(|start| values.slice(start, 4_097));
+    files.write("source.arrow", &batches, None);
+    let token = CancellationToken::default();
+    let ordinary = files.prepare(totals).collect_jsonl(&token).unwrap();
+
+    // The file and adapter stay fixed. Message addresses alone do not prove
+    // populations. Discovery with one lane does not price another reader.
+    for (lanes, hold, active) in [(2, false, false), (1, true, false), (2, true, true)] {
+        let probe = Arc::new(ContributionFixture::new(Fault::None));
+        let mut prepared = prepare_relational_with_schema(with_parallelism(lanes, 64 << 20), |p| {
+            let mut source = LocalColumnarSource::admit(
+                &path,
+                "arrow-ipc",
+                &p.shared_memory_pool(),
+                &p.cancellation_token(),
+            )?;
+            Arc::get_mut(&mut source).unwrap().contributions = Some(Arc::clone(&probe));
+            p.register_local_source(DatasetUri::new(path.display().to_string())?, source)?;
+            Ok(totals(scan(&path, None)))
+        })
+        .unwrap();
+        let local = prepared.batch_sources[0].local.as_mut().unwrap();
+        assert_eq!(local.complete_output_rows(), None);
+        if hold {
+            assert_eq!(
+                local
+                    .hold_complete_extent(&prepared.session, &token)
+                    .unwrap(),
+                Some(12_291)
+            );
+        }
+        let pool = prepared.session.shared_memory_pool();
+        let before = pool.snapshot().reserved_bytes;
+        let result = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(json_rows(&result), json_rows(&ordinary));
+        assert_eq!(
+            probe.started.load(Relaxed) > 0,
+            active,
+            "lanes={lanes}, hold={hold}"
+        );
+        assert_eq!(probe.codes.load(Relaxed) > 0, active);
+        assert_eq!(probe.runs.load(Relaxed) > 0, active);
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.payload_batches == 0, active);
+        assert!(report.columnar_data_read_bytes > 0 && report.end_of_input_observed);
+        assert!(
+            !result
+                .execution
+                .native_io_certificate
+                .side_effects
+                .fallback_attempted
+        );
+        drop(result);
+        assert_eq!(pool.snapshot().reserved_bytes, before);
+        drop(prepared);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn exact_integer_metadata_uses_only_complete_agreeing_stripe_and_file_evidence() {
     for mode in [
         "complete",

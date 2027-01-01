@@ -9,7 +9,8 @@ use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_vortex::{
     VortexLocalPrimitiveRowExportFormat as Format,
     local_primitives::prepared_relational::{
-        ExecutedVortexRelational, PreparedVortexRelational, VortexRelationalBatchInput,
+        ExecutedVortexRelational, OutputConsumer, PreparedVortexRelational,
+        VortexRelationalBatchInput,
     },
     resident_session::{NativeArrowExportReport, OwnedVortexResultBatch},
 };
@@ -159,18 +160,13 @@ impl PreparedNativeOperation {
         input: Option<NativeArrowInput<'_>>,
         consume: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<ExecutedArrowNativeOperation> {
-        let operation = &self.operation;
-        let completed = if let Some(input) = input {
-            input
-                .bind(operation)?
-                .for_each_arrow_batch(cancellation, consume)?
-        } else {
-            operation.for_each_arrow_batch(cancellation, consume)?
-        };
-        Ok(ExecutedArrowNativeOperation {
-            execution: self.relational_execution(completed.execution),
-            export: completed.export,
-        })
+        self.for_each_arrow_batch_with_output_window(
+            cancellation,
+            input,
+            || OutputConsumer::Direct,
+            |_| Ok(()),
+            consume,
+        )
     }
 
     /// Select the finite output-window policy through the actual native plan.
@@ -180,7 +176,7 @@ impl PreparedNativeOperation {
         &self,
         cancellation: &CancellationToken,
         input: Option<NativeArrowInput<'_>>,
-        requested: impl FnOnce() -> bool,
+        consumer: impl FnOnce() -> OutputConsumer,
         initialize: impl FnOnce(
             Option<shardloom_vortex::local_primitives::prepared_relational::OutputCreditWindow>,
         ) -> Result<()>,
@@ -192,14 +188,14 @@ impl PreparedNativeOperation {
                 .bind(operation)?
                 .for_each_arrow_batch_with_output_window(
                     cancellation,
-                    requested,
+                    consumer,
                     initialize,
                     consume,
                 )?
         } else {
             operation.for_each_arrow_batch_with_output_window(
                 cancellation,
-                requested,
+                consumer,
                 initialize,
                 consume,
             )?

@@ -23,6 +23,57 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### December 31, 2026 — Verify the shared physical execution decisions
+
+Series 3 step 10 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+closed the [inheritance checks](architectural-performance-review-2026-12-30.md#architectural-acceptance)
+at `aa01c9dd3`. Formatting, workspace and feature Clippy, 3,453
+workspace tests and 5,905 release-feature native tests passed.
+The [checks and limits](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md#verification)
+identify the ignored tests and separate installed, writer and delivery
+controls. One frozen pass verified 444 results on the same build.
+The [G245 comparison](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md) recorded
+`drop` against G223 on the 111 Parquet workflows. G223 remains the performance reference.
+Preserve the architectural changes and prior decisions. Stop for review.
+
+#### December 31, 2026 — Exercise the five public execution entry points
+
+Series 3 step 9 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+verified the [production matrix](architectural-performance-review-2026-12-30.md#production-entry-points-and-providers).
+The file controls include both IPC representations across all five entry
+points. Typed and workflow streams release their final aliases and reuse
+their prepared plans after an early close. The targeted runs passed 79
+distinct Python checks and seven CLI memory checks. No benchmark or public
+support change follows from these correctness checks.
+
+#### December 31, 2026 — Prove shared choices with independent inputs
+
+Verified one contribution adapter across two different region owners. A
+validated, funded directory now reaches the shared scalar contract. Missing
+coordinates or cost leave the value reader available, and committed errors
+remain terminal. The hidden-key control reads the actual winning payload.
+All 122 focused tests and feature Clippy passed. See the
+[independent controls](architectural-performance-review-2026-12-30.md#independent-provider-controls).
+
+#### December 31, 2026 — Bind source reuse to completed input
+
+Series 3 step 2 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+uses one [source commitment decision](architectural-performance-review-2026-12-30.md#source-commitment-and-reuse)
+for new reads, completed replay and failed demand. A consumer sentinel stays
+the first error. Further demand before disposal cannot return an eligibility
+miss, issue another callback or certify completion. The focused suite and
+release-surface Clippy passed.
+
+#### December 31, 2026 — Bind delivery at one native boundary
+
+Series 3 step 7 on [#2020](https://github.com/depsilon/shardloom/pull/2020)
+removed the Python eligibility decision. The same native call now binds
+the producer's original effects and the transport's FIFO, partition and
+capacity requirements. Verified same-session and cross-session preparation,
+file and text projections, refusal, acknowledgment and final owner release.
+See [producer and consumer delivery](architectural-performance-review-2026-12-30.md#producer-and-consumer-delivery).
+No timing or change to the accepted reference.
+
 #### December 31, 2026 — Share writer evidence across ingestion, export and fanout
 
 Unified credited result capture and staging for both fanout producers. Bound

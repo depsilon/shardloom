@@ -1,5 +1,6 @@
 //! Held indexed files use the common range admission, order and receipts.
 use super::*;
+use crate::local_primitives::prepared_relational::OutputConsumer;
 use arrow_ipc::{
     CompressionType,
     writer::{FileWriter, IpcWriteOptions},
@@ -420,7 +421,12 @@ fn indexed_delivery_requires_a_funded_complete_directory_for_this_generation() {
             count: 17,
         }))
     });
-    assert!(prefix.output_credit_window(true).unwrap().is_none());
+    assert!(
+        prefix
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_none()
+    );
     let limited = prefix.batch_sources[0].local.as_mut().unwrap();
     assert_eq!(
         limited
@@ -434,7 +440,12 @@ fn indexed_delivery_requires_a_funded_complete_directory_for_this_generation() {
     let mut prepared = files.prepare(|scan| scan);
     let pool = prepared.session.shared_memory_pool();
     let initial = pool.snapshot().reserved_bytes;
-    assert!(prepared.output_credit_window(true).unwrap().is_none());
+    assert!(
+        prepared
+            .output_credit_window(OutputConsumer::TEST_FIFO)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(pool.snapshot().reserved_bytes, initial);
     let local = prepared.batch_sources[0].local.as_mut().unwrap();
     assert_eq!(local.complete_output_rows(), None);
@@ -460,7 +471,12 @@ fn indexed_delivery_requires_a_funded_complete_directory_for_this_generation() {
     assert!(charged > initial);
     assert_eq!(local.complete_output_rows(), Some(3501));
     assert!(headers > 0);
-    assert!(prepared.output_credit_window(false).unwrap().is_none());
+    assert!(
+        prepared
+            .output_credit_window(OutputConsumer::Direct)
+            .unwrap()
+            .is_none()
+    );
     super::credit_window_file_tests::verify_held_rows(&prepared, 3501);
     assert_eq!(pool.snapshot().reserved_bytes, charged);
     let replacement = files.0.join("replacement");
@@ -469,7 +485,7 @@ fn indexed_delivery_requires_a_funded_complete_directory_for_this_generation() {
     let mut sent = 0;
     let failure = prepared.for_each_arrow_batch_with_output_window(
         &token,
-        || true,
+        || OutputConsumer::TEST_FIFO,
         |_| Ok(()),
         |_| {
             sent += 1;
@@ -760,7 +776,12 @@ fn independent_ipc_rejects_streams_and_dictionary_files_before_the_directory() {
         );
         let source = prepared.batch_sources[0].local.as_ref().unwrap();
         assert_eq!(source.complete_output_rows(), None);
-        assert!(prepared.output_credit_window(true).unwrap().is_none());
+        assert!(
+            prepared
+                .output_credit_window(OutputConsumer::TEST_FIFO)
+                .unwrap()
+                .is_none()
+        );
         prepared
             .session
             .with_native_execution_context(&token, |context| {

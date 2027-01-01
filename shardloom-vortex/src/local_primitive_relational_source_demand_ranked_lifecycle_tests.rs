@@ -108,6 +108,39 @@ fn ranked_demand_empty_selection_reuses_rank_metadata_under_full_pressure() {
     assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
 }
 
+fn check_failed_read(
+    input: &Execution<'_, '_>,
+    context: &NativeExecutionContext<'_>,
+    hook: &mut Hook<'_>,
+) {
+    // A different optional strategy must see a failed source,
+    // never an unused producer or an ordinary eligibility miss.
+    let calls = (hook.rank_calls, hook.payload_calls);
+    let metrics = Metrics {
+        input: Some(input),
+        ..Metrics::default()
+    };
+    let errors = [
+        input.run_ranked(0, &["id".into()], 2, context, hook).err(),
+        input.integer_aggregate(0, &mut [], context).err(),
+        input
+            .run(0, context, &metrics, &mut |_| {
+                panic!("failed input reopened")
+            })
+            .err(),
+    ];
+    for error in errors {
+        assert!(
+            error
+                .unwrap()
+                .to_string()
+                .contains("requires completed input")
+        );
+    }
+    assert!(input.completed(context, &metrics).is_err());
+    assert_eq!((hook.rank_calls, hook.payload_calls), calls);
+}
+
 #[test]
 fn ranked_demand_phase_failures_reject_completion_release_credits_and_allow_fresh_retry() {
     for failure in [
@@ -146,7 +179,12 @@ fn ranked_demand_phase_failures_reject_completion_release_credits_and_allow_fres
             .session
             .with_native_execution_context(&token, |context| {
                 let input = Execution::new(&prepared, None)?;
-                assert!(input.run_ranked(0, &["id".into()], 2, context, &mut hook)?);
+                let first = input.run_ranked(0, &["id".into()], 2, context, &mut hook);
+                if failure == "consumer" {
+                    assert!(first.is_err());
+                    check_failed_read(&input, context, &mut hook);
+                }
+                assert!(first?);
                 Ok(())
             });
         let error = result.expect_err(&format!("phase failure {failure} must not complete"));

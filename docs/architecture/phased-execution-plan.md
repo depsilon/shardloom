@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20, Series 3, is active.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20, Series 3, awaits maintainer review.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Complete [Series 3](#series-3--physical-representation-and-throughput) on [PR #2019](https://github.com/depsilon/shardloom/pull/2019). | Check the remaining decisions and run the final build once on four inputs. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Review [Series 3](#series-3--physical-representation-and-throughput) in [#2019](https://github.com/depsilon/shardloom/pull/2019) and [#2020](https://github.com/depsilon/shardloom/pull/2020). | The authorized comparison is complete. Stop here for review. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -295,39 +295,37 @@ implementation brief replaces the earlier order under item 20 and
 The [G243 implementation and comparison](../benchmarks/overall-workload-2026-12-22/shared-universal-physical-execution/README.md)
 cover the first integration. That pass recorded a loss. Keep the build
 and measurements. [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
-was the retained parent for both comparisons.
+was the retained parent for all three comparisons.
 
 ##### Series 3 — physical representation and throughput
 
-**Reopened after review.** The [G244 comparison](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
-verified 111 statements on each of four inputs. The ordinary Parquet
-verdict was `drop`. G223 remains the accepted performance reference.
-Keep the implementation, the untimed writer and delivery checks and all
-prior observations. The maintainer authorized one further four-input
-comparison after the remaining implementation and checks. See the
-[remaining decisions](architectural-performance-review-2026-12-30.md#remaining-decisions)
-for the production callers, tradeoffs and checks.
+**Stopped for review.** [G245](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md)
+verified the completed build on 444 calls. Its Parquet workflow decision
+was `drop`. G223 remains the performance reference.
+The implementation stays available for review under the maintainer's
+instruction regardless of that decision. The earlier [G244 comparison](../benchmarks/overall-workload-2026-12-22/shared-provider-inheritance/README.md)
+recorded a loss. See the [acceptance record](architectural-performance-review-2026-12-30.md#architectural-acceptance)
+for the tested scope and remaining provider limits.
 
-The resubmitted brief requires eligible providers to inherit the same
-decisions. An implementation, exercised production paths, and evidence
-for each affected workflow are separate requirements. Check each against
-the [reuse map](architectural-performance-review-2026-12-30.md#universal-execution-contract)
-and [decision record](architectural-performance-review-2026-12-30.md#provider-inheritance)
-before declaring completion. Preserve correctness, deterministic errors,
-live grants and ownership even when the workflow takes longer.
+The [reuse map](architectural-performance-review-2026-12-30.md#universal-execution-contract)
+and [decisions](architectural-performance-review-2026-12-30.md#provider-inheritance)
+cover correctness, deterministic errors, live grants and owner lifetimes
+from source demand to publication. A physical operation can run only
+when the held source and actual consumer supply its required evidence.
 
 The [review of PR #2019](https://github.com/depsilon/shardloom/pull/2019)
 at `49411e613` reopened architectural acceptance. G244's checks for
 original codes, joins, profiling, delivery and arm64 instructions
 remain historical evidence. They did not establish that every provider
-inherits each decision. Track the ten requirements below against the
+inherits each decision. The follow-up in [#2020](https://github.com/depsilon/shardloom/pull/2020)
+verifies the
 [inheritance criteria](architectural-performance-review-2026-12-30.md#inheritance-criteria).
 
-- [ ] **Make physical execution decisions once for every eligible provider.**
+- [x] **Make physical execution decisions once for every eligible provider.**
   - **Execution checklist:**
     - [x] **1. Bind independent physical evidence.** Distinguish validated extent from offsets, projection, replay,
       selection, ownership and batching on the held generation.
-    - [ ] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
+    - [x] **2. Centralize shared decisions.** Bind legal operations before consumption, decline on missing proof
       and propagate committed failures without a second read.
     - [x] **3. Unify encoded contributions.** Move exact integer facts, partials and completion above physical
       page access. Preserve metadata priority, native owners and
@@ -339,15 +337,15 @@ inherits each decision. Track the ten requirements below against the
     - [x] **6. Share writer evidence.** Carry bounded numeric observations through native ingestion, query
       export and fanout. Bind each destination once and reopen large
       independent fixtures.
-    - [ ] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,
+    - [x] **7. Bind producer and consumer delivery.** Require exact output and eligible producer effects, capacity,
       ordered acknowledgments and final validation. Verify complete and
       incomplete directories.
-    - [ ] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent
+    - [x] **8. Prove inheritance independently.** Exercise shared admission, execution and completion with independent
       evidence, denied credit, cancellation, failure and recovery.
-    - [ ] **9. Verify the production matrix.** Trace native and compatibility providers across all five entry
+    - [x] **9. Verify the production matrix.** Trace native and compatibility providers across all five entry
       points. Record real execution, ownership, conservative declines and
       unsupported combinations.
-    - [ ] **10. Verify architectural completion.** Reconcile the acceptance criteria and evidence with the PR. Run
+    - [x] **10. Verify architectural completion.** Reconcile the acceptance criteria and evidence with the PR. Run
       final gates, then one isolated four-input comparison and stop for
       review.
   - **ShardLoom technique review:** FileKernel and Chrysalis use shared
@@ -357,12 +355,12 @@ inherits each decision. Track the ten requirements below against the
     grants govern work. Keep adapters limited to physical access and
     lowering. Require `fallback_attempted=false`,
     `external_engine_invoked=false` and `claim_gate_status=not_claim_grade`.
-  - **Evidence and acceptance.** Preserve every [previous decision](phased-execution-completed-ledger.md#recent-completed-session-ledger).
-    Check writers and delivery without timing under the [workflow boundaries](architectural-performance-review-2026-12-30.md#series-3-evidence).
-    Use one authorized [111 and 444 comparison](#5-worker-settings-and-whole-workload-acceptance)
-    on the final build. Keep the verdict distinct from the instruction to
-    preserve the implementation even if slower. Do not resume CPU or worker
-    studies, competitors, CSV, TSV or Avro timings. No public ranking.
+  - **Evidence and acceptance.** The [acceptance record](architectural-performance-review-2026-12-30.md#architectural-acceptance)
+    distinguishes production operations from test-only contributions. Checks
+    for writers and delivery were untimed. The [four-input comparison](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md)
+    used 111 statements per input and one build. Keep [prior results](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+    CPU and worker profiling, competitors, CSV, TSV and Avro timing remain
+    paused. No public ranking.
 
 ##### Series 1 — historical decisions
 

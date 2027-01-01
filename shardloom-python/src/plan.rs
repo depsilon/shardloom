@@ -141,12 +141,6 @@ impl PlanCore {
         Ok(kinds)
     }
 
-    /// A producer declaration remains effectful/one-shot even when preparation
-    /// has collected its current values into a native memory source.
-    pub(super) fn output_window_source_allowed(&self) -> bool {
-        !self.inputs.has_batches()
-    }
-
     pub(super) fn with_prepared<T>(
         &self,
         resources: ExecutionResources,
@@ -525,7 +519,7 @@ impl NativePlan {
             resources,
             &cancellation,
             timeout,
-            output_window_bytes != 0,
+            output_window_bytes,
         ))
     }
 

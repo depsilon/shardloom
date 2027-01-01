@@ -65,18 +65,13 @@ impl PreparedVortexRelational {
         input: Option<super::batch_input::Provider<'_>>,
         consume: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<ExecutedVortexArrowRelational> {
-        let sampling = self.sampling_failure_guard();
-        let mut delivery = NativeArrowBatchDelivery::new(&self.session, cancellation, consume);
-        let execution = self.for_each_batch_with_input(
+        self.for_each_arrow_batch_with_input_and_output_window(
             cancellation,
-            super::BATCH_ROWS,
-            super::FileScanBatching::Output,
             input,
-            |array, context| delivery.push(array, context),
-        )?;
-        let result = finish_delivery(execution, delivery)?;
-        sampling.complete();
-        Ok(result)
+            || super::OutputConsumer::Direct,
+            |_| Ok(()),
+            consume,
+        )
     }
 
     /// Initialize the finite output-window policy inside native execution.
@@ -86,14 +81,14 @@ impl PreparedVortexRelational {
     pub fn for_each_arrow_batch_with_output_window(
         &self,
         cancellation: &CancellationToken,
-        requested: impl FnOnce() -> bool,
+        consumer: impl FnOnce() -> super::OutputConsumer,
         initialize: impl FnOnce(Option<super::OutputCreditWindow>) -> Result<()>,
         consume: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<ExecutedVortexArrowRelational> {
         self.for_each_arrow_batch_with_input_and_output_window(
             cancellation,
             None,
-            requested,
+            consumer,
             initialize,
             consume,
         )
@@ -103,7 +98,7 @@ impl PreparedVortexRelational {
         &self,
         cancellation: &CancellationToken,
         input: Option<super::batch_input::Provider<'_>>,
-        requested: impl FnOnce() -> bool,
+        consumer: impl FnOnce() -> super::OutputConsumer,
         initialize: impl FnOnce(Option<super::OutputCreditWindow>) -> Result<()>,
         consume: impl FnMut(RecordBatch) -> Result<()>,
     ) -> Result<ExecutedVortexArrowRelational> {
@@ -115,7 +110,7 @@ impl PreparedVortexRelational {
             super::FileScanBatching::Output,
             input,
             || {
-                let admission = self.output_credit_window(requested())?;
+                let admission = self.output_credit_window(consumer())?;
                 let completion = admission
                     .as_ref()
                     .map(super::OutputCreditWindow::completion);

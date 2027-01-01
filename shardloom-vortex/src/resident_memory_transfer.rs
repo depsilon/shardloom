@@ -45,6 +45,9 @@ impl ResidentMemorySource {
             cancellation,
         )?;
         let mut builder = MemoryBatchSourceBuilder::new(session, cancellation.clone())?;
+        if self.0.origin == super::MemoryOrigin::Producer {
+            builder = builder.one_shot();
+        }
         builder.push_native_copy(&self.0.array)?;
         let mut copied = builder.finish()?;
         std::sync::Arc::get_mut(&mut copied.0)
