@@ -6,6 +6,9 @@ use super::*;
 use shardloom_core::{BinaryOp, ScalarValue};
 use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
 
+#[path = "local_primitive_relational_computation_expression_tests.rs"]
+mod expressions;
+
 fn policy() -> VortexLocalPrimitiveExecutionPolicy {
     let mut grant = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(4, 1).unwrap();
     grant.resource_envelope.memory_budget_bytes = 64 << 20;

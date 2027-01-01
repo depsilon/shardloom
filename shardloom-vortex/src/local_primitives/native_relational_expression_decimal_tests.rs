@@ -14,6 +14,9 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[path = "native_relational_expression_product_tests.rs"]
+mod products;
+
 #[cfg(debug_assertions)]
 fn check_preparations(
     left: &ArrayRef,
