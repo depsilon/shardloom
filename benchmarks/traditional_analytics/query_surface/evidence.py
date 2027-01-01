@@ -10,15 +10,65 @@ from .report import STATUSES
 from .semantics import schema_record
 
 
-def validate_computation(values, output_rows, output_batches):
-    """Reconcile completed computation at known boundaries, without deducing a route."""
-    if not isinstance(values, dict) or any(
-        type(n) is not int or not 0 <= n < 2**64 for n in values.values()
-    ):
+# Schema versions describe the nested computation record. The enclosing
+# native_completed_v1 record has independent scan and operator domains.
+COMPUTATION_SCHEMA = "computation-v2"
+COMPUTATION_V1_FIELDS = frozenset("""
+    aggregate_states_created aggregate_batches aggregate_range_deliveries
+    aggregate_range_rows aggregate_column_resolutions aggregate_validity_preparations
+    aggregate_value_preparations aggregate_column_reuses aggregate_numeric_bound_batches
+    aggregate_numeric_bound_rows aggregate_integer_total_rows
+    aggregate_numeric_state_reuses aggregate_numeric_reused_rows
+    aggregate_calculated_total_rows aggregate_calculated_column_rows match_frame_batches
+    match_frame_rows matched_group_ordinal_rows group_key_preparations
+    group_input_batches group_ordinal_rows raw_cell_requests matched_key_segment_lookups
+    matched_key_binary_searches row_location_searches row_location_binary_searches
+    expression_results expression_result_rows expression_output_reuses
+    expression_decimal_passes expression_decimal_rows expression_bounded_product_rows
+    expression_decimal_literal_rows decimal_operand_loads
+    expression_numeric_binary_batches expression_numeric_binary_rows
+    expression_numeric_scalar_batches expression_numeric_scalar_rows decimal_block_merges
+    decimal_block_rows decimal_block_values decimal_sequential_adds
+    aggregate_output_batches aggregate_output_rows partial_measure_capacity_bytes
+    merge_mapping_entries merge_mapping_capacity_bytes existing_group_matches
+    group_mapping_capacity_bytes numeric_arrays_built numeric_value_bytes_built
+    numeric_copied_value_bytes publication_batches publication_rows
+""".split())
+COMPUTATION_FIELDS = COMPUTATION_V1_FIELDS | frozenset("""
+    aggregate_inputs_retained aggregate_integer_segments aggregate_input_credit_declines
+    short_group_prepared_spans short_group_prepared_rows grouped_additive_blocks
+    grouped_additive_rows grouped_count_traversals_saved typed_measure_merges
+    general_measure_merges short_group_direct_spans short_group_direct_rows
+    short_group_dictionary_rows short_group_rebindings short_group_allocations
+    short_group_rows short_group_hits short_group_tiles
+""".split())
+
+
+def validate_computation(values, output_rows, output_batches, *, schema=COMPUTATION_SCHEMA):
+    """Require complete observed counts. Never infer a version from missing keys."""
+    if schema == COMPUTATION_SCHEMA:
+        required = COMPUTATION_FIELDS
+    elif schema == "computation-v1":
+        required = COMPUTATION_V1_FIELDS
+    else:
+        raise ValueError("unknown computation schema")
+    if not isinstance(values, dict) or values.keys() != required:
+        raise ValueError(f"missing or unexpected completed computation fields for {schema}")
+    if any(type(n) is not int or not 0 <= n < 2**64
+           for n in (*values.values(), output_rows, output_batches)):
         raise ValueError("invalid completed computation counts")
-    if (values.get("publication_rows") != output_rows
-            or values.get("publication_batches") != output_batches or not output_batches):
+    if (values["publication_rows"] != output_rows
+            or values["publication_batches"] != output_batches or not output_batches):
         raise ValueError("publication differs from completed output")
+    if schema == COMPUTATION_SCHEMA:
+        if not (values["short_group_dictionary_rows"] <= values["short_group_direct_rows"]
+                and values["short_group_direct_rows"] + values["short_group_prepared_rows"]
+                <= values["short_group_hits"] <= values["short_group_rows"]):
+            raise ValueError("inconsistent short group populations")
+        if (values["grouped_additive_blocks"] > values["grouped_additive_rows"]
+                or values["short_group_prepared_spans"] > values["short_group_prepared_rows"]
+                or values["short_group_direct_spans"] > values["short_group_direct_rows"]):
+            raise ValueError("more nonempty group blocks than covered rows")
     for portion, total in (
         ("decimal_block_values", "decimal_block_rows"),
         ("expression_bounded_product_rows", "expression_decimal_rows"),
@@ -28,7 +78,7 @@ def validate_computation(values, output_rows, output_batches):
         ("row_location_binary_searches", "row_location_searches"),
         ("matched_key_binary_searches", "matched_key_segment_lookups"),
     ):
-        if portion not in values or total not in values or values[portion] > values[total]:
+        if values[portion] > values[total]:
             raise ValueError(f"inconsistent completed computation {portion} / {total}")
 
 
