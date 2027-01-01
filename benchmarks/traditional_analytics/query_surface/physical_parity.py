@@ -41,6 +41,7 @@ COUNTERS = {
         "rows_decoded",
     ),
     "native_source_metadata_count_": ("sources", "rows"),
+    "native_source_coverage_": ("field_rows", "regions", "retained_bytes"),
     "native_source_ranked_": (
         "sources", "rank_columns", "rank_rows", "payload_rows", "rank_group_visits",
         "payload_group_visits", "rank_read_bytes", "payload_read_bytes", "selected_rows",
@@ -276,9 +277,11 @@ def run_ranked(observed):
         with tempfile.TemporaryDirectory(prefix="physical-ranked-") as tmp:
             paths = _write_fixtures(Path(tmp), {"events": make_table(scattered)})
             for kind in READERS:
-                with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=4) as ctx:
-                    read_file = getattr(ctx, READERS[kind])
-                    for name, control in controls.items():
+                for name, control in controls.items():
+                    # Hold no projected columns from a previous request.
+                    # Coverage reuse has its own multi-request controls.
+                    with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=4) as ctx:
+                        read_file = getattr(ctx, READERS[kind])
                         sources = {"events": read_file(paths[kind]["events"])}
                         work = _check_values(ctx, sources, name, control, kind, observed, types)
                         proof[kind][name] = work
@@ -288,6 +291,22 @@ def run_ranked(observed):
         require(any(work.get(reached, 0) for work in results.values()), f"{kind} never ranked")
         require(all(not work.get(reached, 0) for case, work in results.items() if case.endswith("_dense")),
                 f"{kind} staged an excessive prefix")
+        require(all(not work.get("native_source_coverage_field_rows", 0) for work in results.values()),
+                f"{kind} reused prior coverage in an isolated control")
+        for population, groups in (("clustered", 1), ("scattered", 7)):
+            # Four rows after offset three require seven retained winners.
+            # Hidden keys and rank order must survive original-position retrieval.
+            wide = results[f"{population}_w64_k4_o3"]
+            if kind == "vortex":
+                require(wide.get(reached) == 7, "Vortex lost a selected payload coordinate")
+                continue
+            require(wide["native_source_ranked_rank_rows"] == 65_536
+                    and wide["native_source_ranked_selected_rows"] == 7
+                    and wide["native_source_ranked_payload_group_visits"] == groups,
+                    f"{kind} rank and selected-group populations")
+            expected = groups * 8192 if kind == "ipc" else 7
+            require(wide["native_source_ranked_payload_rows"] == expected,
+                    f"{kind} selected-row versus whole-group retrieval")
     return proof
 
 

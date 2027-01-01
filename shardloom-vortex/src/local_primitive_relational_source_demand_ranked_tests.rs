@@ -560,6 +560,46 @@ fn ranked_demand_parallel_keys_and_sparse_payloads_preserve_coverage_and_aliases
 }
 
 #[test]
+fn ranked_demand_short_prefix_uses_exact_positions_before_whole_regions() {
+    // The prefix fits in fewer groups than the inventory, even when the
+    // tied winners touch three of four groups. A short prefix must not
+    // make an otherwise legal sparse projection lose its row coordinates.
+    for (winners, regions) in [([0, 1, 2], 1), ([0, 512, 1024], 3)] {
+        let fixture = wide_integers(|row| Some(i64::from(!winners.contains(&row))));
+        let input = limit(
+            sorted(
+                fixture.scan(&[], None),
+                vec![key("score", false, NullOrder::Last)],
+            ),
+            1,
+            2,
+        );
+        let prepared = fixture.prepare(&input);
+        let memory = prepared.session.shared_memory_pool();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert!(result.execution.native_io_certificate.is_certified());
+        let report = result.execution.input.as_ref().unwrap();
+        assert_eq!(report.ranked_rank_rows, 2048);
+        assert_eq!(report.ranked_selected_rows, 3);
+        assert_eq!(report.ranked_payload_groups, regions);
+        assert_eq!(report.ranked_payload_rows, 3);
+        assert_eq!(report.columnar_rows_decoded, 2051);
+        let expected = winners[1..]
+            .iter()
+            .map(|&id| {
+                json!({"id":id,"score":0,"a":(id%3 != 0).then_some(id * 19),
+                   "b":u64::MAX-id.unsigned_abs()})
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(json_rows(&result), expected);
+        drop((result, prepared));
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn ranked_demand_disjoint_keys_and_selected_integer_payload_preserve_every_winner() {
     // Adjacent winners, gaps, ties, nulls and the final physical row.
     // Each group contributes even though the requested prefix exceeds

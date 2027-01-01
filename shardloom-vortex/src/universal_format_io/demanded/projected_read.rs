@@ -8,10 +8,12 @@ use super::{
 #[derive(Clone, Copy)]
 pub(super) enum PayloadAccess<'a> {
     Regions,
-    SelectedRows(&'a [SourceGroup]),
-    /// The payload cursor can consume an exact winner list, but even a
-    /// single selected row incurs the entire projected region's read.
-    Disjoint(&'a [SourceGroup]),
+    /// Disjoint fields read disjoint physical bytes. A sparse read pays
+    /// for each selected chunk even when it decodes just one position.
+    IndependentColumns(&'a [SourceGroup]),
+    /// Both projections must pay the common framing cost per region.
+    /// Admission requires a disjoint projection and a strict byte saving.
+    SharedFraming(&'a [SourceGroup]),
 }
 
 pub(super) struct PricedProjection<'a> {
@@ -38,12 +40,12 @@ impl PreparedColumnarSource {
             IndependentRegions::Held(groups) if self.source.direct_chunks() => (
                 Directory::Chunks,
                 groups.len(),
-                PayloadAccess::SelectedRows(groups),
+                PayloadAccess::IndependentColumns(groups),
             ),
             IndependentRegions::Held(groups) if super::orc::can_price(self) => (
                 Directory::Stripes,
                 groups.len(),
-                PayloadAccess::Disjoint(groups),
+                PayloadAccess::SharedFraming(groups),
             ),
             IndependentRegions::Indexed(n)
                 if self

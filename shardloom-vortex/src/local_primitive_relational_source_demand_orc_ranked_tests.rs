@@ -154,7 +154,7 @@ fn ranked_stripes_decline_before_open_when_the_projection_or_price_is_unfunded()
                     .is_none()
             );
             assert_eq!(bytes, 0);
-            let (ranking_bytes, total) = {
+            let ranking_bytes = {
                 let ranking = source
                     .prepare_ranking(&columns, 1, true, context, &mut bytes)?
                     .unwrap();
@@ -166,40 +166,29 @@ fn ranked_stripes_decline_before_open_when_the_projection_or_price_is_unfunded()
                     .map(orc_rust::stripe::StripeMetadata::footer_length)
                     .sum();
                 assert_eq!(bytes, total);
-                (context.memory().snapshot().reserved_bytes, total)
+                context.memory().snapshot().reserved_bytes
             };
-            // The generation is already held. Vary only temporary room
-            // above the actual ranked demand to reach both refusals.
+            // One completed admission already holds the source generation.
+            // Leave enough room to open the reader and fetch one footer,
+            // then deny the provider's larger parsed-footer reservation.
             let memory = context.memory().snapshot();
             let available = memory.limit_bytes - memory.reserved_bytes;
             let demand = ranking_bytes - memory.reserved_bytes;
             let footer = fixture.metadata.stripe_metadatas()[0].footer_length();
-            let mut charged_read = false;
-            for remaining in std::iter::once(0).chain((0..=128).map(|i| demand + i * 256)) {
+            for (remaining, read) in [(0, 0), (demand + footer + 8192, footer)] {
                 let pressure = context.memory().reserve(available - remaining)?;
-                let declined = source
-                    .prepare_ranking(&columns, 1, true, context, &mut bytes)?
-                    .is_none();
-                if remaining == 0 {
-                    assert!(declined);
-                    assert_eq!(bytes, 0);
-                } else if declined && bytes > 0 {
-                    assert!((footer..=total).contains(&bytes));
-                    charged_read = true;
-                }
+                assert!(
+                    source
+                        .prepare_ranking(&columns, 1, true, context, &mut bytes)?
+                        .is_none()
+                );
+                assert_eq!(bytes, read);
                 drop(pressure);
                 assert_eq!(
                     context.memory().snapshot().reserved_bytes,
                     memory.reserved_bytes
                 );
-                if charged_read {
-                    break;
-                }
             }
-            assert!(
-                charged_read,
-                "a denied footer parse must retain its actual read accounting"
-            );
             Ok(())
         })
         .unwrap();

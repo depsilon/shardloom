@@ -89,13 +89,14 @@ impl PreparedColumnarSource {
         if prefix > MAX_RANKED_PREFIX {
             return None;
         }
-        let groups = match access {
-            PayloadAccess::Disjoint(groups) if prefix < count => groups,
-            PayloadAccess::Regions | PayloadAccess::SelectedRows(_) if prefix < count => {
-                return Some(Retrieval::Regions);
-            }
-            PayloadAccess::SelectedRows(groups) => groups,
-            PayloadAccess::Regions | PayloadAccess::Disjoint(_) => return None,
+        // A short prefix can still cover most of the source. Check the
+        // stronger row operation before committing to whole-region reads.
+        let regions = (prefix < count).then_some(Retrieval::Regions);
+        let (groups, ordinary) = match access {
+            PayloadAccess::Regions => return regions,
+            PayloadAccess::IndependentColumns(groups) => (groups, regions),
+            PayloadAccess::SharedFraming(groups) if prefix < count => (groups, None),
+            PayloadAccess::SharedFraming(_) => return None,
         };
         if !reusable
             || !self.projection.iter().all(|&index| {
@@ -103,16 +104,16 @@ impl PreparedColumnarSource {
                 field.data_type().is_integer() && field.metadata().is_empty()
             })
         {
-            return None;
+            return ordinary;
         }
-        // Sparse positions can avoid decoding values. This does not imply
-        // the underlying physical reads have also become smaller.
         let rows = groups.iter().map(|g| u128::from(g.rows)).sum();
         if prefix > 0 && sparse_integer_payload(rows, self.projection.len(), key_count, prefix) {
-            Some(Retrieval::SelectedRows)
-        } else {
-            matches!(access, PayloadAccess::Disjoint(_)).then_some(Retrieval::DisjointRegions)
+            return Some(Retrieval::SelectedRows);
         }
+        if matches!(access, PayloadAccess::SharedFraming(_)) {
+            return Some(Retrieval::DisjointRegions);
+        }
+        ordinary
     }
 
     fn validate_rank_columns(&self, columns: &[String]) -> Result<()> {
@@ -130,9 +131,9 @@ impl PreparedColumnarSource {
         Ok(())
     }
 
-    /// Already-addressable selected rows can qualify by decoded work.
-    /// A disjoint stream still pays for the full winning region, including
-    /// its footer, even when only one value will be decoded.
+    /// Independent columns with reusable keys read each physical chunk
+    /// at most once. Their sparse admission already proved a reduction
+    /// in decoded cells. Shared framing needs the full byte comparison.
     fn rank_groups(
         &self,
         priced: &PricedProjection<'_>,
@@ -143,7 +144,7 @@ impl PreparedColumnarSource {
         directory_bytes: &mut u64,
     ) -> Result<Option<Vec<SourceGroup>>> {
         if retrieval == Retrieval::SelectedRows
-            && matches!(priced.payload, PayloadAccess::SelectedRows(_))
+            && matches!(priced.payload, PayloadAccess::IndependentColumns(_))
         {
             context.check_cancelled()?;
             self.source
