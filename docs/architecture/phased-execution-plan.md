@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 continues with Series 4E after the Series 4A–4D checks.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 has reached the Series 4 architectural review.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and complete [Series 4E](#series-4--universal-physical-execution-and-representation-parity). | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Review [Series 4](#series-4--universal-physical-execution-and-representation-parity) and the [provider limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established). | The one authorized comparison is complete. G223 remains the performance reference. Keep further timing and CPU studies paused. The 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -366,12 +366,18 @@ covers generation checks, writer grants, replay and delivery ownership.
 - [x] Verify each missing-proof and refusal control.
 - [x] Verify cancellation, late failure and recovery.
 - [x] Verify memory and physical owner lifetime.
-- [ ] Complete workspace, feature, CLI, observation, Python and installed release gates.
-- [ ] Classify remaining provider and entry-point limits.
-- [ ] Record integrated correctness and architecture evidence separately.
-- [ ] Run the authorized isolated four-input comparison once on the finished ordinary build.
-- [ ] Preserve all 444 answer checks, the accepted `monthly_like` truncating cast, raw observations and regressions. Record the official decision and supplemental scorecard.
-- [ ] Stop for architectural review.
+- [x] Complete workspace, feature, CLI, observation, Python and installed release gates.
+- [x] Classify remaining provider and entry-point limits.
+- [x] Record integrated correctness and architecture evidence separately.
+- [x] Run the authorized isolated four-input comparison once on the finished ordinary build.
+- [x] Preserve all 444 answer checks, the accepted `monthly_like` truncating cast, raw observations and regressions. Record the official decision and supplemental scorecard.
+- [x] Stop for architectural review.
+
+The [4E decision](universal-physical-execution-parity-2027-01-01.md#4e-integrated-decision)
+records the integrated controls and their limits. All four installed readers
+now contribute directly on Q03, Q10 and Q18. The [G246 comparison](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
+verified 444 answers. Its performance decision is `drop`. The architectural
+work remains intact for review.
 
 Keep additional timings and CPU profiling paused. Neither the four-input
 geometric mean nor an architectural gain changes the Parquet decision rule.

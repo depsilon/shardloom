@@ -1049,6 +1049,33 @@ rows can still complete one build. Retained rows measure the held table.
 Key examinations have a different population. Earlier observations of these two fields
 are incomplete for the affected route.
 
+### 4E integrated decision
+
+**Correctness passed for the covered inputs.** The [verification record](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-verification)
+identifies the installed artifacts, feature gates, counts and ignored tests.
+The asymmetric checks require both inputs to participate. A rejected
+specialization keeps the original native operator. An error after a
+committed read ends the request. No completed certificate authorizes a
+future operation.
+
+**The architectural exit is met for the declared controls.** The four
+installed providers agreed on per-shape contributions, ordinary assembled
+rows, ordinary aggregate value rows, finalized groups and sealed build
+counts. Direct joins reached all 25,298, 93,253 and 336 eligible contributions
+in the three independently counted populations. These are fixture counts.
+No runtime decision depends on those numbers or the query identity.
+[Physical work](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-execution)
+shows where the original layouts and validation obligations still differ.
+[Provider limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established)
+distinguish deployed readers from independent test adapters.
+
+**Performance is a separate decision.** [G246](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/README.md)
+records the single authorized comparison against G223 and preserves G245.
+The performance decision is `drop`. G223 remains the retained performance
+parent. All 444 answers passed. The four-input scorecard is supplemental.
+Stop here for architectural review. The separate Vortex trial review
+remains queued after that boundary.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

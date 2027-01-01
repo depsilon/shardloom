@@ -104,6 +104,13 @@ verified 444 results. Its 111 Parquet workflows changed by +91.585 ms
 was `drop`. G223 remains the performance reference.
 The implementation is preserved for review.
 
+[G246, shared representation parity](shared-representation-parity/README.md)
+verified 444 results and the accepted monthly cast on each input. Its
+111 Parquet workflows changed by +115.631 ms (+2.66%) against G223.
+The decision was `drop`. G223 stays the performance reference. The
+[execution record](../evidence/physical-parity-2027-01-01/README.md#integrated-execution)
+documents architectural acceptance separately.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -274,6 +281,7 @@ ranks remaining gaps without subtracting faster queries.
 | [Universal physical execution](shared-universal-physical-execution/README.md) | Sealed join preparation | 4.044075 | 4.556643 | Review, recorded drop |
 | [Shared execution across providers](shared-provider-inheritance/README.md) | Sealed join preparation | 4.050079 | 4.591778 | Review, recorded drop |
 | [Shared physical execution decisions](shared-physical-execution-decisions/README.md) | Sealed join preparation | 4.008301 | 4.433248 | Review, recorded drop |
+| [Shared representation parity](shared-representation-parity/README.md) | Sealed join preparation | 4.009173 | 4.457294 | Review, recorded drop |
 
 ### CPU and parallelism
 
