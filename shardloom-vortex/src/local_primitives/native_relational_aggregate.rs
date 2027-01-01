@@ -21,6 +21,9 @@ mod numeric_reuse_tests;
 #[path = "native_relational_aggregate_numeric_reuse.rs"]
 mod numeric_reuse;
 
+#[path = "native_relational_aggregate_inputs.rs"]
+mod inputs;
+
 #[path = "native_relational_aggregate_integer_totals.rs"]
 mod integer_totals;
 pub(super) use integer_totals::IntegerTotal;
@@ -282,10 +285,9 @@ mod decimal_blocks;
 mod ordinals;
 use ordinals::{CountValidity, GroupOrdinals};
 
-/// Only adjacent compatible measures share this owner, including exact native
-/// aliases of a completed projection result. A different column or
-/// validity-only COUNT mode releases it before the next preparation, preserving the
-/// sequential ownership bound and the original measure/error order.
+/// One prepared input for one immutable delivery and filter domain.
+/// A repeated named input refers to the same logical field on this array.
+/// Distinct names must resolve to the same physical view to share values.
 struct PreparedColumn<'a> {
     name: &'a str,
     filter: Option<&'a str>,
@@ -317,6 +319,7 @@ impl PreparedColumn<'_> {
 pub(super) struct Program {
     spec: Arc<Spec>,
     slots: Option<Arc<[usize]>>,
+    inputs: inputs::Uses,
     set_count: Option<Arc<SetCount>>,
     pub(super) mergeable: bool,
     pub(super) prefix: Option<CompletedPrefix>,
@@ -332,11 +335,20 @@ impl std::ops::Deref for Program {
 
 impl Program {
     pub(super) fn new(spec: Spec) -> Self {
+        Self::with_projection(spec, |_, _| false)
+    }
+
+    pub(super) fn with_projection(
+        spec: Spec,
+        same_projection: impl Fn(&str, &str) -> bool,
+    ) -> Self {
         let slots = compute_canonical_slots(&spec.measures);
+        let inputs = inputs::Uses::bind(&spec.measures, slots.as_deref(), same_projection);
         let mergeable = spec.admits_parallel_range_merge();
         Self {
             spec: Arc::new(spec),
             slots,
+            inputs,
             set_count: None,
             mergeable,
             prefix: None,
@@ -444,6 +456,7 @@ pub(super) struct Aggregate<'a> {
     specialize: bool,
     distinct: ReservedVec<Option<Distinct<'a>>>,
     canonical_slots: Option<Arc<[usize]>>,
+    inputs: inputs::Uses,
     mergeable: bool,
     nested_extrema: Option<ReservedVec<Option<NativeExtreme>>>,
     decimal_totals: Option<ReservedVec<native_decimal_reduce::Total>>,
@@ -623,6 +636,9 @@ impl<'a> Aggregate<'a> {
             specialize: true,
             distinct,
             canonical_slots,
+            inputs: program
+                .map(|binding| binding.inputs.clone())
+                .unwrap_or_default(),
             mergeable: program.is_some_and(|binding| binding.mergeable),
             key_bound: program.and_then(key_bound::Bound::new),
             nested_extrema,
@@ -1413,6 +1429,7 @@ impl<'a> Aggregate<'a> {
     ) -> Result<()> {
         let mut decimal_index = 0;
         let mut prepared: Option<PreparedColumn<'_>> = None;
+        let mut inputs = self.inputs.start();
         let mut selection_groups = None;
         let mut selected_filter = None;
         let mut selected = None;
@@ -1428,6 +1445,9 @@ impl<'a> Aggregate<'a> {
                     numeric_reuse::record_copy(array.len(), context)?;
                 }
                 continue;
+            }
+            if let Some(inputs) = &mut inputs {
+                inputs.advance(measure_index, &mut prepared, context)?;
             }
             let reuse_from = numeric_reuse_from.take();
             let filter = measure.filter_column.as_deref();
@@ -1566,6 +1586,9 @@ impl<'a> Aggregate<'a> {
                         completed_numeric_policy: None,
                     });
                 }
+            }
+            if let Some(inputs) = &mut inputs {
+                inputs.completed(measure_index, prepared.as_ref());
             }
             let values = prepared.as_ref().and_then(|column| column.values.as_ref());
             let validity = prepared

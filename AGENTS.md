@@ -96,6 +96,16 @@ See [investigation scope](docs/skills/benchmarking.md#investigation-scope).
 
 ShardLoom should avoid work before optimizing work.
 
+Evaluate every computational optimization for implementation in the shared
+execution engine, including techniques first developed for one provider or
+entry point. Bind specialized kernels at the shared owner using the operation,
+physical representation, semantic obligations, ownership and available
+resources. Every compatible surface should inherit them automatically.
+Record the original mechanism and decision, execution proof, ineligible
+control and any remaining physical limitation. Keep reader and writer
+mechanisms at their physical boundaries. Benchmark names and relative
+timings must never determine runtime eligibility.
+
 Execution priority:
 
 1. Answer from metadata when possible.

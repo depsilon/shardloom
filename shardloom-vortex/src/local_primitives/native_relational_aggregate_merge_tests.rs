@@ -122,6 +122,9 @@ fn merge_from_preserves_first_seen_negative_zero_versus_positive_zero_bits() {
     }
 }
 
+#[path = "native_relational_aggregate_input_tests.rs"]
+mod input_tests;
+
 fn decimal_program(grouped: bool, functions: &[Function]) -> Program {
     let source = DecimalDType::new(20, 2);
     let mut fields = Vec::new();

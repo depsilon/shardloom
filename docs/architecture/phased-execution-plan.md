@@ -290,29 +290,31 @@ That ledger preserves earlier results, decisions and exceptions.
 
 ##### Series 5 — universal execution efficiency
 
-The [replacement plan](universal-execution-efficiency-2027-01-01.md)
-supersedes the entire earlier Series 5 proposal. The scope is shared
-computation after input admission. Use existing adapters unchanged. Reader,
+The [Series 5 plan](universal-execution-efficiency-2027-01-01.md) makes the
+shared engine responsible for inheriting past computational optimizations.
+Retain 5A and the verified first 5B transfers. Audit current, superseded,
+removed and declined mechanisms alongside implementation. Use the
+[inheritance inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md)
+to connect each decision to its original evidence and live owner. Reader,
 decoder, dependency, storage encoding and writer changes stay outside this
 series. Keep the [Series 4 implementation](#series-4--universal-physical-execution-and-representation-parity)
 and the [documented physical advantages and limits](../benchmarks/evidence/physical-parity-2027-01-01/README.md#what-each-provider-established).
 
-- [ ] **Item 20 · Series 5. Establish efficient shared computation across equivalent inputs.**
+- [ ] **Item 20 · Series 5. Universal engine optimization and historical optimization inheritance.**
   - Execution checklist:
     - [x] **5A · First decision.** [Six boundaries, four installed comparisons and 30 held controls](../benchmarks/evidence/shared-computation-2027-01-01/README.md). Replaying Q03 as joined arrays would replace the checked position consumer. Keep the direct proof and the refusal.
-    - [x] **5B.** [Typed decimal blocks and ordered group weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md) across original, irregular and tiled inputs. The four installed providers exercise the same day-count consumer.
-    - [ ] **5C.** Isolate expression preparation, arithmetic passes and legal fusion on Q01, Q06 and Q14.
-    - [ ] **5D.** Reconcile aggregate partitions, partial groups, merging and state locality on Q03, Q13 and `high_group`.
-    - [ ] **5E.** Verify restrictions actually evaluated, lookup counts and the join handoff on Q05, Q12, Q19 and Q21.
-    - [ ] **5F.** Distinguish computational parallelism from acquisition under live grants on Q03, Q09 and `fanout5`.
-    - [ ] **5G.** Trace Q17 and Q18 through physical visits, compatible reuse and final owner release.
-    - [ ] **5H.** Record integrated correctness, architectural eligibility, computational equivalence, efficiency evidence, cross-workload controls and remaining limitations. Keep performance acceptance separate and paused.
-  - **Sequence.** Continue 5C with expression passes and decimal intermediates.
-    Cover all packages through 5H. Use the
-    [shared computation observations](../benchmarks/evidence/shared-computation-2027-01-01/README.md)
-    to order 5B–5G. Timing does not determine scope or eligibility.
-    Record shared behavior, ownership constraints and actual execution in the
-    [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger).
+    - [ ] **5B.** Extend preparation to compatible nonadjacent inputs. Reduce resident spans and sparse populations directly where proved. Amortize setup across small deliveries, including Q17.
+      - [x] [Typed decimal blocks and ordered group weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md) across original, irregular and tiled inputs.
+    - [ ] **5C.** Bind typed arithmetic, constants and validity once. Share completed intermediates inside expressions and between consumers. Compare typed blocks and direct aggregate updates through projection.
+    - [ ] **5D.** Transfer group identification, typed multi-measure updates, compact partitions, exact DISTINCT and partial merges to the common group owner.
+    - [ ] **5E.** Unify prepared predicates, restrictions, indexes and matched positions. Trace Q19 from build qualification through residual expressions.
+    - [ ] **5F.** Establish computation eligibility independent of acquisition. Exercise worker admission, typed loops, distribution, ordered completion and failure.
+    - [ ] **5G.** Audit intermediate lifetimes, dictionary and string operations, ordering, Top-K, DISTINCT, sets, windows, statistics, subplans and final results.
+    - [ ] **5H.** Independently verify architectural reach, correctness, computational evidence and displaced work across operators and public entry points. Keep timing separate.
+  - **Sequence.** After [5A](../benchmarks/evidence/shared-computation-2027-01-01/README.md),
+    implement 5B, typed grouping in 5D, expressions in 5C, then 5E–5H.
+    Keep the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+    current. A timing result cannot exclude an otherwise compatible consumer.
   - **ShardLoom technique review:** Keep metadata-first completion and the
     Vortex-native plan shared by SQL, DataFrame, typed, workflow and CLI
     callers. Use PulseWeave, capillary work units, current adaptive admission

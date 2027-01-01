@@ -1,15 +1,19 @@
-# Series 5 — Universal execution efficiency
+# Series 5 — Universal engine optimization and historical optimization inheritance
 
 **Active under item 20, January 1, 2027.** The [phase plan](phased-execution-plan.md#series-5--universal-execution-efficiency)
-owns the checklist. This plan supersedes the prior Series 5 proposal in full.
-[Series 4](universal-physical-execution-parity-2027-01-01.md) reached shared
-operators and direct aggregation across the declared controls. Series 5 asks
-how much work those operators do to consume equivalent inputs.
+owns the checklist. Retain [Series 4](universal-physical-execution-parity-2027-01-01.md),
+the 5A controls and the first verified 5B transfers. Identical observed work
+can still mean that every input repeats the same unnecessary computation.
 
 ## 5.0 Mission and scope
 
-Make the shared analytical engine efficient across delivery boundaries,
-representations and resource grants. When two computations have equivalent
+Make the shared engine the primary owner of every applicable computational
+optimization developed in ShardLoom. Start with the historical Vortex
+implementations. Apply the same rule to techniques from every other input,
+API and retired execution path. Inspect the original implementation, identify
+the work it accelerated, locate its current owner, and show which consumers
+execute it. Transfer missing behavior during this review. Retain useful
+specialized kernels under the common decision. When two computations have equivalent
 physical access, validation, coordinates, ownership, order and resources,
 they should have the same execution opportunities. A stronger physical proof
 can legitimately avoid work. Preserve exact metadata, pruning, encoded
@@ -17,8 +21,8 @@ reduction, borrowing, selected access and direct joined aggregation.
 
 Use existing input adapters unchanged. Individual readers, decoder and
 third-party dependency changes, storage encodings, writer implementations
-and writer follow-ups are outside this series. Python and Arrow publication
-are outside the optimization target. Keep the existing public workflows,
+and writer follow-ups are outside this series. Include shared planning, result construction, ownership and delivery.
+Leave adapter-specific publication code unchanged. Keep the existing public workflows,
 reading, validation, delivery and publication contracts. Use the installed
 bindings to verify execution when needed.
 
@@ -37,6 +41,31 @@ policy, cancellation and deadlines. Decline unfunded optional work before
 consumption. Propagate errors after commitment without rereading input.
 Preserve `fallback_attempted=false`, `external_engine_invoked=false` and
 `claim_gate_status=not_claim_grade`. Observations never authorize execution.
+
+### Inheritance procedure
+
+For each operation compare the [historical review](architectural-performance-review-2026-12-30.md),
+[completed ledger](phased-execution-completed-ledger.md), current control
+flow and the pinned upstream provider. Inspect superseded and deleted work
+at its original revision. Update the [inheritance inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md)
+alongside production code. Give the prior decision, current owner, consumers,
+eligibility, missing cases, verified execution, pressure and error controls,
+work displaced and disposition. Never change a historical retention result.
+
+| Disposition | Required evidence or action |
+| --- | --- |
+| Fully inherited | Demonstrate the shared implementation and positive production execution for the stated domain. |
+| Partially inherited | Identify missing consumers or inputs and extend the existing owner. |
+| Missing | Port the mechanism and prove the consumer executes it. |
+| Superseded | Show how a current mechanism covers the earlier domain, including negative cases. |
+| Previously rejected | Identify a changed mechanism or physical fact before reconsidering. Keep the old result intact. |
+| Storage-specific | Preserve the physical boundary. Review any separable computation independently. |
+
+The long-term development rule is in [AGENTS.md](../../AGENTS.md#architecture-principles).
+Source names, benchmark shapes and relative timings confer no eligibility.
+A specialized kernel may require a physical representation, validation
+proof, semantic contract, owner, or funded lifetime. Every surface that can
+establish the requirements should reach the same decision.
 
 ### Evidence that motivates the work
 
@@ -221,11 +250,52 @@ including nullable and sliced variants, a changed dictionary, a single-use
 borrow and denied preparation. Show actual execution under the same consumer
 requirements.
 
-**5B result.** [Typed reductions and count weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md)
+**First 5B result.** [Typed reductions and count weights](../benchmarks/evidence/shared-computation-2027-01-01/typed.md)
 cover short deliveries, changing dictionaries and nullable integer keys.
 One ordered COUNT now reaches the shared weighted consumer through all
 four installed controls. Each delivery must prove its own validity. The
-next unresolved Q01 boundary is expression output construction.
+extended package below also covers preparation, encoded inputs and small deliveries.
+
+### 5B.1 Prepare once through last use
+
+Freeze next-use links for repeated physical inputs during aggregate binding.
+Ignore canonical followers and honor completed specialized blocks. Resolve
+each field lazily at its original measure. A new delivery, filter selection,
+owner, coordinate domain, type, decimal precision or scale, validity rule,
+hash requirement or numeric policy needs its own proof. Treat projection
+aliases as candidates until the live views agree. Keep each accumulator
+independent. Release every retained preparation at its last use and reserve
+descriptor and owner overlap through the live grant. A one-use input must
+keep the inexpensive path.
+
+Compare adjacent and separated consumers on Q01 and `volume_by_day`.
+Exercise changed owners under the same name, aliases, NULLs, slices,
+different filters and widths, credit denial, cancellation and failed late
+preparation. Separate preparation from the previously rejected sharing of
+decimal totals or unconditional width binding. Inspect actual reuse counters
+on both held and installed controls.
+
+### 5B.2 Consume existing representations
+
+Extend the [shared signed block reducer](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_integer_blocks.rs)
+and existing group, key, mask and string owners. Cover constants with
+multiplicity, run lengths, referenced dictionary labels and codes, packed
+integers and frames, typed primitive blocks, sparse defaults and exceptions,
+word masks, bounded segments and encoded text. Keep original selection,
+validity, physical widths and dictionary domains. Test unsupported late
+leaves and corruption before reporting a completed reduction. Preserve
+direct contiguous, exact metadata and already-admitted specialized kernels.
+
+### 5B.3 Amortize small deliveries
+
+5A counted 4,823 grouped rows across 2,059 calls in three Q17 controls and
+2,067 in ORC. Distinguish those calls from joined scalar work. Measure
+binding, key preparation, group identification, temporary structures and
+dispatch. Keep persistent compatible state and support multiple spans per
+computational unit. Use original owners, bound retention, flush under
+pressure, handle a short tail and consume large inputs directly. Preserve
+input order, errors, cancellation and completion even when no rows survive.
+Avoid mandatory concatenation, copying or implicit replay.
 
 ## 5.4 Expression execution and fusion · P0
 
@@ -265,6 +335,18 @@ first step with excess work, then test the proposed mechanism against Q06,
 Q14, `volume_by_day` and a case where it must decline. No automatic fusion
 of every eligible expression.
 
+### 5C.1–5C.3 Typed programs, intermediates and consumers
+
+Resolve operation, width, validity and constants during binding. Compare
+numeric chunk programs with checked decimal operations and existing Vortex
+kernels. Account for each Q01 discount factor, discounted price and tax
+adjustment, including physical arrays and intermediate reads. Keep reusable
+results within their evaluation domain. Admit block scratch, typed scalars,
+masks or direct aggregate updates according to the consumer. Preserve each
+precision, scale, rounding and overflow boundary and the first diagnostic.
+Extend the controls upstream of the captured aggregation input, including
+conditional branches and arithmetic outside the analytical shapes.
+
 ## 5.5 Aggregate partitioning and locality · P0
 
 Compare Q01, Q03, Q13, `high_group` and `volume_by_day`. Trace
@@ -289,6 +371,20 @@ bounded vector updates. Test both many measures on a small domain and few
 measures on a large domain. Explain which state boundaries have a physical
 or semantic reason and which arise solely from delivery. Fewer merges alone
 cannot justify more state or slower total execution.
+
+### 5D.1–5D.3 Group identification, combined updates and merge
+
+Audit bound numeric blocks, dense pages, dictionary and numeric count
+partials, complete-key partitions, typed state, exact DISTINCT and encoded
+reductions. Use proved small integer domains, dictionary ordinals, repeated
+runs, compact composite keys, exact existing positions, or partitioned and
+hash state as supported. Check dictionary identity across owners. Test one
+ordinal traversal with several typed updates against measure-major execution.
+Keep NULL counts independent and preserve overflow and floating-point
+encounter order. Compare direct state transfer, worker-local partials,
+incremental growth, reusable merge mappings and ordinal reconciliation.
+Overlapping DISTINCT domains require exact membership. Include Q16 and Q18
+alongside the grouped controls.
 
 ## 5.6 Shared joins and the aggregate handoff · P0
 
@@ -320,6 +416,24 @@ Validate with uniform, skewed and high-multiplicity joins, including
 coverage and constrained grants. Show which stage eliminated work and which
 still must evaluate its inputs.
 
+### 5E.1–5E.3 Common restrictions and exact matching
+
+Trace prepared predicates across filters, join restrictions, conditional
+expressions and aggregate filters. Audit dictionary comparisons, numeric
+ranges, masks, membership, selected positions, short-circuit rules, native
+strings, constants and NULL semantics. Compare dense directories, ordered
+witnesses, unique and duplicate chains, dictionary reconciliation, retained
+builds, prepared lookup, exact positions and residuals in ordinary, position
+and aggregate consumers. Include Q03, Q07 and Q09.
+
+On Q19 the 5A controls record 168,428 additional Vortex probe inputs and
+4,379,128 additional expression-result rows, exactly 26 per extra input.
+All readers contribute 101 rows to aggregation. Locate the first difference
+in planning, restrictions available before build, evaluation and proof
+scope. Test complete build reduction separately from earlier probe rejection.
+Retain duplicate, residual and validation obligations, including invalid
+values on discarded rows. Counts alone cannot establish the cause.
+
 ## 5.7 Repeated computation and ownership · P1
 
 On Q17 and Q18 map each declared consumer to its fields, row domain,
@@ -339,6 +453,22 @@ reference's reservation. Do not create a general execution cache.
 and [G238](../benchmarks/overall-workload-2026-12-22/shared-restricted-replay-domain/README.md)
 remain dropped. Reopening either requires a materially different mechanism
 and evidence. A gain on a single consumer cannot overturn the cohort result.
+
+### 5G.1–5G.4 Remaining computational owners
+
+Inventory first and last use, identity and credit for masks, dictionaries,
+hashes, validated positions, ordinals, expressions, sealed builds, scratch,
+ordering keys and immutable arrays. For sorting and Top-K check typed
+comparison, stable ties, offset-aware bounds, safe worker-local candidates,
+deferred payload, direct gathering and completed-group ordering. Preserve
+omitted-value validation and global order. Verify label-level transformations
+and predicates, weighted values, rotated dictionaries, slices, NULLs and
+replaced generations.
+
+Apply the same transfer review to DISTINCT, sets, windows, conditional
+aggregates, quantiles, statistics, semi and anti joins, scalar subqueries,
+repeated subplans and result construction through delivery. Include checks
+outside TPC-H. Exercise aliases and release through the last owner.
 
 ## 5.8 Computational scheduling · P0
 
@@ -364,6 +494,17 @@ credit for their actual overlapping lifetimes. Preserve admission under the
 shared pool, ordered publication, cancellation, drain and release. Verify
 Q03, Q09 and `fanout5` at one and multiple legal lanes. Do not increase
 global sizes or concurrency to mask a gap.
+
+### 5F.1–5F.3 Eligibility, CPU work and distribution
+
+Test immutable transferable owners, useful independent work, exact merge,
+ordered completion, private state and cancellation under existing grants.
+Keep cheap serial execution. Inspect the shared typed loops for vectorizable
+access, independent arithmetic, branches, indirection, worker state sharing,
+dynamic dispatch and partition locality. Compare useful work by expression
+complexity, representation, fanout and group cardinality. Include short and
+long inputs, Q13, Q18, Q21 and high-cardinality grouping. No additional
+worker pool, timing or profiling campaign is authorized.
 
 ## 5.9 Memory locality and intermediate layout · P1
 
@@ -432,24 +573,27 @@ Supplemental comparisons cannot change the official decision.
 
 ## 7 Development sequence
 
-Cover every package in focused PRs. **5A determines the order of work.**
-The goal is one shared computation wherever semantics, coordinates, ownership
-and resources allow it. Establish those requirements at the common owner and
-exercise both qualifying and missing proofs. Avoid parallel implementations
-for individual sources. A past timing, a relative slowdown or the absence of
-a measured gain cannot remove an architectural requirement or decide which
-providers inherit it. Apply the separate performance gate only when authorized.
+Keep the historical review and executable controls active throughout.
+Implement 5B first, then 5D typed grouping before 5C arithmetic, followed
+by 5E, 5F, 5G and integrated 5H. The package identifiers stay stable.
 
-| PR | Primary controls | Required decision or deliverable |
+| Package | Primary controls | Required decision or deliverable |
 | --- | --- | --- |
-| 5A | Q01, Q03, Q12, Q17 | Classify boundary coupling and run A–F where legal. Reconcile worker observations and choose the first evidenced change. |
-| 5B | Q01, `volume_by_day` | Demonstrate legal tiling across deliveries and operation-specific representation use. |
-| 5C | Q01, Q06, Q14 | Isolate expression and arithmetic passes. Prove or reject reuse or fusion. |
-| 5D | Q03, Q13, `high_group` | Explain partial-state creation and merge cost. Test state locality against cardinality. |
-| 5E | Q05, Q12, Q19, Q21 | Separate restriction stages and actual probes. Test the aggregate handoff and position reuse. |
-| 5F | Q03, Q09, `fanout5` | Separate useful computational parallelism from physical acquisition under the existing scheduler. |
-| 5G | Q17, Q18 | Map repeated consumption and choose the least costly compatible owner through last release. |
-| 5H | Complete workload | Integrate architecture, correctness, ownership and remaining differences. Record performance separately when authorized. |
+| 5A | Q01, Q03, Q12, Q17 | Preserve boundary controls A–F and worker-local observations. |
+| 5B | Q01, Q17, `volume_by_day` | Prepare through last use, reduce supported representations and amortize small deliveries. |
+| 5C | Q01, Q06, Q14, Q17, derived arithmetic | Share typed programs, completed intermediates and arithmetic with aggregate consumers. |
+| 5D | Q01, Q03, Q13, Q16, Q18, `high_group`, `volume_by_day` | Transfer typed group updates and exact partial-state ownership. |
+| 5E | Q03, Q05, Q07, Q09, Q12, Q19, Q21 | Trace restrictions, indexes, expressions and downstream matched positions. |
+| 5F | Q03, Q09, Q13, Q18, Q21, `fanout5`, large groups | Generalize proven computational worker eligibility and shared CPU kernels. |
+| 5G | Q17, Q18, ordering, text, sets, windows and remaining operators | Verify last use, release and inheritance through final delivery. |
+| 5H | All applicable surfaces and distinct non-analytical controls | Close architecture and computational evidence independently. Keep the existing performance procedure paused. |
+
+Each implementation PR identifies the original technique and decision,
+current owner, missing case and change. Show positive execution, deliberate
+refusal, independent answers, pressure, cancellation, release, before and
+after work and any displaced work. Report three decisions independently.
+State who inherits the mechanism, what computational work changed, and
+whether end-to-end performance has actually been measured.
 
 ## 8 Investigation priorities
 
