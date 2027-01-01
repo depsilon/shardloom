@@ -20,6 +20,9 @@ pub(crate) struct SignedReduction {
     bounds: Option<(i64, i64)>,
 }
 
+#[path = "native_relational_aggregate_packed.rs"]
+mod packed;
+
 type BlockResult = std::result::Result<(), &'static str>;
 
 impl SignedReduction {
@@ -85,7 +88,6 @@ impl SignedReduction {
         Ok(())
     }
 
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) fn plain<const EXTREMA: bool, T: Copy>(
         &mut self,
         values: &[T],
@@ -255,7 +257,10 @@ impl SignedReduction {
                 }
             });
         } else {
-            return Ok(None);
+            let Some(total) = packed::reduce::<EXTREMA>(&leaf, range.clone(), context)? else {
+                return Ok(None);
+            };
+            result = total;
         }
         context.check_cancelled()?;
         #[cfg(all(test, debug_assertions))]
@@ -330,8 +335,21 @@ pub(super) fn consume_encoded_integer(
     let mut end = index;
     let mut extrema = false;
     while let Some(measure) = measures.get(end) {
-        if slots.is_some_and(|slots| slots[end] != end)
-            || measure.column != first.column
+        if let Some(leader) = slots.map(|slots| slots[end]).filter(|&slot| slot != end) {
+            // A preceding additive leader inside this same admitted interval
+            // already owns the follower's state. Do not split the block at
+            // its alias or advance across any other kind of expression.
+            if (index..end).contains(&leader)
+                && matches!(measure.function, Function::Avg | Function::Sum)
+                && measure.column == first.column
+                && measure.filter_column == first.filter_column
+            {
+                end += 1;
+                continue;
+            }
+            break;
+        }
+        if measure.column != first.column
             || measure.filter_column != first.filter_column
             || measure.decimal_source.is_some()
             || measure.secondary_column.is_some()
@@ -368,9 +386,18 @@ pub(super) fn consume_encoded_integer(
     let Some(result) = result else {
         return Ok(None);
     };
-    for (state, measure) in states[index..end].iter_mut().zip(&measures[index..end]) {
+    for ordinal in index..end {
         context.check_cancelled()?;
-        result.apply(state, measure.function)?;
+        if slots.is_some_and(|slots| slots[ordinal] != ordinal) {
+            super::numeric_reuse::record_copy(source.len(), context)?;
+        } else {
+            result.apply(&mut states[ordinal], measures[ordinal].function)?;
+        }
+    }
+    #[cfg(feature = "native-plan-observation")]
+    {
+        let layout = crate::native_physical_observation::describe(source, context.memory());
+        context.observe_physical(|work| work.reduced(layout))?;
     }
     Ok(Some(end))
 }

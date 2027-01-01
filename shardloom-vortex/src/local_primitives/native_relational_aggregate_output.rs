@@ -175,6 +175,15 @@ impl Aggregate<'_> {
                 crate::local_primitives::native_relational_grouped_cost::Phase::DownstreamExcluded,
             );
             consume(output)?;
+            #[cfg(feature = "native-plan-observation")]
+            if self.groups.is_some() {
+                context.observe_physical(|work| {
+                    work.counts.finalized_groups = work
+                        .counts
+                        .finalized_groups
+                        .saturating_add((end - start) as u64);
+                })?;
+            }
             #[cfg(test)]
             drop(downstream_cost);
             context.check_cancelled()?;

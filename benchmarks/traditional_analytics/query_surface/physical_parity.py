@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Untimed, independent analytical controls for an installed native build.
+
+Use the development corpus and the verified conversion receipts for all
+three translations. This entry point does not invoke the scored worker.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import shardloom as sl
+import shardloom._native as native
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analytics")]
+
+from query_surface.evidence import no_fallback
+from query_surface.overall_workload.answers import compare, encode
+
+CASES = tuple(f"q{i:02}" for i in range(1, 23))
+READERS = dict(parquet="read_parquet", vortex="read_vortex", orc="read_orc", ipc="read_arrow_ipc")
+IO = "local_primitive_native_io_"
+COUNTERS = {
+    "local_primitive_": ("rows_scanned", "rows_selected", "arrays_read_count", "max_chunk_rows"),
+    "local_primitive_aggregate_encoded_numeric_reduction_": (
+        "calls", "constant_arrays", "run_end_arrays", "logical_rows", "child_primitive_executions",
+        "child_rows", "max_child_rows", "weighted_value_visits", "structural_resolutions",
+    ),
+    "local_primitive_aggregate_native_numeric_accessor_": (
+        "native_decode_calls", "rows", "typed_value_bytes_copied", "max_source_array_rows",
+    ),
+    "native_source_demand_": (
+        "sources", "files", "prefix_sources", "physical_leaf_columns", "projected_columns",
+        "schema_discovery_read_bytes", "available_columns", "data_read_bytes",
+        "data_read_requests", "metadata_read_bytes", "row_groups_read", "row_groups_total",
+        "rows_decoded",
+    ),
+    "native_source_metadata_count_": ("sources", "rows"),
+    "native_source_ranked_": (
+        "sources", "rank_columns", "rank_rows", "payload_rows", "rank_group_visits",
+        "payload_group_visits", "rank_read_bytes", "payload_read_bytes", "selected_rows",
+    ),
+    "native_input_": (
+        "batches", "batch_rows", "max_batch_rows", "max_retained_batches",
+        "max_retained_logical_bytes", "subquery_validation_rows",
+        "payload_bytes_copied", "ordering_prefix_rows_validated",
+    ),
+    "native_input_columnar_": (
+        "buffer_regions_transferred",
+        "allocation_bytes_transferred", "buffer_bytes_copied", "buffer_bytes_transferred",
+    ),
+    "native_input_parquet_": (
+        "key_filter_rows_decoded", "key_filter_rows_selected", "payload_rows_decoded",
+        "aggregate_batches_consumed", "aggregate_final_groups", "aggregate_partial_groups_emitted",
+        "aggregate_partial_groups_merged", "parallel_range_tasks", "parallel_workers",
+        "selected_chunk_bytes_read", "parallel_declined_sources", "payload_skipped_row_groups",
+    ),
+    "native_input_replay_": (
+        "passes", "rows", "buffer_bytes_copied", "batches_detached", "spilled_sources",
+    ),
+    "native_relational_": ("source_workers", "operator_workers"),
+    "relational_": (
+        "scan_rows_delivered", "output_batches", "max_output_batch_rows", "output_buffer_bytes",
+    ),
+    "execution_resource_observed_native_": ("peak_reserved_bytes", "allocation_peak_reserved_bytes"),
+}
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def manifest(opts):
+    files = {kind: {} for kind in READERS}
+    for kind in ("vortex", "orc", "ipc"):
+        directory, receipt = getattr(opts, kind)
+        proof = read(receipt)
+        require(len(proof) == 8, f"incomplete {kind} control")
+        for name, item in proof.items():
+            require(name.isidentifier() and type(item["rows"]) is int and item["rows"] > 0,
+                    "invalid source identity")
+            source = (opts.parquet / f"{name}.parquet", item["source"], item["rows"])
+            require(files["parquet"].setdefault(name, source) == source, "different input populations")
+            files[kind][name] = (directory / f"{name}.{kind}", item["native"], item["rows"])
+    require(len(files["parquet"]) == 8, "different source sets")
+    return files
+
+
+def verify(files):
+    for sources in files.values():
+        for path, expected, _ in sources.values():
+            require(path.is_file() and not path.is_symlink() and digest(path) == expected,
+                    "input generation differs from independent verification")
+
+
+def validate_completed(work):
+    projected = work["projected"]
+    accounted = sum(projected[outcome] for outcome in (
+        "admitted", "measure", "source", "origins", "frames", "shape", "restricted",
+        "projection", "credit", "build", "carry"))
+    require(projected["considered"] == accounted, "unaccounted direct aggregation attempt")
+    probes = work["probes"]
+    attempts = sum(probes[route + "_rows"] for route in (
+        "directory", "membership", "signed_summary", "index"))
+    require(attempts == work["counts"]["equality_probe_rows"], "unaccounted probe population")
+    require(probes["matched_rows"] <= attempts, "multiple hits charged to one probe")
+    require(probes["pipeline_rows"] <= probes["index_rows"], "lookahead outside index")
+    require(work["counts"]["carried_credit"] <= work["counts"]["carried_unavailable"],
+            "credit refusal reported on a published key")
+    values = work["integer_input"]
+    require(values["repeated"] <= values["codes"], "repeated codes exceed dictionary population")
+    require(values["valid"] <= values["cells"] and values["rows"] <= values["cells"],
+            "integer coverage exceeds the bound population")
+    require(values["codes"] + values["plain"] == values["valid"],
+            "original values do not account for the valid integer population")
+    for boundary in ("carried", "declined", "reduced", "unbound", "fact_group"):
+        layout = work[boundary]
+        require(layout["visible"] <= layout["underlying"], "inconsistent observed extent")
+        require((layout["value_owners"] is None) == (layout["pinned_value_bytes"] is None),
+                "partial physical allocation evidence")
+
+
+def completed(fields, observed):
+    no_fallback(fields)
+    require(fields.get(IO + "certificate_status") == "certified", "missing native certificate")
+    counters = {}
+    for prefix, keys in COUNTERS.items():
+        for suffix in keys:
+            key = prefix + suffix
+            value = fields.get(key)
+            if value is not None and value != "unavailable":
+                require(str(value).isdecimal(), f"invalid {key}")
+                counters[key] = int(value)
+    for key, value in fields.items():
+        if key.startswith(IO + "decision_") and str(value).isdecimal():
+            counters[key.removeprefix(IO)] = int(value)
+    joins = json.loads(fields[IO + "join_work_json"])
+    for scope, work in joins.items():
+        if isinstance(work, dict):
+            for key, value in work.items():
+                if type(value) is int:
+                    counters[f"join_{scope}_{key}"] = value
+    scans = json.loads(fields[IO + "file_scans_json"])["sources"]
+    if scans:
+        for key in ("completed_read_bytes", "completed_read_requests", "segment_requests"):
+            if all(type(scan.get(key)) is int for scan in scans):
+                counters["native_" + key] = sum(scan[key] for scan in scans)
+    tokens = fields[IO + "pushdown_proof_basis"].split()
+    for key in ("local_primitive_mode", "local_primitive_aggregate_update_strategy"):
+        if key in fields and fields[key] != "unavailable":
+            counters[key] = fields[key]
+    for token in tokens:
+        key, _, value = token.partition("=")
+        if key in ("metadata_integer_rows", "metadata_integer_columns", "scans_started",
+                   "scans_metadata_pruned", "native_batches", "delivered_scan_rows"):
+            count = value.partition(";")[0]
+            require(count.isdecimal(), f"malformed {key} in completed proof")
+            counters[key] = int(count)
+    work = [part.partition("=")[2] for part in tokens if part.startswith("native_completed_v1=")]
+    require(len(work) == int(observed), "unexpected or missing diagnostic instrumentation")
+    if observed:
+        counters["completed"] = json.loads(work[0])
+        validate_completed(counters["completed"])
+    return counters
+
+
+def exercise(ctx, kind, files, queries, answers, observed):
+    load = getattr(ctx, READERS[kind])
+    sources = {name: load(path) for name, (path, _, _) in files.items()}
+    results = {}
+    for name, sql in queries:
+        result = ctx.sql(sql, relations=sources).collect(reuse=False, check=True)
+        fields = dict(result.envelope.field_map)
+        table = result.to_arrow()
+        current = encode(table.column_names, (column.to_pylist() for column in table.columns))
+        problem = compare(answers[name], current, True)
+        require(problem is None, f"{name} {kind} {problem}")
+        require(int(fields["output_row_count"]) == table.num_rows, "incorrect result population")
+        work = completed(fields, observed)
+        work["output_rows"] = table.num_rows
+        results[name] = (work, table)
+        print(kind, name, "verified", table.num_rows, flush=True)
+    return results
+
+
+def run_operators(observed):
+    """Use private files and a Python oracle, with no analytical input dependency."""
+    import tempfile
+
+    import pyarrow as pa
+    import pyarrow.orc as orc
+    import pyarrow.parquet as pq
+    from query_surface.parity_values import cases, make_tables
+
+    controls = cases()
+    proof = {kind: {} for kind in READERS}
+    with tempfile.TemporaryDirectory(prefix="physical-controls-") as tmp:
+        paths = {kind: {} for kind in READERS}
+        for name, table in make_tables().items():
+            for kind in READERS:
+                paths[kind][name] = Path(tmp) / f"{name}.{kind}"
+            pq.write_table(table, paths["parquet"][name], row_group_size=8192, use_dictionary=True)
+            with pa.ipc.new_file(str(paths["ipc"][name]), table.schema) as writer:
+                writer.write_table(table, max_chunksize=8192)
+            orc.write_table(table, paths["orc"][name], stripe_size=1 << 20, batch_size=4096)
+            with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=2) as ctx:
+                ctx.read_parquet(paths["parquet"][name]).write_vortex(paths["vortex"][name], check=True)
+
+        types = {}
+        for kind in READERS:
+            for name, (sql, names, rows) in controls.items():
+                memory = (32 if name == "constrained" else 256) << 20
+                with sl.context(transport="native", memory_bytes=memory, max_parallelism=4) as ctx:
+                    read_file = getattr(ctx, READERS[kind])
+                    sources = {"events": read_file(paths[kind]["events"])}
+                    if name == "duplicates":
+                        sources["labels"] = read_file(paths[kind]["labels"])
+                    result = ctx.sql(sql, relations=sources).collect(reuse=False, check=True)
+                    fields = dict(result.envelope.field_map)
+                    actual = result.to_arrow()
+                    work = completed(fields, observed)
+                    require(actual.schema.types == types.setdefault(name, actual.schema.types),
+                            f"{kind} {name} type discrepancy")
+                    require(tuple(actual.column_names) == names, f"{kind} {name} column order")
+                    require(int(fields["output_row_count"]) == actual.num_rows == len(rows),
+                            f"{kind} {name} row population")
+                    columns = [col.to_pylist() for col in actual.columns]
+                    require(list(zip(*columns, strict=True)) == rows, f"{kind} {name} ordered values")
+                    proof[kind][name] = work | dict(output_rows=len(rows), memory_grant=memory)
+                    print(kind, name, "verified", len(rows), flush=True)
+                    del actual, result
+    return proof
+
+
+def write_result(opts, installed, proof, **inputs):
+    with opts.out.open("x", encoding="utf-8") as stream:
+        json.dump(dict(library=digest(installed), **inputs, observed=opts.observed, providers=proof,
+                       fallback_attempted=False, external_engine_invoked=False,
+                       claim_gate_status="not_claim_grade"), stream, sort_keys=True, allow_nan=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("library", "out", "requests", "oracle", "parquet"):
+        parser.add_argument("--" + arg, type=Path, required=arg in ("library", "out"))
+    parser.add_argument("--operators", action="store_true")
+    for kind in ("vortex", "orc", "ipc"):
+        parser.add_argument("--" + kind, nargs=2, type=Path,
+                            metavar=("DIRECTORY", "READBACK"))
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    parser.add_argument("--observed", action="store_true")
+    opts = parser.parse_args()
+
+    installed = Path(native.__file__).resolve()
+    require(installed.is_relative_to(Path(sys.prefix).resolve())
+            and digest(installed) == digest(opts.library), "mismatched installed library")
+    require(not opts.out.exists(), "refusing to replace an existing control")
+    if opts.operators:
+        require(tuple(opts.cases) == CASES, "analytical subsetting does not apply to operator controls")
+        write_result(opts, installed, run_operators(opts.observed),
+                     fixture=digest(Path(__file__).with_name("parity_values.py")))
+        return
+    if not all((opts.requests, opts.oracle, opts.parquet, opts.vortex, opts.orc, opts.ipc)):
+        parser.error("supply the independent manifest, requests and oracle, or use --operators")
+    files = manifest(opts)
+    requests = read(opts.requests)
+    answers = read(opts.oracle)
+    require(tuple(q["case"] for q in requests) == CASES and set(answers) == set(CASES),
+            "expected the complete set of analytical shapes")
+    queries = [(q["case"], q["sql"]) for q in requests if q["case"] in opts.cases]
+    require(len(queries) == len(opts.cases), "duplicate control")
+    verify(files)
+    proof = {}
+    reference = {}
+    for kind in READERS:
+        with sl.context(transport="native", memory_bytes=2048 << 20,
+                        max_parallelism=4, timeout=150) as ctx:
+            actual = exercise(ctx, kind, files[kind], queries, answers, opts.observed)
+        proof[kind] = {}
+        for name, (work, table) in actual.items():
+            expected = reference.setdefault(name, table)
+            require(table.schema.equals(expected.schema), f"{kind} {name} schema differs")
+            require(table.equals(expected), f"{kind} {name} ordered result differs")
+            proof[kind][name] = work
+    verify(files)
+    write_result(opts, installed, proof, requests=digest(opts.requests), oracle=digest(opts.oracle))
+
+
+if __name__ == "__main__":
+    main()

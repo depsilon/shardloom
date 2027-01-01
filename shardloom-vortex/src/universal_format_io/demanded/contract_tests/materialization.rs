@@ -149,11 +149,20 @@ fn key_input() -> (ParquetFixture, PathBuf, Arc<Schema>) {
 /// Independent projection fixture. Only this adapter owns matching key
 /// readers and a paid directory for the same generation. A production IPC
 /// file by itself still has no key-first operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MessageCase {
+    ShortKeyRead,
+    CancelAfterSecondKeyWindow,
+    FailAfterPayloadImport,
+    Success,
+}
+
 struct Messages<'a> {
     keys: &'a Arc<PreparedColumnarSource>,
     schema: &'a Schema,
-    stop_early: bool,
+    case: MessageCase,
     windows: &'a std::cell::Cell<usize>,
+    payload_import_rows: &'a std::cell::Cell<usize>,
     session: &'a ResidentVortexSession,
 }
 
@@ -226,12 +235,16 @@ impl projected_selection::ProjectedRead for Messages<'_> {
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(ResidentMemorySource, u64)>> {
-        if self.stop_early && self.windows.get() == 1 {
+        if self.case == MessageCase::ShortKeyRead && self.windows.get() == 1 {
             return Ok(None);
         }
         let item = keys.next_native_located(session, context)?;
         if item.is_some() {
-            self.windows.set(self.windows.get() + 1);
+            let committed = self.windows.get() + 1;
+            self.windows.set(committed);
+            if self.case == MessageCase::CancelAfterSecondKeyWindow && committed == 2 {
+                context.cancellation().cancel();
+            }
         }
         Ok(item)
     }
@@ -259,6 +272,17 @@ impl projected_selection::ProjectedRead for Messages<'_> {
             .unwrap();
         let mut payload = output.open_row_group_range(index..index + 1, None, false, false, ctx)?;
         let decoded = payload.next_import(ctx)?.unwrap();
+        self.payload_import_rows.set(
+            self.payload_import_rows
+                .get()
+                .checked_add(decoded.batch.num_rows())
+                .ok_or_else(|| failed("controlled payload import row count overflow"))?,
+        );
+        if self.case == MessageCase::FailAfterPayloadImport {
+            return Err(failed(
+                "controlled late payload failure after actual payload import",
+            ));
+        }
         let offset = usize::try_from(first - decoded.first).unwrap();
         assert_eq!(offset, 1);
         let data = ResidentMemorySource::from_arrow_in_context(
@@ -303,20 +327,67 @@ fn projection(name: &str) -> Result<SourceDemand> {
     })
 }
 
+fn verify_stage(
+    case: MessageCase,
+    stage: Result<Option<ResidentMemorySource>>,
+    token: &CancellationToken,
+    demand: &ColumnarReader,
+    ctx: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    assert_eq!(
+        demand.cursor.row_groups_read,
+        usize::from(case == MessageCase::Success),
+        "{case:?}"
+    );
+    match case {
+        MessageCase::ShortKeyRead => {
+            let error = stage.err().unwrap();
+            assert!(
+                error.to_string().contains("incomplete key window coverage"),
+                "{error}"
+            );
+            assert_eq!(demand.key_filter_rows_decoded, 0);
+        }
+        MessageCase::CancelAfterSecondKeyWindow => {
+            let error = stage.err().unwrap();
+            assert_eq!(error.to_string(), token.check().unwrap_err().to_string());
+            assert!(token.is_cancelled());
+            assert_eq!(demand.key_filter_rows_decoded, 0);
+        }
+        MessageCase::FailAfterPayloadImport => {
+            let error = stage.err().unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("controlled late payload failure after actual payload import"),
+                "{error}"
+            );
+            assert_eq!(demand.key_filter_rows_decoded, N as u64);
+        }
+        MessageCase::Success => {
+            let result = stage?.unwrap();
+            assert_eq!(demand.key_filter_rows_decoded, N as u64);
+            assert_eq!(demand.key_filter_rows_selected, 1);
+            check_selected(&result, ctx)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> Result<()> {
     use shardloom_core::{ComparisonOp, StatValue};
     let (_fixture, path, schema) = key_input();
     let session = ResidentVortexSession::new(32 << 20, 1)?;
     let memory = session.shared_memory_pool();
-    let token = CancellationToken::default();
+    let setup_token = CancellationToken::default();
 
-    let source = LocalColumnarSource::admit(&path, "arrow-ipc", &memory, &token)?;
-    let mut output = source.prepare(&projection("v")?, &session, &token)?;
-    let keys = source.prepare(&projection("k")?, &session, &token)?;
+    let source = LocalColumnarSource::admit(&path, "arrow-ipc", &memory, &setup_token)?;
+    let mut output = source.prepare(&projection("v")?, &session, &setup_token)?;
+    let keys = source.prepare(&projection("k")?, &session, &setup_token)?;
     assert!(!output.can_stage_payload());
     assert_eq!(
-        output.hold_complete_extent(&session, &token)?,
+        output.hold_complete_extent(&session, &setup_token)?,
         Some(N as u64)
     );
     let group = SourceGroup {
@@ -326,8 +397,14 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
         rows: N as u64,
     };
     let baseline = session.snapshot().reserved_without_source_segment_cache();
-    for stop_early in [true, false] {
-        session.with_native_execution_context(&token, |ctx| {
+    for (case, expected_windows, expected_payload_rows) in [
+        (MessageCase::ShortKeyRead, 1, 0),
+        (MessageCase::CancelAfterSecondKeyWindow, 2, 0),
+        (MessageCase::FailAfterPayloadImport, 4, 2),
+        (MessageCase::Success, 4, 2),
+    ] {
+        let token = CancellationToken::default();
+        let completed = session.with_native_execution_context(&token, |ctx| {
             let matches = PredicateExpr::Compare {
                 column: ColumnRef::new("k")?,
                 op: ComparisonOp::Eq,
@@ -336,11 +413,13 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
             let mut demand =
                 output.open_with_filters(None, Some(matches), false, Arc::from([]), false, ctx)?;
             let windows = std::cell::Cell::new(0);
+            let payload_import_rows = std::cell::Cell::new(0);
             let provider = |schema| Messages {
                 keys: &keys,
                 schema,
                 windows: &windows,
-                stop_early,
+                case,
+                payload_import_rows: &payload_import_rows,
                 session: &session,
             };
             let invalid = Schema::empty();
@@ -377,28 +456,20 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
                 .admit_selection(provider(&schema), group, ctx)?
                 .unwrap();
             let stage = selection.start(&mut demand, &session, ctx);
-            if stop_early {
-                assert!(
-                    stage
-                        .err()
-                        .unwrap()
-                        .to_string()
-                        .contains("incomplete key window coverage")
-                );
-                assert_eq!(windows.get(), 1);
-                assert_eq!(demand.key_filter_rows_decoded, 0);
-                return Ok(());
-            }
-            let result = stage?.unwrap();
-            assert_eq!(windows.get(), 4);
-            assert_eq!(demand.key_filter_rows_decoded, N as u64);
-            assert_eq!(demand.key_filter_rows_selected, 1);
-            assert_eq!(demand.cursor.row_groups_read, 1);
-            check_selected(&result, ctx)
-        })?;
+            verify_stage(case, stage, &token, &demand, ctx)?;
+            assert_eq!(windows.get(), expected_windows, "{case:?}");
+            assert_eq!(payload_import_rows.get(), expected_payload_rows, "{case:?}");
+            Ok(())
+        });
+        if case == MessageCase::CancelAfterSecondKeyWindow {
+            assert_eq!(completed.unwrap_err(), token.check().unwrap_err());
+        } else {
+            completed?;
+        }
         assert_eq!(
             session.snapshot().reserved_without_source_segment_cache(),
-            baseline
+            baseline,
+            "{case:?}"
         );
     }
     drop((keys, output, source, session));

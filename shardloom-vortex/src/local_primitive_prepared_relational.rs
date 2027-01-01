@@ -2098,6 +2098,14 @@ impl PreparedVortexRelational {
             proof.push_str(" native_physical_shape_v1=");
             proof.push_str(&physical);
         }
+        #[cfg(feature = "native-plan-observation")]
+        {
+            let mut completed = crate::native_physical_observation::Work::default();
+            context.observe_physical(|work| completed = *work)?;
+            let proof = &mut certificate.source_pushdown_report.proof_basis;
+            proof.push_str(" native_completed_v1=");
+            proof.push_str(&serde_json::to_string(&completed).map_err(super::vortex_error)?);
+        }
         let (observations, observation_metadata) =
             metrics.observations.borrow_mut().take().map_or_else(
                 || (vec![], None),

@@ -184,6 +184,20 @@ struct HostAllocation {
     lease: MemoryLease,
 }
 
+/// Borrow only for alias detection within one diagnostic observation.
+#[cfg(all(feature = "native-plan-observation", unix))]
+pub(crate) fn value_lease<'a>(
+    buffer: &'a ByteBuffer,
+    memory: &LiveMemoryPool,
+) -> Option<&'a MemoryLease> {
+    let owner = buffer.retained_owner::<HostAllocation>()?;
+    owner
+        .lease
+        .pool()
+        .owns_same_pool(memory)
+        .then_some(&owner.lease)
+}
+
 /// A bounded view can keep the complete source segment alive. This is a
 /// retention cost, never proof that the view covers all the allocation.
 #[cfg(all(feature = "vortex-local-primitives", unix))]

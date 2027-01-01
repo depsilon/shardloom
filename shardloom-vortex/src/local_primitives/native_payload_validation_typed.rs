@@ -35,6 +35,15 @@ fn admitted(column: &ArrayRef, validity: &Validity) -> bool {
             if mask.len() != column.len() || mask.dtype().is_nullable())
 }
 
+fn resident_decimal(
+    column: &ArrayRef,
+    leaf: &crate::native_provider_memory::decimal::Leaf,
+) -> Result<bool> {
+    Ok(leaf.buffer_handle().as_host_opt().is_some_and(|bytes| {
+        column.len().checked_mul(leaf.values_type().byte_width()) == Some(bytes.len())
+    }) && admitted(column, &column.validity().map_err(vortex_error)?))
+}
+
 /// Once Vortex has resolved the observed domain, a strictly narrower
 /// signed buffer cannot contain an out-of-precision coefficient. At each
 /// admitted width transition even the previous signed minimum fits (e.g.
@@ -55,10 +64,7 @@ pub(in super::super) fn prove_decimal(
     if column.dtype() != dtype
         || column.len() != len
         || values.values_type() >= decimal.canonical_values_type()
-        || !values.buffer_handle().as_host_opt().is_some_and(|bytes| {
-            len.checked_mul(values.values_type().byte_width()) == Some(bytes.len())
-        })
-        || !admitted(column, &column.validity().map_err(vortex_error)?)
+        || !resident_decimal(column, &values)?
     {
         return Ok(false);
     }
@@ -133,11 +139,25 @@ fn packed_storage(storage: &ArrayRef) -> Result<bool> {
 }
 
 /// Follow only coordinate-preserving views and one checked filter into
-/// an infallible integer domain. Return the largest input extent so a
+/// an infallible integer domain. Price the complete input extent so a
 /// small selection cannot hide an arbitrarily large decoder workspace.
-pub(in crate::local_primitives) fn carried_key_extent(column: &ArrayRef) -> Result<Option<usize>> {
+pub(in crate::local_primitives) fn carried_key_workspace(
+    column: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<usize>> {
     use vortex::array::arrays::{Constant, Extension, extension::ExtensionArrayExt as _};
     use vortex::encodings::fastlanes::FoR;
+    if let DType::Decimal(dtype, _) = column.dtype() {
+        // A resident coefficient buffer and host mask already have owners.
+        // A separate value proof is still needed at the declared precision.
+        if !crate::native_payload_schema::admitted_decimal(*dtype) {
+            return Ok(None);
+        }
+        let Some(leaf) = crate::native_provider_memory::decimal::Leaf::bind(column) else {
+            return Ok(None);
+        };
+        return Ok(resident_decimal(column, &leaf)?.then_some(0));
+    }
     let mut current = column.clone();
     if let DType::Extension(dtype) = column.dtype() {
         let Some(ext) = column.as_opt::<Extension>() else {
@@ -158,6 +178,10 @@ pub(in crate::local_primitives) fn carried_key_extent(column: &ArrayRef) -> Resu
     let mut filtered = false;
     let mut frame = false;
     let mut extent = current.len();
+    let width = current.dtype().as_ptype().byte_width();
+    // While assembling a selected view, both the original decoded domain
+    // and an intermediate value plus validity may be live.
+    let transient = |n: usize| n.checked_mul(2 * (width + 1));
     // Each step consumes a distinct filter or frame. A slice must resolve
     // within one owner and cannot change either the type or the extent.
     for _ in 0..3 {
@@ -187,11 +211,20 @@ pub(in crate::local_primitives) fn carried_key_extent(column: &ArrayRef) -> Resu
             }
             frame = true;
             current = child;
+        } else if leaf.is::<Dict>() {
+            // Code validation is bounded and never executes a label. Retain
+            // the complete leaf population even for a one-row outer slice.
+            let operands = dictionary::integer_dictionary_scratch(&leaf, context)?;
+            return Ok(operands.and_then(|extra| transient(extent)?.checked_add(extra)));
         } else if leaf.is::<Constant>() {
-            return Ok(admitted(&leaf, &leaf.validity().map_err(vortex_error)?).then_some(extent));
+            return Ok(admitted(&leaf, &leaf.validity().map_err(vortex_error)?)
+                .then(|| transient(extent))
+                .flatten());
         } else {
             return Ok(
-                (packed_storage(&leaf)? || complete_leaf(&leaf, leaf.len())?).then_some(extent),
+                (packed_storage(&leaf)? || complete_leaf(&leaf, leaf.len())?)
+                    .then(|| transient(extent))
+                    .flatten(),
             );
         }
     }

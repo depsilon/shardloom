@@ -91,6 +91,7 @@ fn fully_matching_runs_and_residual_pairs_keep_their_own_probes() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Verify route, result order, lossless interruption and retry on the same index.
 fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_order() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -161,6 +162,20 @@ fn sealed_integer_pair_probes_use_only_real_prefix_hits_and_preserve_output_orde
                 let counts = work.finish();
                 assert_eq!(actual, expected);
                 assert_eq!(counts.join_interleaved_rows, if admitted { 713 } else { 0 });
+                #[cfg(feature = "native-plan-observation")]
+                context.observe_physical(|work| {
+                    let probes = work.probes;
+                    assert_eq!(probes.pipeline_rows, if admitted { 713 } else { 0 });
+                    assert_eq!(probes.index_rows, 777);
+                    assert_eq!(probes.shape, u64::from(duplicate));
+                    assert_eq!(probes.index, u64::from(size < 1024));
+                    assert_eq!(probes.sparse_prefix, u64::from(rate < 56));
+                    let matched = expected
+                        .iter()
+                        .map(|pair| pair.0)
+                        .collect::<std::collections::HashSet<_>>();
+                    assert_eq!(probes.matched_rows, matched.len() as u64);
+                })?;
                 assert_eq!(memory.snapshot().reserved_bytes, before);
                 if admitted {
                     let retry = rows(&left);
@@ -378,4 +393,71 @@ fn signed_probe_lookahead_never_replaces_the_existing_short_direct_or_outer_path
             assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
     }
+}
+
+#[test]
+fn mixed_signed_widths_use_the_same_sealed_hash_and_original_order() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut spec = signed_spec(Kind::Inner);
+            spec.left_keys.push("zone".into());
+            spec.right_keys.push("zone".into());
+            let key = |i: i32| (Some(i64::from(i / 17) - 220), Some(i64::from(i % 17) - 9));
+            let mut join = Join::new(&spec, context.memory())?;
+            let build = (0..4096).map(key).collect::<Vec<_>>();
+            join.build(rows(&build), context, 1024)?;
+            join.finish_build(None, context)?;
+            for low_hit in [false, true] {
+                let mut expected = Vec::new();
+                let data = (0_i32..811)
+                    .map(|row| {
+                        let at =
+                            ((row * 31) % 4096) + if low_hit && row % 16 != 0 { 4096 } else { 0 };
+                        let (mut one, mut two) = key(at);
+                        if row == 77 {
+                            one = None;
+                        } else if row == 78 {
+                            two = None;
+                        } else if at < 4096 {
+                            expected.push((
+                                Some(u64::try_from(row).unwrap()),
+                                Some(u64::try_from(at).unwrap()),
+                            ));
+                        }
+                        (one, two.map(|v| i32::try_from(v).unwrap()))
+                    })
+                    .collect::<Vec<_>>();
+                let probe = StructArray::from_fields(&[
+                    (
+                        "key",
+                        PrimitiveArray::from_option_iter(data.iter().map(|p| p.0)).into_array(),
+                    ),
+                    (
+                        "zone",
+                        PrimitiveArray::from_option_iter(data.iter().map(|p| p.1)).into_array(),
+                    ),
+                    ("id", PrimitiveArray::from_iter(0..811_u32).into_array()),
+                ])
+                .unwrap()
+                .into_array();
+                let before = pool.snapshot().reserved_bytes;
+                let work = Session::start();
+                let mut actual = Vec::new();
+                join.consume_shared(probe, context, 41, &mut |page| {
+                    actual.extend(pairs(&page));
+                    Ok(())
+                })?;
+                assert_eq!(actual, expected);
+                assert_eq!(
+                    work.finish().join_interleaved_rows,
+                    if low_hit { 0 } else { 747 }
+                );
+                assert_eq!(pool.snapshot().reserved_bytes, before);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
 }

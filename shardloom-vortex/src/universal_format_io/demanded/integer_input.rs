@@ -42,7 +42,7 @@ pub(crate) struct IntegerPartial {
     pub(super) work: Work,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "native-plan-observation"))]
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Work {
     pub(super) dictionary_entries: usize,
@@ -52,14 +52,16 @@ pub(super) struct Work {
     pub(super) to_plain: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "native-plan-observation"))]
 impl Work {
     pub(super) fn merge(&mut self, other: &Self) {
-        self.dictionary_entries += other.dictionary_entries;
-        self.codes += other.codes;
-        self.repeated += other.repeated;
-        self.plain += other.plain;
-        self.to_plain += other.to_plain;
+        self.dictionary_entries = self
+            .dictionary_entries
+            .saturating_add(other.dictionary_entries);
+        self.codes = self.codes.saturating_add(other.codes);
+        self.repeated = self.repeated.saturating_add(other.repeated);
+        self.plain = self.plain.saturating_add(other.plain);
+        self.to_plain = self.to_plain.saturating_add(other.to_plain);
     }
 }
 
@@ -193,7 +195,7 @@ impl IntegerInput {
         for slot in &self.slots.values {
             totals.push(Destination::new(slot.extrema))?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "native-plan-observation"))]
         let mut work = Work::default();
         let report = match &self.access {
             Access::Pages(binding) => self.source.read_pages(
@@ -201,7 +203,7 @@ impl IntegerInput {
                 binding,
                 &mut totals.values,
                 context,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "native-plan-observation"))]
                 &mut work,
                 #[cfg(test)]
                 self.cancel_after_rows,
@@ -223,6 +225,25 @@ impl IntegerInput {
         for (slot, total) in self.slots.values.iter().zip(&totals.values) {
             total.finish(rows, slot.nullable).map_err(failed)?;
         }
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|execution| {
+            let input = &mut execution.integer_input;
+            input.ranges = input.ranges.saturating_add(1);
+            input.rows = input.rows.saturating_add(rows);
+            input.cells = input
+                .cells
+                .saturating_add(rows.saturating_mul(totals.values.len() as u64));
+            for total in &totals.values {
+                input.valid = input.valid.saturating_add(total.reduction.facts().count);
+            }
+            input.dictionary_entries = input
+                .dictionary_entries
+                .saturating_add(work.dictionary_entries as u64);
+            input.codes = input.codes.saturating_add(work.codes as u64);
+            input.repeated = input.repeated.saturating_add(work.repeated as u64);
+            input.plain = input.plain.saturating_add(work.plain as u64);
+            input.to_plain = input.to_plain.saturating_add(work.to_plain as u64);
+        })?;
         Ok(IntegerPartial {
             totals,
             report,

@@ -116,6 +116,26 @@ impl<T> ReservedVec<T> {
         bytes::<T>(capacity)
     }
 
+    /// Grow an optional binding under the same replacement-overlap rule
+    /// as `reserve()`. A declined allocation leaves the old values untouched.
+    pub(super) fn try_push(&mut self, value: T) -> Result<bool> {
+        if self.values.len() == self.values.capacity() {
+            let len = self.values.len();
+            let capacity = Self::growth(len, len.checked_add(1).ok_or_else(failed)?)?;
+            let pool = self.lease.pool();
+            if !has_headroom(pool, bytes::<T>(capacity)?) {
+                return Ok(false);
+            }
+            let Some(mut replacement) = Self::try_with_capacity(pool, capacity)? else {
+                return Ok(false);
+            };
+            replacement.values.append(&mut self.values);
+            *self = replacement;
+        }
+        self.values.push(value);
+        Ok(true)
+    }
+
     pub(crate) fn reserve_one(&mut self) -> Result<()> {
         self.reserve(1)
     }

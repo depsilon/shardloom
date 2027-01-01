@@ -656,6 +656,14 @@ impl<'a> Aggregate<'a> {
         }
         self.complete_products(context)?;
         other.complete_products(context)?;
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            work.counts.partial_merges = work.counts.partial_merges.saturating_add(1);
+            work.counts.partial_groups = work
+                .counts
+                .partial_groups
+                .saturating_add(other.partial_group_count());
+        })?;
         if self.groups.is_none() {
             if other.groups.is_some() {
                 return Err(failed("grouped and scalar aggregate states cannot merge"));
@@ -1050,7 +1058,15 @@ impl<'a> Aggregate<'a> {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<()> {
-        self.consume_inner(array, context, batch_rows, true)
+        self.consume_inner(array, context, batch_rows, true)?;
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            work.counts.aggregate_value_rows = work
+                .counts
+                .aggregate_value_rows
+                .saturating_add(array.len() as u64);
+        })?;
+        Ok(())
     }
 
     /// An admitted range contributes only a capacity estimate. Key bounds,

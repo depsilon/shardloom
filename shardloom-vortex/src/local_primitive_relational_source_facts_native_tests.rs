@@ -63,21 +63,25 @@ fn payload_fixture(column: ArrayRef, statistics: bool) -> Fixture {
 }
 
 fn invalid_text_fixture() -> Fixture {
+    payload_fixture(invalid_text(), false)
+}
+
+fn invalid_text() -> ArrayRef {
     use vortex::array::{
         ArrayParts,
         arrays::{VarBin, VarBinArray},
     };
     let binary = VarBinArray::from(vec![&b"ok"[..], &b"\xff"[..], &b"last"[..]]);
     let slots = binary.slots().iter().cloned().collect();
-    let text = VarBinArray::try_from_parts(ArrayParts::new(
+    VarBinArray::try_from_parts(ArrayParts::new(
         VarBin,
         DType::Utf8(Nullability::NonNullable),
         3,
         binary.into_data(),
         slots,
     ))
-    .unwrap();
-    payload_fixture(text.into_array(), false)
+    .unwrap()
+    .into_array()
 }
 
 #[test]
@@ -174,7 +178,16 @@ fn plan_result(
     plan: &VortexRelationalPlan,
     kernels: bool,
 ) -> std::result::Result<Vec<serde_json::Value>, String> {
-    let mut prepared = prepare_relational(plan, policy()).unwrap();
+    plan_result_with_lanes(plan, kernels, 1)
+}
+fn plan_result_with_lanes(
+    plan: &VortexRelationalPlan,
+    kernels: bool,
+    lanes: usize,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 4).unwrap();
+    policy.resource_envelope.memory_budget_bytes = 32 << 20;
+    let mut prepared = prepare_relational(plan, policy).unwrap();
     if !kernels {
         prepared.remove_file_kernels_for_reference().unwrap();
     }
@@ -1272,4 +1285,120 @@ fn source_facts_partitioned_decimal_alignment_requires_each_held_file() {
         "{expected:?}"
     );
     assert_eq!(plan_result(&plan, true), expected);
+}
+
+fn validation_pair(text_first: bool, bad_text: bool, bad_number: bool) -> Fixture {
+    use vortex::array::arrays::VarBinArray;
+    let text = if bad_text {
+        invalid_text()
+    } else {
+        VarBinArray::from(vec!["ok", "middle", "last"]).into_array()
+    };
+    let mid = if bad_number { f64::INFINITY } else { 8.0 };
+    let number = PrimitiveArray::from_iter([7_f64, mid, 9.0]).into_array();
+    let text = ("text", text);
+    let number = ("number", number);
+    let fields = if text_first {
+        [text, number]
+    } else {
+        [number, text]
+    };
+    Fixture::new(StructArray::from_fields(&fields).unwrap().into_array(), 3)
+}
+
+#[test]
+fn source_facts_simultaneous_failures_keep_the_first_checked_field() {
+    // Both fields are checked by the union. A simple metadata count on
+    // one file has no value obligation, so it cannot serve as this oracle.
+    for text_first in [true, false] {
+        let valid = validation_pair(text_first, false, false);
+        let attempt = |text, number, kernels, lanes| {
+            let input = validation_pair(text_first, text, number);
+            let plan = aggregate(
+                union(valid.scan(), input.scan()),
+                &[],
+                vec![measure("count", None, "n")],
+            );
+            plan_result_with_lanes(&plan, kernels, lanes)
+        };
+        let text = attempt(true, false, false, 1).unwrap_err();
+        let number = attempt(false, true, false, 1).unwrap_err();
+        assert!(text.contains("invalid utf-8:"), "{text}");
+        assert!(number.contains("finite"), "{number}");
+        let expected = attempt(true, true, false, 1).unwrap_err();
+        // The reader checks the string encoding before numeric result
+        // validation, even when the float is first in the declared schema.
+        assert_eq!(expected, text);
+        for lanes in [1, 4] {
+            assert_eq!(attempt(true, true, true, lanes).unwrap_err(), expected);
+            assert_eq!(
+                attempt(false, false, true, lanes).unwrap(),
+                vec![serde_json::json!({"n":6})]
+            );
+        }
+    }
+}
+
+#[test]
+fn source_facts_malformed_unmatched_build_text_preserves_the_serial_obligation() {
+    use vortex::array::arrays::VarBinArray;
+    let probe = Fixture::new(
+        single(
+            "row_id",
+            PrimitiveArray::from_iter([0_i64, 0, 0]).into_array(),
+        ),
+        1,
+    );
+    let valid = payload_fixture(
+        VarBinArray::from(vec!["ok", "good", "last"]).into_array(),
+        false,
+    );
+    let bad = invalid_text_fixture();
+    for (build, malformed) in [(&bad, true), (&valid, false)] {
+        let plan = join_payload(probe.scan(), build, "row_id", Side::Right);
+        let serial = plan_result_with_lanes(&plan, false, 1);
+        if malformed {
+            assert!(serial.as_ref().unwrap_err().contains("invalid utf-8:"));
+        } else {
+            assert_eq!(
+                serial.as_ref().unwrap(),
+                &vec![serde_json::json!({"row_id":0, "value":"ok"}); 3]
+            );
+        }
+        for lanes in [1, 4] {
+            assert_eq!(plan_result_with_lanes(&plan, true, lanes), serial);
+        }
+    }
+}
+
+#[test]
+fn source_facts_scan_and_probe_require_the_same_complete_finite_file_domain() {
+    for ptype in [PType::F32, PType::F64] {
+        for (statistics, bad) in [
+            (true, None),
+            (false, None),
+            (true, Some(f64::INFINITY)),
+            (true, Some(f64::NAN)),
+        ] {
+            let fixture = float_fixture(ptype, statistics, bad);
+            let prepared = prepare_relational(&fixture.scan(), policy()).unwrap();
+            let PreparedRoot::Bound(root) = &prepared.root else {
+                panic!("fixture lost its physical scan")
+            };
+            let kind = root.semantic_kind();
+            let validate =
+                |fields: &[(String, DType)]| join_probe::validated_scan(&prepared, kind, fields);
+            assert_eq!(
+                validate(&root.fields),
+                statistics && bad.is_none(),
+                "{ptype:?} {statistics} {bad:?}"
+            );
+            let mut fields = root.fields.clone();
+            let (_, dtype) = fields.last_mut().unwrap();
+            *dtype = dtype.as_nonnullable();
+            assert!(!validate(&fields));
+            fields.reverse();
+            assert!(!validate(&fields));
+        }
+    }
 }

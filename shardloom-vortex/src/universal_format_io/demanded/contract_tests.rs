@@ -137,6 +137,10 @@ fn worker_execution_scope_shares_policy_merges_delta_and_preserves_chrysalis_cov
                                         rows += batch.row_count() as u64;
                                     }
                                     let rpt = reader.report()?;
+                                    #[cfg(feature = "native-plan-observation")]
+                                    wctx.observe_physical(|work| {
+                                        work.counts.partial_groups = rows;
+                                    })?;
                                     Ok((rows, rpt))
                                 })
                             },
@@ -154,6 +158,11 @@ fn worker_execution_scope_shares_policy_merges_delta_and_preserves_chrysalis_cov
                 total_rows += rows;
                 ctx.merge_worker_delta(delta)?;
             }
+            #[cfg(feature = "native-plan-observation")]
+            ctx.observe_physical(|work| {
+                assert_eq!(work.counts.workers_completed, 2);
+                assert_eq!(work.counts.partial_groups, total_rows);
+            })?;
             prepared.complete_region_selection(ctx)?;
             assert_eq!(total_rows, 2048);
             ctx.finish_opened_sources()?;
@@ -165,6 +174,8 @@ fn worker_execution_scope_shares_policy_merges_delta_and_preserves_chrysalis_cov
     // Verify a subsequent reader reuses complete Chrysalis coverage without reading Parquet rows!
     session
         .with_native_execution_context(&parent_token, |ctx| {
+            #[cfg(feature = "native-plan-observation")]
+            ctx.observe_physical(|work| assert_eq!(work.counts.workers_completed, 0))?;
             let source =
                 LocalColumnarSource::admit(&fixture.path, "parquet", &memory, ctx.cancellation())?;
             let demand = SourceDemand {

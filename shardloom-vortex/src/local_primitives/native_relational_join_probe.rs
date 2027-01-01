@@ -28,10 +28,25 @@ enum Output {
 }
 
 /// Physical signed owners use the same tagged integer hash as `KeyColumn`.
-/// Wider, segmented, or fallible representations keep the ordinary probe.
+/// Resolve the width at the existing binding, preserving the exact mask and
+/// coordinates. A segmented or fallible access still needs ordered lookup.
+enum SignedKey<'a> {
+    Wide(IntegerKey<'a>),
+    Narrow(IntegerKey<'a, i32>),
+}
+
+impl SignedKey<'_> {
+    fn value(&self, row: usize) -> Option<i64> {
+        match self {
+            Self::Wide(key) => key.value(row),
+            Self::Narrow(key) => key.value(row),
+        }
+    }
+}
+
 struct SignedKeys<'a> {
-    first: IntegerKey<'a>,
-    second: Option<IntegerKey<'a>>,
+    first: SignedKey<'a>,
+    second: Option<SignedKey<'a>>,
 }
 
 impl<'a> SignedKeys<'a> {
@@ -42,7 +57,12 @@ impl<'a> SignedKeys<'a> {
         }
         // A failed optional shape proof must leave validation and its first
         // error to the original, ordered lookup.
-        let bind = |view| IntegerKey::from_view(view, left.len()).ok().flatten();
+        let bind = |view| match IntegerKey::from_view(view, left.len()).ok()? {
+            Some(key) => Some(SignedKey::Wide(key)),
+            None => IntegerKey::<i32>::typed(view, left.len())
+                .ok()?
+                .map(SignedKey::Narrow),
+        };
         Some(Self {
             first: bind(first)?,
             second: match second {
@@ -81,6 +101,28 @@ impl Join<'_> {
         }
     }
 
+    #[cfg(feature = "native-plan-observation")]
+    fn record_probe_path(
+        &self,
+        n: u64,
+        directory: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        context.observe_physical(|work| {
+            work.counts.equality_probe_rows = work.counts.equality_probe_rows.saturating_add(n);
+            let path = if directory {
+                &mut work.probes.directory_rows
+            } else if matches!(self.summary, Some(Summary::Keys(_))) {
+                &mut work.probes.membership_rows
+            } else if matches!(self.summary, Some(Summary::Signed(_))) {
+                &mut work.probes.signed_summary_rows
+            } else {
+                &mut work.probes.index_rows
+            };
+            *path = path.saturating_add(n);
+        })
+    }
+
     pub(super) fn consume_equijoin(
         &self,
         left: &impl ProbeRows,
@@ -98,21 +140,36 @@ impl Join<'_> {
                 Ok(())
             });
         }
+        #[cfg(feature = "native-plan-observation")]
+        let mut matched = 0_u64;
+        #[cfg(feature = "native-plan-observation")]
+        self.record_probe_path(rows.len() as u64, integer.is_some(), context)?;
         if let (Some(Summary::Keys(keys)), None) = (&self.summary, integer) {
-            return visit_rows(rows, context, |row| {
-                if self
-                    .spec
-                    .keep_unpaired_left(keys.contains(left, row, context)?)
+            visit_rows(rows, context, |row| {
+                let found = keys.contains(left, row, context)?;
+                #[cfg(feature = "native-plan-observation")]
                 {
+                    matched += u64::from(found);
+                }
+                if self.spec.keep_unpaired_left(found) {
                     visit(MatchEvent::Pair(row, None))?;
                 }
                 Ok(())
-            });
+            })?;
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|w| {
+                w.probes.matched_rows = w.probes.matched_rows.saturating_add(matched);
+            })?;
+            return Ok(());
         }
 
         let output = self.probe_output(probe_only);
         let preserve = self.spec.null_extends_build();
         let mut apply = |row, entry: Option<usize>| {
+            #[cfg(feature = "native-plan-observation")]
+            {
+                matched += u64::from(entry.is_some());
+            }
             match (output, entry) {
                 (Output::Membership { anti }, found) => {
                     if found.is_some() != anti {
@@ -134,7 +191,7 @@ impl Join<'_> {
             Ok(())
         };
         if let Some(probe) = integer {
-            return probe.visit(rows, context, |row, entry| {
+            probe.visit(rows, context, |row, entry| {
                 #[cfg(all(test, debug_assertions))]
                 if probe_only && !matches!(self.summary, Some(Summary::Keys(_))) {
                     super::super::native_relational_observation::record(|counts| {
@@ -142,12 +199,11 @@ impl Join<'_> {
                     });
                 }
                 apply(row, entry)
-            });
-        }
-        if let Some(Summary::Signed(keys)) = &self.summary {
+            })?;
+        } else if let Some(Summary::Signed(keys)) = &self.summary {
             let view = left.first_key()?;
             let direct = IntegerKey::from_view(view, left.len())?;
-            return visit_rows(rows, context, |row| {
+            visit_rows(rows, context, |row| {
                 let key = if let Some(direct) = &direct {
                     direct.value(row)
                 } else {
@@ -159,9 +215,15 @@ impl Join<'_> {
                     None => None,
                 };
                 apply(row, entry)
-            });
+            })?;
+        } else {
+            self.consume_index(left, rows, context, apply)?;
         }
-        self.consume_index(left, rows, context, apply)
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|w| {
+            w.probes.matched_rows = w.probes.matched_rows.saturating_add(matched);
+        })?;
+        Ok(())
     }
 
     // Real prefix matches pay for admission. Every row is consumed exactly
@@ -175,13 +237,38 @@ impl Join<'_> {
     ) -> Result<()> {
         const SAMPLE: usize = 64;
         const WINDOW: usize = 16;
-        if rows.len() >= SAMPLE * 4
-            && self.build_finished
-            && self.summary.is_none()
-            && self.spec.unique_inner(&self.index)
-            && let Some(index) = self.index.independent_probes()
-            && let Some(keys) = SignedKeys::bind(left, self.spec.left_keys.len())
-        {
+        macro_rules! decline {
+            ($reason:ident) => {{
+                #[cfg(feature = "native-plan-observation")]
+                context.observe_physical(|work| {
+                    let count = &mut work.probes.$reason;
+                    *count = count.saturating_add(1);
+                })?;
+                None
+            }};
+        }
+        let binding = if rows.len() < SAMPLE * 4 {
+            decline!(short_range)
+        } else if !self.build_finished {
+            decline!(unfinished)
+        } else if self.summary.is_some() {
+            decline!(summary)
+        } else if !self.spec.unique_inner(&self.index) {
+            decline!(shape)
+        } else if let Some(index) = self.index.independent_probes() {
+            let keys = SignedKeys::bind(left, self.spec.left_keys.len());
+            #[cfg(feature = "native-plan-observation")]
+            if keys.is_none() {
+                context.observe_physical(|work| {
+                    let count = &mut work.probes.representation;
+                    *count = count.saturating_add(1);
+                })?;
+            }
+            keys.map(|keys| (index, keys))
+        } else {
+            decline!(index)
+        };
+        if let Some((index, keys)) = binding {
             let mut hits = 0;
             let split = rows.start + SAMPLE;
             visit_rows(rows.start..split, context, |row| {
@@ -191,6 +278,11 @@ impl Join<'_> {
             })?;
             rows.start = split;
             if hits >= SAMPLE * 7 / 8 {
+                #[cfg(feature = "native-plan-observation")]
+                context.observe_physical(|work| {
+                    work.probes.pipeline_rows =
+                        work.probes.pipeline_rows.saturating_add(rows.len() as u64);
+                })?;
                 return index.visit::<WINDOW>(
                     rows,
                     context.cancellation(),
@@ -202,6 +294,10 @@ impl Join<'_> {
                     apply,
                 );
             }
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| {
+                work.probes.sparse_prefix = work.probes.sparse_prefix.saturating_add(1);
+            })?;
         }
         visit_rows(rows, context, |row| {
             apply(row, self.lookup(left, row, context)?)

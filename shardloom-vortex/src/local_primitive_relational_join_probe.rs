@@ -50,22 +50,17 @@ impl<'a> ProbeValidation<'a> {
         {
             return true;
         }
-        let float = matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _));
-        if (float || matches!(dtype, DType::Decimal(..)))
-            && let NodeKind::Scan {
-                source: ScanSource::File(index),
-                columns,
-                residual: None,
-                ..
-            } = self.fact.semantic_kind()
-            && columns.get(column) == Some(name)
-            && let Some(file) = self.prepared.sources.get(*index)
-            && provider::validated_payload(file.file(), name, dtype)
-        {
-            self.used_footer |= float;
-            return true;
-        }
-        false
+        let Some(proof) = file_proof(
+            self.prepared,
+            self.fact.semantic_kind(),
+            column,
+            name,
+            dtype,
+        ) else {
+            return false;
+        };
+        self.used_footer |= matches!(proof, FileProof::Finite);
+        true
     }
 
     fn probe_name(&mut self, name: &str) -> bool {
@@ -86,6 +81,44 @@ impl<'a> ProbeValidation<'a> {
             metrics.pipeline.finite_join_filter.set(true);
         }
     }
+}
+
+/// A file proves only the named physical root of the held scan. Neither
+/// a rewritten field nor a similarly named join result inherits that proof.
+fn file_proof(
+    prepared: &PreparedVortexRelational,
+    kind: &NodeKind,
+    column: usize,
+    name: &str,
+    dtype: &DType,
+) -> Option<FileProof> {
+    let proof = match dtype {
+        DType::Primitive(PType::F32 | PType::F64, _) => FileProof::Finite,
+        DType::Decimal(..) => FileProof::Precision,
+        _ => return None,
+    };
+    let NodeKind::Scan {
+        source: ScanSource::File(index),
+        columns,
+        residual: None,
+        plan,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    if columns.get(column).is_none_or(|field| field != name)
+        || !plan.embedded_derived_column_rewrites.is_empty()
+    {
+        return None;
+    }
+    let file = prepared.sources.get(*index)?.file();
+    provider::validated_payload(file, name, dtype).then_some(proof)
+}
+
+enum FileProof {
+    Finite,
+    Precision,
 }
 
 pub(super) fn safe_storage(dtype: &DType) -> bool {
@@ -136,22 +169,12 @@ pub(super) fn validated_scan(
                 && fields.iter().all(|(_, dtype)| intake_validated(dtype))
         }
         ScanSource::File(index) => {
-            let Some(file) = prepared.sources.get(*index) else {
-                return false;
-            };
-            let file = file.file();
-            fields.iter().enumerate().all(|(i, (name, dtype))| {
-                columns.get(i) == Some(name)
-                    && (safe_storage(dtype)
-                        || matches!(dtype, DType::Decimal(..))
-                            && file
-                                .dtype()
-                                .as_struct_fields_opt()
-                                .and_then(|fields| fields.field(name))
-                                .as_ref()
-                                == Some(dtype)
-                            && provider::validated_payload(file, name, dtype))
-            })
+            prepared.sources.get(*index).is_some()
+                && fields.iter().enumerate().all(|(i, (name, dtype))| {
+                    columns.get(i) == Some(name)
+                        && (safe_storage(dtype)
+                            || file_proof(prepared, kind, i, name, dtype).is_some())
+                })
         }
         ScanSource::Memory(_) => false,
         #[cfg(feature = "vortex-write")]

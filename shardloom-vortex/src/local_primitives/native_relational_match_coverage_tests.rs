@@ -182,6 +182,59 @@ fn checked_build_text_reuses_covered_suffixes_and_keeps_lookup_coordinates() {
 }
 
 #[test]
+fn matched_signed_probe_keeps_its_segmented_owner_across_ordered_positions() {
+    use vortex::array::arrays::PrimitiveArray;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let batches = [
+                record(
+                    PrimitiveArray::from_option_iter([Some(3_i64), None, Some(-7)]).into_array(),
+                ),
+                record(PrimitiveArray::from_option_iter([Some(9_i64), Some(12)]).into_array()),
+            ];
+            let fields = [(
+                "label".into(),
+                DType::Primitive(vortex::array::dtype::PType::I64, Nullability::Nullable),
+            )];
+            let source = Source::try_new(&fields, &batches.iter(), context, |_| false)?.unwrap();
+            let origin = [Origin {
+                source: 1,
+                column: 0,
+            }];
+            let positions = [4, 1, 3, 2, 0, 3];
+            let frame = Frame::extend(None, &positions, Some(&positions), context)?;
+            let mut input = Input::new(
+                &source,
+                std::slice::from_ref(&source),
+                &frame,
+                &origin,
+                context,
+            )?;
+            input.validate(&origin, &[], None, context)?;
+            let bound = input.bind_keys()?;
+            let before = memory.snapshot().reserved_bytes;
+            let operand = Operand::probe(&bound)?.unwrap();
+            assert!(matches!(operand, Operand::Segmented(..)));
+            for (i, expected) in [Some(12), None, Some(9), Some(-7), Some(3), Some(9)]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(operand.value(i)?, expected);
+                assert_eq!(
+                    bound.hash(i, false)?,
+                    expected.map(super::super::native_relational_keys::signed_key_hash)
+                );
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn selected_dictionary_matches_visit_codes_before_discarded_text() {
     use vortex::{
         array::arrays::{DictArray, PrimitiveArray},

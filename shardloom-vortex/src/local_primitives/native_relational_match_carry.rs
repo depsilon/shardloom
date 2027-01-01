@@ -25,20 +25,30 @@ impl Source {
     ) -> Result<bool> {
         context.check_cancelled()?;
         if self.validated(column, rows).is_some() {
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| {
+                work.counts.carried_reused = work.counts.carried_reused.saturating_add(1);
+            })?;
             return Ok(true);
         }
         let Some(owner) = self.columns.values.get_mut(column) else {
             return Ok(false);
         };
         let Access::Selected { array, .. } = &owner.access else {
-            return Ok(false);
+            return Ok(owner.text_rows == rows && rows > 0 && self.prove_text(column, context)?);
         };
         if array.len() != rows || rows == 0 {
             return Ok(false);
         }
+        #[cfg(feature = "native-plan-observation")]
+        let shape = crate::native_physical_observation::describe(array, context.memory());
         let Some(segments) = prepare(array, context)? else {
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| work.carried(shape, false))?;
             return Ok(false);
         };
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| work.carried(shape, true))?;
         context.check_cancelled()?;
         owner.access = Access::Borrowed(segments);
         owner.validated_rows = Some(rows);
@@ -51,14 +61,16 @@ fn prepare(
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<SegmentedKeys>> {
     let width = match array.dtype() {
-        DType::Primitive(ptype, _) if ptype.is_int() => ptype.byte_width(),
+        DType::Primitive(ptype, _) if ptype.is_int() => Some(ptype.byte_width()),
+        // Retain the original buffer. Only a complete resident leaf is legal.
+        DType::Decimal(..) => None,
         DType::Extension(_) => {
             let Some(width) = crate::native_temporal::temporal_dtype(array.dtype())
                 .and_then(|dtype| crate::native_temporal::unrestricted_storage(&dtype))
             else {
                 return Ok(None);
             };
-            width.byte_width()
+            Some(width.byte_width())
         }
         _ => return Ok(None),
     };
@@ -90,31 +102,48 @@ fn prepare(
         if child.is_empty() {
             continue;
         }
-        let Some(extent) = native_payload::carried_key_extent(child)? else {
-            return Ok(None);
+        let Some(workspace) = native_payload::carried_key_workspace(child, context)? else {
+            let Some(width) = width else {
+                return Ok(None);
+            };
+            if !(child.is::<Chunked>()
+                || child.is::<vortex::array::arrays::Slice>()
+                || child.is::<vortex::array::arrays::Filter>()
+                || child.is::<vortex::array::arrays::Extension>())
+            {
+                return Ok(None);
+            }
+            return prepare_intervals(array, width, context);
         };
+        if width.is_none() {
+            continue;
+        }
         if child.is::<Constant>() {
             kept += 1;
         } else {
             kept += child.len();
-            largest = largest.max(extent);
+            largest = largest.max(workspace);
         }
     }
-    let required = kept
-        .saturating_add(largest.saturating_mul(2))
-        .saturating_mul(width + 1)
-        .saturating_add(count.saturating_mul(std::mem::size_of::<KeyColumn>() + 256));
-    if rows != array.len() || !has_headroom(context.memory(), bytes::<u8>(required)?) {
+    if rows != array.len() {
         return Ok(None);
     }
-    let Some(mut segments) = SegmentedKeys::try_with_capacity(context.memory(), count)? else {
+    let Some(segments) = admit(kept, largest, width.unwrap_or(0), count, context)? else {
         return Ok(None);
     };
+    bind_children(array.dtype(), (0..count).map(part), segments, context)
+}
+
+fn bind_children<'a>(
+    dtype: &DType,
+    children: impl Iterator<Item = &'a ArrayRef>,
+    mut segments: SegmentedKeys,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<SegmentedKeys>> {
     let mut execution = context.native_session().create_execution_ctx();
-    let mut start = 0;
-    for i in 0..count {
+    let mut start = 0_usize;
+    for child in children {
         context.check_cancelled()?;
-        let child = part(i);
         if child.is_empty() {
             continue;
         }
@@ -133,18 +162,137 @@ fn prepare(
             context.cancellation(),
             context.float_policy(),
         )?;
-        if !key.validated_storage()
-            || key.len() != visible.len()
-            || visible.dtype() != array.dtype()
-        {
-            return Err(failed("carried group key changed type or cardinality"));
+        if visible.dtype() != dtype {
+            return Err(failed("carried group key changed its type"));
         }
-        if constant {
-            segments.push_constant(start, child.len(), key)?;
+        if !append(
+            &mut segments,
+            &mut start,
+            child.len(),
+            key,
+            constant,
+            context,
+        )? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(segments))
+}
+
+fn admit(
+    kept: usize,
+    largest: usize,
+    width: usize,
+    count: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<SegmentedKeys>> {
+    let required = kept
+        .saturating_mul(width + 1)
+        .saturating_add(largest)
+        .saturating_add(count.saturating_mul(std::mem::size_of::<KeyColumn>() + 256));
+    if !has_headroom(context.memory(), bytes::<u8>(required)?) {
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            work.counts.carried_credit = work.counts.carried_credit.saturating_add(1);
+        })?;
+        return Ok(None);
+    }
+    SegmentedKeys::try_with_capacity(context.memory(), count)
+}
+
+/// Both bindings retain the same checked coordinates in the sealed source.
+fn append(
+    segments: &mut SegmentedKeys,
+    start: &mut usize,
+    rows: usize,
+    key: KeyColumn,
+    constant: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    if key.len() != if constant { 1 } else { rows } {
+        return Err(failed("carried group key changed cardinality"));
+    }
+    if matches!(key, KeyColumn::Decimal(_)) {
+        if !super::complete_values(&key, context)? {
+            return Ok(false);
+        }
+    } else if !key.validated_storage() {
+        return Err(failed("carried group key changed storage or cardinality"));
+    }
+    if constant {
+        segments.push_constant(*start, rows, key)?;
+    } else {
+        segments.push(*start, key)?;
+    }
+    *start = start
+        .checked_add(rows)
+        .ok_or_else(|| failed("carried key coordinate overflow"))?;
+    Ok(true)
+}
+
+// A non-contiguous view must not pay for a dense copy of the whole build.
+// Price visible retained keys, descriptor credit and the largest simultaneous
+// decoder. In particular a tiny visible range can pin a complete packed page.
+fn prepare_intervals(
+    array: &ArrayRef,
+    width: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<SegmentedKeys>> {
+    let Some(parts) = native_payload::resident_segments(array, context)? else {
+        return Ok(None);
+    };
+    let mut kept = 0usize;
+    let mut largest = 0usize;
+    for span in &parts.values {
+        context.check_cancelled()?;
+        let Some(workspace) = native_payload::carried_key_workspace(span.owner(), context)? else {
+            return Ok(None);
+        };
+        if span.owner().is::<Constant>() {
+            kept = kept.saturating_add(1);
+        } else if !span.borrowable() {
+            kept = kept.saturating_add(span.rows());
+            largest = largest.max(workspace);
+        }
+    }
+    let count = parts.values.len();
+    let Some(mut segments) = admit(kept, largest, width, count, context)? else {
+        return Ok(None);
+    };
+    let mut execution = context.native_session().create_execution_ctx();
+    let mut start = 0usize;
+    for span in &parts.values {
+        context.check_cancelled()?;
+        let visible = span.values(array.dtype())?;
+        let key = if span.borrowable() {
+            KeyColumn::try_borrow(&visible, context)?
+                .ok_or_else(|| failed("proved primitive key lost its owner"))?
         } else {
-            segments.push(start, key)?;
+            KeyColumn::values_with_float_policy(
+                &visible,
+                &mut execution,
+                context.memory(),
+                context.cancellation(),
+                context.float_policy(),
+            )?
+        };
+        let constant = span.owner().is::<Constant>();
+        if visible.dtype() != array.dtype() {
+            return Err(failed("carried group key changed its type"));
         }
-        start += child.len();
+        if !append(
+            &mut segments,
+            &mut start,
+            span.rows(),
+            key,
+            constant,
+            context,
+        )? {
+            return Ok(None);
+        }
+    }
+    if start != array.len() {
+        return Err(failed("carried key domain changed after admission"));
     }
     Ok(Some(segments))
 }

@@ -109,6 +109,8 @@ pub struct NativeExecutionContext<'a> {
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     matcher_reuse: OnceLock<Option<MatcherReuseScope>>,
     join_work: Mutex<shardloom_core::native_join_work::NativeJoinWork>,
+    #[cfg(all(feature = "native-plan-observation", unix))]
+    physical_work: Mutex<crate::native_physical_observation::Work>,
     count_partial_work: Mutex<shardloom_core::native_count_partial_work::NativeCountPartialWork>,
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     file_evidence: Arc<Mutex<super::file_evidence::Evidence>>,
@@ -296,6 +298,8 @@ impl RuntimeOwner {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             matcher_reuse: OnceLock::new(),
             join_work: Mutex::default(),
+            #[cfg(all(feature = "native-plan-observation", unix))]
+            physical_work: Mutex::default(),
             count_partial_work: Mutex::default(),
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             file_evidence: Arc::default(),
@@ -577,6 +581,19 @@ impl NativeExecutionContext<'_> {
             .lock()
             .map_err(|_| resident_error("Variant expression evidence poisoned"))?
             .record(rows, normalized, format_bridge)
+    }
+
+    #[cfg(all(feature = "native-plan-observation", unix))]
+    pub(crate) fn observe_physical(
+        &self,
+        update: impl FnOnce(&mut crate::native_physical_observation::Work),
+    ) -> Result<()> {
+        let mut work = self
+            .physical_work
+            .lock()
+            .map_err(|_| resident_error("physical work evidence poisoned"))?;
+        update(&mut work);
+        Ok(())
     }
 
     pub(crate) fn record_native_join_work(
@@ -924,6 +941,8 @@ impl NativeExecutionContext<'_> {
             .lock()
             .map_err(|_| resident_error("native join work evidence poisoned"))?
             .merge(delta.join_work)?;
+        #[cfg(all(feature = "native-plan-observation", unix))]
+        self.observe_physical(|work| work.merge(delta.physical_work))?;
         self.count_partial_work
             .lock()
             .map_err(|_| resident_error("native grouped COUNT partial evidence poisoned"))?
@@ -1792,6 +1811,8 @@ pub(crate) struct WorkerExecutionDelta {
     adaptive_work: crate::native_work_sizing::Reports,
     capability_decisions: shardloom_core::native_io_decisions::NativeIoCapabilityDecisions,
     join_work: shardloom_core::native_join_work::NativeJoinWork,
+    #[cfg(all(feature = "native-plan-observation", unix))]
+    physical_work: crate::native_physical_observation::Work,
     count_partial_work: shardloom_core::native_count_partial_work::NativeCountPartialWork,
     dictionary_expression_work: crate::native_dictionary_expression::Work,
 }
@@ -1869,6 +1890,8 @@ impl WorkerContextScope {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             matcher_reuse: OnceLock::new(),
             join_work: Mutex::default(),
+            #[cfg(all(feature = "native-plan-observation", unix))]
+            physical_work: Mutex::default(),
             count_partial_work: Mutex::default(),
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             file_evidence: Arc::default(),
@@ -1909,6 +1932,11 @@ impl WorkerContextScope {
             adaptive_work,
             capability_decisions,
             join_work,
+            #[cfg(all(feature = "native-plan-observation", unix))]
+            physical_work: *worker_context
+                .physical_work
+                .lock()
+                .map_err(|_| resident_error("worker physical work evidence poisoned"))?,
             count_partial_work,
             dictionary_expression_work,
         };
