@@ -868,8 +868,8 @@ fn decimal_chain_lends_only_probe_rows_after_membership() {
             let work = &proof.join_work.direct_aggregate;
             if lanes == 4 {
                 assert_eq!(work.chains_considered, 1);
-                assert_eq!(work.source_batches_declined, 0, "{kind:?} {work:?}");
-                assert_eq!(work.aggregate_rows, count as u64, "{kind:?} {work:?}");
+                assert_eq!(work.source_batches_declined, 0);
+                assert_eq!(work.aggregate_rows, count as u64);
             } else {
                 // The serial plan consumes ordinary joined rows as a reference.
                 assert_eq!(work.chains_considered, 0);
