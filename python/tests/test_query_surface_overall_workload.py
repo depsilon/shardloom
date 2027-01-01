@@ -510,6 +510,16 @@ if loaded:
             ("shared-bounded-ordered-index", "shared-shared-packed-rank"),
             ("shared-shared-packed-rank", "shared-bound-filter-terms"),
             ("shared-bound-filter-terms", "shared-inherited-match-checks"),
+            ("shared-inherited-match-checks", "shared-shared-grouped-match-products"),
+            ("shared-inherited-match-checks", "shared-grouped-dimension-contributions"),
+            ("shared-grouped-dimension-contributions", "shared-sealed-dimension-matches"),
+            ("shared-sealed-dimension-matches", "shared-completed-group-thresholds"),
+            ("shared-sealed-dimension-matches", "shared-completed-sum-reuse"),
+            ("shared-sealed-dimension-matches", "shared-touched-decimal-groups"),
+            ("shared-sealed-dimension-matches", "shared-small-integer-groups"),
+            ("shared-sealed-dimension-matches", "shared-conditional-group-measures"),
+            ("shared-sealed-dimension-matches", "shared-join-output-handoff"),
+            ("shared-sealed-dimension-matches", "shared-mixed-field-validation"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -833,19 +843,22 @@ if loaded:
         with self.assertRaisesRegex(ValueError, "case population"):
             reader_report.compare(data, "orc", parent, candidate)
 
-    def check_reader_pair(self, folder, name, expected):
+    def check_reader_pair(self, folder, name, expected, *, reference="oriented-witnesses"):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
         base = root / folder
         metadata = json.loads((base / "environment.json").read_text())
-        parent = json.loads((root / "oriented-witnesses" / "environment.json").read_text())[name]
+        prior = json.loads((root / reference / "environment.json").read_text())
+        parent = prior["Candidate"] if "Candidate" in prior else prior[name]
+        prefix = "Candidate" if "Candidate" in prior else {"orc": "ORC", "vortex": "Vortex", "ipc": "IPC"}[name]
         self.assertEqual(metadata["input"], name)
         self.assertEqual(metadata["Parent"]["receipt_sha256"], parent["receipt_sha256"])
+        self.assertEqual(metadata["Parent"]["verified_cast"], parent["verified_cast"])
         self.assertEqual(metadata["Parent"]["manifest_sha256"], metadata["Candidate"]["manifest_sha256"])
         self.assertTrue(boundary.same_measurement(metadata["Parent"]["comparison"],
                                                   metadata["Candidate"]["comparison"]))
         with (base / "cases.csv").open(newline="") as source:
             rows = list(csv.DictReader(source))
-        with (root / "oriented-witnesses" / "cases.csv").open(newline="") as source:
+        with (root / reference / "cases.csv").open(newline="") as source:
             original = list(csv.DictReader(source))
         for label, (engine, total) in zip(("Parent", "Candidate"), expected, strict=True):
             self.assertEqual(len(rows), 111)
@@ -860,11 +873,28 @@ if loaded:
                 status = "verified truncating cast" if row["case"] == "monthly_like" else "pass"
                 self.assertEqual(row[label + "_status"], status)
                 values = {k: int(row[label + "_" + k]) for k in report.ALL}
+                if label == "Parent" and (status == "pass" or prefix == "Candidate"):
+                    self.assertEqual(values, {k: int(ref[prefix + "_" + k]) for k in report.ALL})
                 self.assertEqual(values["engine_ns"] + values["other_ns"], values["collect_ns"])
                 self.assertEqual(sum(values[k] for k in score.CLOCKS[:3]), values["sql_to_arrow_ns"])
                 if status != "pass":
                     self.assertEqual({k: values[k] for k in (*score.CLOCKS, "engine_ns")},
                                      metadata[label]["verified_cast"])
+
+    def test_vortex_alignment_starts_again_from_the_retained_reader(self):
+        self.check_reader_pair("shared-aligned-file-probes", "vortex", (
+            (6_805_280_456, 7_326_624_126), (6_875_990_502, 7_417_634_533)),
+            reference="shared-static-page-filters")
+
+    def test_vortex_leaf_ownership_preserves_the_declined_reader_comparison(self):
+        self.check_reader_pair("shared-bounded-vortex-leaves", "vortex", (
+            (6_805_280_456, 7_326_624_126), (6_914_926_542, 7_451_743_914)),
+            reference="shared-static-page-filters")
+
+    def test_static_vortex_pages_preserve_the_retained_parent_and_all_111_results(self):
+        self.check_reader_pair("shared-static-page-filters", "vortex", (
+            (6_842_573_789, 7_368_917_589), (6_805_280_456, 7_326_624_126)),
+            reference="shared-grouped-dimension-contributions")
 
     def test_packed_orc_preserves_all_rows_against_the_same_reader_parent(self):
         self.check_reader_pair("packed-orc", "orc", (
@@ -1712,6 +1742,66 @@ if loaded:
                 "Vortex": (6_922_997_087, 7_446_907_759),
                 "ORC": (5_465_513_460, 5_852_330_127),
                 "IPC": (3_479_303_074, 3_866_994_251),
+            }),
+            ("shared-inherited-match-checks", "shared-shared-grouped-match-products", "drop", {
+                "ShardLoom": (4_086_706_459, 4_503_730_873),
+                "Vortex": (6_951_131_502, 7_488_275_499),
+                "ORC": (5_530_934_040, 5_934_600_831),
+                "IPC": (3_761_030_285, 4_186_795_625),
+            }),
+            ("shared-inherited-match-checks", "shared-grouped-dimension-contributions", "retain", {
+                "ShardLoom": (3_991_192_969, 4_394_473_790),
+                "Vortex": (6_842_573_789, 7_368_917_589),
+                "ORC": (5_390_480_008, 5_782_568_707),
+                "IPC": (3_473_831_495, 3_882_534_630),
+            }),
+            ("shared-grouped-dimension-contributions", "shared-sealed-dimension-matches", "retain", {
+                "ShardLoom": (3_943_039_625, 4_341_662_674),
+                "Vortex": (6_920_638_458, 7_437_811_825),
+                "ORC": (5_356_318_000, 5_742_513_501),
+                "IPC": (3_400_636_252, 3_787_801_417),
+            }),
+            ("shared-sealed-dimension-matches", "shared-completed-group-thresholds", "drop", {
+                "ShardLoom": (3_990_241_664, 4_389_066_540),
+                "Vortex": (6_841_662_628, 7_367_025_079),
+                "ORC": (5_394_502_918, 5_785_984_121),
+                "IPC": (3_492_453_378, 3_886_417_257),
+            }),
+            ("shared-sealed-dimension-matches", "shared-completed-sum-reuse", "drop", {
+                "ShardLoom": (4_051_058_835, 4_466_345_256),
+                "Vortex": (6_936_746_296, 7_474_935_079),
+                "ORC": (5_461_598_123, 5_868_711_793),
+                "IPC": (3_565_845_335, 3_978_340_960),
+            }),
+            ("shared-sealed-dimension-matches", "shared-touched-decimal-groups", "drop", {
+                "ShardLoom": (3_994_989_205, 4_397_163_373),
+                "Vortex": (6_881_152_246, 7_410_089_160),
+                "ORC": (5_408_532_966, 5_802_309_958),
+                "IPC": (3_482_829_077, 3_880_711_084),
+            }),
+            ("shared-sealed-dimension-matches", "shared-small-integer-groups", "drop", {
+                "ShardLoom": (3_939_185_874, 4_344_099_748),
+                "Vortex": (6_859_308_210, 7_391_034_584),
+                "ORC": (5_306_087_873, 5_698_643_552),
+                "IPC": (3_378_355_838, 3_773_445_590),
+            }),
+            ("shared-sealed-dimension-matches", "shared-conditional-group-measures", "drop", {
+                "ShardLoom": (3_974_862_206, 4_373_633_543),
+                "Vortex": (6_708_956_290, 7_233_487_377),
+                "ORC": (5_359_674_249, 5_753_077_248),
+                "IPC": (3_411_913_708, 3_813_923_131),
+            }),
+            ("shared-sealed-dimension-matches", "shared-join-output-handoff", "drop", {
+                "ShardLoom": (3_964_848_123, 4_367_397_377),
+                "Vortex": (6_785_182_412, 7_302_105_581),
+                "ORC": (5_365_238_041, 5_756_678_584),
+                "IPC": (3_372_323_750, 3_770_478_377),
+            }),
+            ("shared-sealed-dimension-matches", "shared-mixed-field-validation", "drop", {
+                "ShardLoom": (3_994_221_874, 4_398_198_120),
+                "Vortex": (6_914_539_675, 7_436_067_957),
+                "ORC": (5_376_666_127, 5_777_755_123),
+                "IPC": (3_423_131_374, 3_836_599_667),
             }),
         ]:
             with self.subTest(trial=name):

@@ -217,10 +217,24 @@ fn a_semi_join_build_receives_only_completed_qualifying_groups() {
             (GROUPS * 3) as u64
         );
         #[cfg(debug_assertions)]
-        assert_eq!(
-            observations.finish().ordered_range_output_groups,
-            if lanes == 1 { 0 } else { GROUPS as u64 }
-        );
+        {
+            let counts = observations.finish();
+            let (processed, selected) = if lanes == 1 {
+                (0, 0)
+            } else {
+                (GROUPS as u64, (expected.len() / 3) as u64)
+            };
+            assert_eq!(counts.ordered_range_output_groups, processed);
+            assert_eq!(counts.ordered_range_selected_groups, selected);
+            let input = result.execution.input.as_ref().unwrap();
+            // One physical decode still feeds two consumers. A narrow
+            // qualifying set alone does not remove the replay traversal.
+            assert_eq!(
+                (input.replay_passes, input.replay_rows),
+                (1, (GROUPS * 3) as u64)
+            );
+            assert_eq!(input.aggregate_final_groups, processed);
+        }
     }
 }
 

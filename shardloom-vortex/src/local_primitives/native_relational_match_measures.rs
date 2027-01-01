@@ -131,7 +131,7 @@ pub(in crate::local_primitives) enum Operand<'a> {
 }
 
 impl<'a> Operand<'a> {
-    fn new(view: KeyView<'a>, rows: usize) -> Result<Self> {
+    pub(in crate::local_primitives) fn new(view: KeyView<'a>, rows: usize) -> Result<Self> {
         if view.len() != rows {
             return Err(failed("matched expression row count changed"));
         }

@@ -1,13 +1,44 @@
 # Overall workload, December 22
 
-The [Inherited match checks](shared-inherited-match-checks/README.md) build is the
-current four-input reference. The [timing table](shared-inherited-match-checks/timings.md)
+The [sealed join preparation](shared-sealed-dimension-matches/README.md) build is the
+current four-input reference. The [timing table](shared-sealed-dimension-matches/timings.md)
 covers all 111 statements per input, plus the 109 answers comparable
-across all four engines. Every row below keeps the original timing
-decision and links to its own parent and measurements.
+across all four engines. Each row preserves its own decision and parent.
 
-The [latest paired comparison](shared-inherited-match-checks/comparison.md)
-reports every change and the remaining positive gaps by family.
+[G220, static page filters](shared-static-page-filters/README.md)
+changed direct Vortex only. [G221, Vortex leaf ownership](shared-bounded-vortex-leaves/README.md)
+and [G222, physical read alignment](shared-aligned-file-probes/README.md)
+were dropped against G220. G223 includes the retained G220 reader.
+Its direct Vortex engine time rose by 115.358 ms against that reader.
+
+[G224, completed group thresholds](shared-completed-group-thresholds/README.md)
+reduced key gathers but left the full source replay. The [paired comparison](shared-completed-group-thresholds/comparison.md)
+shows the regressions that kept G223 as the reference.
+[G225, completed sum reuse](shared-completed-sum-reuse/README.md)
+removed that replay. It improved the repeated-input query on all four
+readers but lost on the [overall comparison](shared-completed-sum-reuse/comparison.md).
+
+[G226, touched decimal groups](shared-touched-decimal-groups/README.md) tested a bounded
+partial table above eight groups. The [four-input comparison](shared-touched-decimal-groups/comparison.md)
+records the loss against G223. The runtime change was removed.
+
+[G227, small integer groups](shared-small-integer-groups/README.md) resolved only touched
+keys for compatible signed measures. The [four-input comparison](shared-small-integer-groups/comparison.md)
+records the loss against G223. The runtime change was removed.
+
+[G228, conditional group measures](shared-conditional-group-measures/README.md) used one
+predicate across compatible contributions. The [four-input comparison](shared-conditional-group-measures/comparison.md)
+records the loss against G223. The runtime change was removed.
+
+[G229, checked join handoff](shared-join-output-handoff/README.md) reused whole probe
+fields on exact identity selections. The [four-input comparison](shared-join-output-handoff/comparison.md)
+records the Parquet loss against G223. The runtime change was removed.
+
+[G230, mixed field validation](shared-mixed-field-validation/README.md) checked required fields
+before selecting late payloads. The [comparison](shared-mixed-field-validation/comparison.md)
+records the complete Parquet decision against G223 and the work on
+independent sources. The runtime change was removed.
+
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.
 The [integrated control comparison](shared-complete-dimension-matches/comparison.md)
@@ -155,6 +186,16 @@ ranks remaining gaps without subtracting faster queries.
 | [Packed join ranks](shared-shared-packed-rank/README.md) | Bounded ordered index | 4.062068 | 4.461359 | Retain |
 | [Bound filter terms](shared-bound-filter-terms/README.md) | Packed join ranks | 4.026145 | 4.428131 | Retain |
 | [Inherited match checks](shared-inherited-match-checks/README.md) | Bound filter terms | 4.008104 | 4.406987 | Retain |
+| [Grouped match products](shared-shared-grouped-match-products/README.md) | Inherited match checks | 4.086706 | 4.503731 | Drop |
+| [Grouped dimension contributions](shared-grouped-dimension-contributions/README.md) | Inherited match checks | 3.991193 | 4.394474 | Retain |
+| [Sealed join preparation](shared-sealed-dimension-matches/README.md) | Grouped dimension contributions | 3.943040 | 4.341663 | Retain |
+| [Completed group thresholds](shared-completed-group-thresholds/README.md) | Sealed join preparation | 3.990242 | 4.389067 | Drop |
+| [Completed sum reuse](shared-completed-sum-reuse/README.md) | Sealed join preparation | 4.051059 | 4.466345 | Drop |
+| [Touched decimal groups](shared-touched-decimal-groups/README.md) | Sealed join preparation | 3.994989 | 4.397163 | Drop |
+| [Small integer groups](shared-small-integer-groups/README.md) | Sealed join preparation | 3.939186 | 4.344100 | Drop |
+| [Conditional group measures](shared-conditional-group-measures/README.md) | Sealed join preparation | 3.974862 | 4.373634 | Drop |
+| [Checked join handoff](shared-join-output-handoff/README.md) | Sealed join preparation | 3.964848 | 4.367397 | Drop |
+| [Mixed field validation](shared-mixed-field-validation/README.md) | Sealed join preparation | 3.994222 | 4.398198 | Drop |
 
 ### CPU and parallelism
 

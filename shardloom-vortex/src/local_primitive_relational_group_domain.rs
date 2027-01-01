@@ -478,6 +478,10 @@ impl Restriction {
 }
 
 impl Earlier<'_> {
+    pub(super) fn needs_key_filter(&self) -> bool {
+        matches!(self.source, Evidence::Key { .. })
+    }
+
     pub(super) fn bind(
         &self,
         build: &super::native_relational_join::Join<'_>,

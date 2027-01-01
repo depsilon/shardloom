@@ -211,7 +211,7 @@ impl<'a> Plan<'a> {
             chains_considered: 1,
             ..Default::default()
         };
-        let joins = self.build_joins(
+        let (joins, prepared_filters) = self.build_joins(
             prepared,
             context,
             metrics,
@@ -272,12 +272,34 @@ impl<'a> Plan<'a> {
         if !direct {
             dimensions.values.clear();
         }
-        let mut fact_probe_filters = Vec::new();
+        let mut sealed = Sealed {
+            joins,
+            dimensions,
+            filters: Vec::new(),
+            work,
+            direct,
+        };
+        self.bind_fact_filters(&mut sealed, prepared_filters, prepared, context, metrics)?;
+        Ok(sealed)
+    }
+
+    fn bind_fact_filters(
+        &self,
+        sealed: &mut Sealed<'_>,
+        mut prepared_filters: Vec<ProbeRuntimeFilter>,
+        prepared: &PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+    ) -> Result<()> {
         let target = fact_probe_filter_target(self.fact);
         if target != FactProbeFilterTarget::UnsupportedOrMemory {
             let mut proof = ProbeValidation::new(prepared, self.fact, target, metrics);
-            for (stage_idx, (join, stage)) in
-                joins.values.iter().zip(&self.stages.values).enumerate()
+            for (stage_idx, (join, stage)) in sealed
+                .joins
+                .values
+                .iter()
+                .zip(&self.stages.values)
+                .enumerate()
             {
                 // A key supplied by a previous build is in that build's
                 // row space. Its filter cannot be attached to the fact scan.
@@ -288,34 +310,41 @@ impl<'a> Plan<'a> {
                 if stage_idx > 0
                     && !self.stage_validation_infallible(
                         &self.stages.values[stage_idx - 1],
-                        &mut dimensions.values,
+                        &mut sealed.dimensions.values,
                         context,
                         &mut proof,
                     )?
                 {
                     break;
                 }
-                let keys = stage
-                    .probe
-                    .values
-                    .iter()
-                    .map(|origin| &self.fact.fields[origin.column].0);
-                let need_membership = !direct || target != FactProbeFilterTarget::FileOrRetained;
-                let filters = join.probe_filters_for(keys, need_membership, context)?;
+                let need_membership =
+                    !sealed.direct || target != FactProbeFilterTarget::FileOrRetained;
+                let filters = if stage_idx == 0 && !prepared_filters.is_empty() {
+                    // The earlier stage lent this summary to the adjacent
+                    // build. Its predicate is still bound to this exact fact.
+                    if !need_membership {
+                        prepared_filters.retain_mut(|filter| {
+                            filter.membership = None;
+                            filter.empty_build || filter.key_predicate.is_some()
+                        });
+                    }
+                    std::mem::take(&mut prepared_filters)
+                } else {
+                    let keys = stage
+                        .probe
+                        .values
+                        .iter()
+                        .map(|origin| &self.fact.fields[origin.column].0);
+                    join.probe_filters_for(keys, need_membership, context)?
+                };
                 if !filters.is_empty() {
                     proof.record(metrics);
                 }
-                fact_probe_filters.extend(filters);
+                sealed.filters.extend(filters);
             }
         }
-        work.probe_filters_pushed = u64::try_from(fact_probe_filters.len()).unwrap_or(u64::MAX);
-        Ok(Sealed {
-            joins,
-            dimensions,
-            filters: fact_probe_filters,
-            work,
-            direct,
-        })
+        sealed.work.probe_filters_pushed = u64::try_from(sealed.filters.len()).unwrap_or(u64::MAX);
+        Ok(())
     }
 
     fn probe_input<'p>(
@@ -361,6 +390,7 @@ impl<'a> Plan<'a> {
         let (input, try_workers) =
             self.probe_input(prepared, (direct, &filters), spec, context, batch_rows);
         let reduction = Reduction {
+            products: None,
             page: None,
             dimensions,
             groups: self.groups,
@@ -408,7 +438,7 @@ impl<'a> Plan<'a> {
         metrics: &Metrics<'_>,
         batch_rows: usize,
         target: Option<CountTarget>,
-    ) -> Result<ReservedVec<Join<'a>>> {
+    ) -> Result<(ReservedVec<Join<'a>>, Vec<ProbeRuntimeFilter>)> {
         let execution = super::join_stage::Execution {
             prepared,
             context,
@@ -416,51 +446,35 @@ impl<'a> Plan<'a> {
             batch_rows,
             parameter: None,
         };
-        // Outer build before inner build, exactly as recursive ordinary joins.
-        let mut joins = ReservedVec::new(context.memory())?;
-        joins.reserve(self.stages.values.len())?;
-        for stage in self.stages.values.iter().rev() {
+        // Consume each admitted stage once. A scheduled inner build
+        // replaces exactly the next stage, even if its filter declined.
+        let mut prepared_filters = Vec::new();
+        let mut joins = ReservedVec::with_capacity(context.memory(), self.stages.values.len())?;
+        let mut stages = self.stages.values.iter().rev();
+        while let Some(stage) = stages.next() {
             let NodeKind::Join { left, .. } = &stage.node.kind else {
                 return Err(failed("join stage requires its bound probe input"));
             };
-            let mut join = Join::bound(stage.spec, &left.fields, context.memory())?;
-            let mut deferred = None;
-            if let Some(target) = target {
-                deferred = join.bind_counts(target, context)?;
+            let (current, earlier) =
+                execution.prepare_positions(left, stage.right, stage.spec, target)?;
+            joins.values.push(current.join);
+            if let Some(inner) = earlier {
+                if stages
+                    .next()
+                    .is_none_or(|prior| !std::ptr::eq(prior.node, left.as_ref()))
+                {
+                    return Err(failed(
+                        "scheduled build differs from its admitted join stage",
+                    ));
+                }
+                if stages.len() == 0 && std::ptr::eq(inner.left, self.fact) {
+                    prepared_filters = inner.filters;
+                }
+                joins.values.push(inner.join);
             }
-            let build_input = prepared.join_build_input(&join, stage.right, metrics);
-            if deferred.is_some()
-                || !execution.try_parallel_build(build_input, stage.right, &mut join, &[], None)?
-            {
-                prepared.run(
-                    stage.right,
-                    context,
-                    metrics,
-                    batch_rows,
-                    None,
-                    &mut |array| {
-                        let input = build_input.receive(array, metrics, context)?;
-                        if deferred.is_some() {
-                            join.hold_build(input, context)?;
-                            Ok(())
-                        } else {
-                            join.build(input, context, batch_rows)
-                        }
-                    },
-                )?;
-            }
-            if let Some(target) = deferred {
-                let workers =
-                    join.resolve_count_condition(target, &prepared.session, context, batch_rows)?;
-                metrics
-                    .operator_workers
-                    .set(metrics.operator_workers.get().max(workers));
-            }
-            join.finish_build(Some(&left.fields), context)?;
-            joins.values.push(join);
         }
         joins.values.reverse();
-        Ok(joins)
+        Ok((joins, prepared_filters))
     }
 }
 

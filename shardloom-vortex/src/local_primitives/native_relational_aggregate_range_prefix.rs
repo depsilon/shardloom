@@ -19,6 +19,7 @@ impl Program {
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
     ) -> Result<Aggregate<'static>> {
+        state.complete_products(context)?;
         let (Some(bound), Some(groups), Some(prefix)) =
             (&mut state.key_bound, &state.groups, &self.prefix)
         else {

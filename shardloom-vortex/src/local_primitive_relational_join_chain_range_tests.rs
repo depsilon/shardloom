@@ -230,17 +230,17 @@ fn mapped_dimensions(lookup: Option<i64>, extra: Option<i64>) -> [Fixture; 2] {
 /// Multiple prior rows can map to the same build row. The row between
 /// keys in the second build is a NULL gap, not a valid physical target.
 #[test]
-fn repeated_dimension_coordinates_require_a_complete_unique_mapping() {
+fn repeated_dimension_coordinates_reuse_only_sealed_unique_inner_mappings() {
     let fact = sources(PrimitiveArray::from_option_iter((0..ROWS).map(amount)).into_array());
     for (lookup, extra, kind, admits) in [
         (Some(7_i64), Some(5_i64), JoinKind::Inner, true),
-        (None, Some(5), JoinKind::Inner, false),
-        (Some(17), Some(5), JoinKind::Inner, false),
+        (None, Some(5), JoinKind::Inner, true),
+        (Some(17), Some(5), JoinKind::Inner, true),
         (Some(7), Some(7), JoinKind::Inner, false),
         (Some(7), Some(5), JoinKind::Left, false),
     ] {
-        // id 8 is never reached. Even its missing next key prevents
-        // treating the *whole* mapping as a total function.
+        // id 8 is never reached. An unused gap may produce a selective
+        // domain, but every page here must still borrow all its parents.
         #[cfg(not(debug_assertions))]
         let _ = admits;
         let dims = mapped_dimensions(lookup, extra);
@@ -292,7 +292,10 @@ fn repeated_dimension_coordinates_require_a_complete_unique_mapping() {
                         assert_eq!(observed.join_mapped_dimension_rows, 0);
                         assert_eq!(observed.join_mapped_probe_rows, 0);
                     } else if lanes == 1 {
+                        assert_eq!(observed.aggregate_calculated_column_rows, matched as u64);
+                        assert_eq!(observed.matched_group_ordinal_rows, matched as u64);
                         assert_eq!(observed.join_mapped_dimension_rows, 4);
+                        assert_eq!(observed.join_mapped_absent_rows, 0);
                         assert!(observed.join_mapped_probe_rows > rows as u64 * 3 / 4);
                         assert!(observed.join_mapped_probe_rows < rows as u64);
                     }
@@ -303,6 +306,84 @@ fn repeated_dimension_coordinates_require_a_complete_unique_mapping() {
                     before
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn selective_dimension_gathers_reached_gaps_and_keeps_earlier_matches_in_order() {
+    // Reach the missing id every fourth row and finish with a full
+    // rejected range. The first hit is rate 2, then rates 3 and 2.
+    let keys = (0..ROWS).map(|i| {
+        if i >= HALF {
+            Some(8_i64)
+        } else {
+            [Some(8_i64), Some(1), Some(3), None][i % 4]
+        }
+    });
+    let fact = Fixture::new(
+        StructArray::from_fields(&[
+            ("k", PrimitiveArray::from_option_iter(keys).into_array()),
+            (
+                "amount",
+                PrimitiveArray::from_iter((0..ROWS).map(|i| [99_i64, 3, 5, 7][i % 4])).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        HALF / 2,
+    );
+    for lookup in [None, Some(17_i64)] {
+        let dims = mapped_dimensions(lookup, Some(5));
+        let request = plan(&fact, &dims, JoinKind::Inner);
+        let cycles = HALF / 4;
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&request, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            #[cfg(debug_assertions)]
+            let observe = crate::local_primitives::native_relational_observation::Session::start();
+            let mut actual = Vec::new();
+            let result = prepared
+                .for_each_json_batch(&CancellationToken::default(), 512, 1 << 20, |batch| {
+                    actual.extend(
+                        serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                            .unwrap(),
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            let as_float = |n: usize| f64::from(u32::try_from(n).unwrap());
+            assert_eq!(
+                actual,
+                [
+                    json!({"rate":2,"n":2*cycles,"amount":as_float(16*cycles)}),
+                    json!({"rate":3,"n":cycles,"amount":as_float(15*cycles)}),
+                ]
+            );
+            let cert = &result.native_io_certificate;
+            assert!(cert.is_certified() && !cert.fallback_attempted);
+            assert_eq!(
+                cert.join_work.direct_aggregate.match_rows,
+                (ROWS + 3 * cycles) as u64
+            );
+            assert_eq!(
+                cert.join_work.direct_aggregate.aggregate_rows,
+                (3 * cycles) as u64
+            );
+            #[cfg(debug_assertions)]
+            {
+                let counts = observe.finish();
+                if lanes == 1 {
+                    assert_eq!(counts.join_mapped_dimension_rows, 4);
+                    assert_eq!(counts.join_mapped_absent_rows, (HALF + cycles - 128) as u64);
+                    assert_eq!(counts.join_mapped_probe_rows, (3 * (cycles - 128)) as u64);
+                }
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
         }
     }
 }

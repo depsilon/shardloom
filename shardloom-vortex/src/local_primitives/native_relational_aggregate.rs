@@ -74,10 +74,13 @@ mod distinct_merge_tests;
 mod runs;
 pub(super) use runs::{CompletedGroups, OrderedGroups};
 
+#[path = "native_relational_aggregate_group_products.rs"]
+mod group_products;
 #[path = "native_relational_aggregate_match_fold.rs"]
 mod match_fold;
 #[path = "native_relational_aggregate_matches.rs"]
 mod matches;
+pub(super) use group_products::ProductDomain;
 
 #[cfg(test)]
 #[path = "native_relational_aggregate_compact_tests.rs"]
@@ -425,6 +428,7 @@ fn compute_canonical_slots(measures: &[Measure]) -> Option<Arc<[usize]>> {
 pub(super) struct Aggregate<'a> {
     spec: SharedRef<'a, Spec>,
     groups: Option<RowSet<'a>>,
+    products: group_products::Pending,
     key_bound: Option<key_bound::Bound>,
     states: ReservedVec<State>,
     compact: Option<compact::Table>,
@@ -628,6 +632,7 @@ impl<'a> Aggregate<'a> {
         Ok(Self {
             spec,
             groups,
+            products: group_products::Pending::default(),
             states,
             compact: None,
             specialize: true,
@@ -669,6 +674,8 @@ impl<'a> Aggregate<'a> {
                 "aggregate specification does not admit contiguous-range state merge",
             ));
         }
+        self.complete_products(context)?;
+        other.complete_products(context)?;
         if self.groups.is_none() {
             if other.groups.is_some() {
                 return Err(failed("grouped and scalar aggregate states cannot merge"));

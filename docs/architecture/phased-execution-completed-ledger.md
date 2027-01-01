@@ -23,6 +23,142 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### Item 20 mixed Parquet validation on December 30
+
+- [x] [Step 7, G230](../benchmarks/overall-workload-2026-12-22/shared-mixed-field-validation/README.md).
+  Drop staged validation with late payload reads. Four independent
+  Parquet scans decoded 1,976,227 payload rows from 11,106,620
+  candidate rows. Compressed bytes were unchanged. Both builds passed
+  256 generated controls. All 444 scored answers matched. The complete
+  Parquet workflow rose by 56.535 ms. The engine total across four
+  inputs rose by 87.927 ms. Removed the change and kept G223. CPU studies remain paused.
+
+#### Item 20 checked join handoff on December 30
+
+- [x] [Step 6, G229](../benchmarks/overall-workload-2026-12-22/shared-join-output-handoff/README.md).
+  Drop checked whole-page transfers between sealed joins. On seven
+  independent fixtures, five chains reused 6,208,560 cells including
+  4,327,846 decimals. Both builds passed 256 generated controls.
+  All 444 scored answers matched. The complete Parquet workflow
+  rose by 25.735 ms. Across four inputs the engine total fell by 133.040 ms.
+  Removed the change and kept G223. CPU studies remain paused.
+
+#### Item 20 conditional group measures on December 30
+
+- [x] [Step 6, G228](../benchmarks/overall-workload-2026-12-22/shared-conditional-group-measures/README.md).
+  Drop direct conditional contributions to grouped state. The shared
+  expression owner bound one comparison before group insertion. On 32
+  generated checks, 11,310 of 4,074,576 projected integer values remained.
+  All 512 independent checks per build and 444 scored answers matched.
+  The complete Parquet workflow rose by 31.971 ms. The four-input engine
+  total fell by 165.226 ms. Removed the trial and kept G223. No CPU study ran.
+
+#### Item 20 bounded integer measures on December 30
+
+- [x] [Step 6, G227](../benchmarks/overall-workload-2026-12-22/shared-small-integer-groups/README.md).
+  Drop the bounded integer accumulator and narrowed position credit.
+  A 65,536-row scan with 17 groups resolved at most 2,176 page
+  representatives without an input ordinal buffer. Kept the existing
+  ordered index for monotone prefixes after a failed focused check.
+  All 192 independent controls and 444 scored answers matched. The
+  complete Parquet workflow rose by 2.437 ms. The four-input engine
+  total fell by 137.695 ms. Removed the trial and kept G223. No CPU study ran.
+
+#### Item 20 decimal partials by group on December 30
+
+- [x] [Step 6, G226](../benchmarks/overall-workload-2026-12-22/shared-touched-decimal-groups/README.md).
+  Drop the 16-slot decimal partials above eight groups. An independent
+  ordered scan replaced 268,140 checked additions with 89,541 merges
+  and 39 ordered additions. Shuffled unique keys saved no updates.
+  All 64 independent checks and 444 scored answers matched. The complete
+  Parquet workflow rose by 55.501 ms. The four-input engine total
+  rose by 146.871 ms. Removed the runtime change and kept G223. No CPU study ran.
+
+#### Item 20 shared completed sums on December 30
+
+- [x] [Step 5, G225](../benchmarks/overall-workload-2026-12-22/shared-completed-sum-reuse/README.md).
+  Drop the shared subtotal rewrite. The independent control removed
+  4,881,060 delivered rows on each input and preserved all 48 results.
+  All 444 scored answers passed. The repeated-input query saved 39.303 ms
+  across readers. Parquet engine time rose from 3.943040 to 4.051059 s
+  and SQL through Arrow from 4.341663 to 4.466345 s. Restore G223.
+
+#### Item 20 completed group thresholds on December 30
+
+- [x] [Step 5, G224](../benchmarks/overall-workload-2026-12-22/shared-completed-group-thresholds/README.md).
+  Drop the early threshold on completed aggregates. The sparse control
+  gathered keys for 124 of 98,319 groups but still replayed 294,957
+  detail rows. All 444 answers passed. Parquet engine time rose from
+  3.943040 to 3.990242 s and SQL through Arrow from 4.341663 to
+  4.389067 s. Restore G223 before testing reuse of grouped measures.
+
+#### Item 20 shared join preparation on December 30
+
+- [x] [Step 4, G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md).
+  Retain selected build preparation for row and position consumers,
+  and selective maps for unrestricted unique inner joins. All 444
+  answers passed. Parquet engine time fell from 3.991193 to 3.943040 s
+  and SQL through Arrow from 4.394474 to 4.341663 s against G219.
+  Direct Vortex engine time rose by 115.358 ms against G220. The
+  four-input engine total fell by 77.446 ms against G219.
+
+#### Item 20 Vortex read alignment on December 30
+
+- [x] [Step 3, G222](../benchmarks/overall-workload-2026-12-22/shared-aligned-file-probes/README.md).
+  Drop the change to page pricing and physical grouping after probe
+  resolution. All 111 direct Vortex results were correct. Joins saved
+  86.879 ms in engine time, but the overall engine total rose from
+  6.805280 to 6.875991 s and SQL through Arrow from 7.326624 to
+  7.417635 s. G220 remains the retained reader.
+
+#### Item 20 Vortex leaf ownership on December 30
+
+- [x] [Step 3, G221](../benchmarks/overall-workload-2026-12-22/shared-bounded-vortex-leaves/README.md).
+  Drop single-child forwarding, single-use leaf futures and shared
+  request ownership. All 111 direct Vortex answers passed. Engine
+  execution rose from 6.805280 to 6.914927 s and SQL through Arrow
+  from 7.326624 to 7.451744 s. Restore G220 for the next reader change.
+
+#### Item 20 bounded Vortex pages on December 30
+
+- [x] [Step 3, G220](../benchmarks/overall-workload-2026-12-22/shared-static-page-filters/README.md).
+  Retain the immutable single-split predicate groups on direct Vortex.
+  Page-local masks and observations remain independent. All 111 answers
+  passed. Engine time fell from 6.842574 to 6.805280 s and SQL through
+  Arrow from 7.368918 to 7.326624 s. Grouping rose by 4.374 ms in engine
+  time. G219 remains the four-input reference.
+
+#### Item 20 grouped dimension contributions on December 30
+
+- [x] [Step 2, G219](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/README.md).
+  Retain the shared reducer for qualifying sealed inner joins. Eight
+  dimension rows resolved 16,382 matches in the focused example. The
+  original checked product still applies outside the safe operand bounds.
+  All 444 results and 48 additional weighted controls agreed. Parquet
+  SQL through Arrow fell from 4.406987 to 4.394474 s against G216.
+  The two grouped star joins saved 151.278 ms of engine time across
+  inputs. IPC workflow rose by 15.540 ms. The [paired observations](../benchmarks/overall-workload-2026-12-22/shared-grouped-dimension-contributions/comparison.md)
+  retain each regression and the limits of the single pass.
+
+#### Item 20 architectural review controls on December 30
+
+- [x] The [new execution order](phased-execution-plan.md#cpu-shared-execution-and-vortex-work-queue)
+  replaces the former eight priorities. G218 is dropped without a timing
+  pass. G216 remains the reference.
+- [x] [Step 1 execution controls](architectural-performance-review-2026-12-30.md#execution-controls)
+  isolate grouped products, bounded file pages and completion versus
+  replay. All 13 focused tests and release-user-surfaces crate Clippy
+  passed. The counters are test-only. These checks establish reach on
+  independent fixtures and make no performance claim.
+
+#### Item 20 grouped match products on December 30
+
+- [x] [Grouped match products](../benchmarks/overall-workload-2026-12-22/shared-shared-grouped-match-products/README.md).
+  Drop the runtime change. All 444 results agreed, including the
+  two grouped joins that saved 55.521 ms of engine time across inputs.
+  The Parquet workflow rose by 96.744 ms. Keep the controls with the
+  trial and preserve the inherited match checks reference.
+
 #### Item 20 inherited match checks on December 30
 
 - [x] [Inherited match checks](../benchmarks/overall-workload-2026-12-22/shared-inherited-match-checks/README.md).

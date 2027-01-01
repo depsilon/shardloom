@@ -688,6 +688,8 @@ fn file_input<'a>(
 }
 
 pub(super) struct FileScan {
+    #[cfg(all(test, debug_assertions))]
+    pages: Arc<super::super::native_relational_observation::FilePages>,
     scan: vortex::layout::scan::repeated_scan::RepeatedScan<ArrayRef>,
     filtered: Option<WorkCost>,
     chunks: Option<vortex::layout::layouts::chunked::ChunkedLayout>,
@@ -896,9 +898,7 @@ pub(super) fn with_file(
             .prepare()
             .map_err(crate::resident_session::native_error)?;
         #[cfg(all(test, debug_assertions))]
-        super::super::native_relational_observation::record(|counts| {
-            counts.file_scan_preparations += 1;
-        });
+        let pages = Arc::new(super::super::native_relational_observation::FilePages::default());
         let filtered = filtered_cost(
             path,
             source.dtype(),
@@ -908,6 +908,8 @@ pub(super) fn with_file(
         );
         let delivered = read(
             FileScan {
+                #[cfg(all(test, debug_assertions))]
+                pages: Arc::clone(&pages),
                 scan,
                 filtered,
                 chunks: None,
@@ -915,6 +917,8 @@ pub(super) fn with_file(
             range,
             context,
         )?;
+        #[cfg(all(test, debug_assertions))]
+        pages.publish();
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
@@ -950,7 +954,11 @@ pub(super) fn read_file_range(
             let task = tasks
                 .pop()
                 .ok_or_else(|| failed("native scan task is absent"))?;
-            if let Some(array) = context.runtime().block_on(task).map_err(native_error)? {
+            let page = context.runtime().block_on(task).map_err(native_error)?;
+            #[cfg(all(test, debug_assertions))]
+            scan.pages
+                .page(end - start, page.as_ref().is_none_or(ArrayRef::is_empty));
+            if let Some(array) = page {
                 delivered = delivered
                     .checked_add(array.len() as u64)
                     .ok_or_else(|| failed("native scan delivered row count overflow"))?;
