@@ -418,6 +418,11 @@ impl Admission {
         self.task_count()
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn selection_limit(&self, context: &NativeExecutionContext<'_>) -> (u64, u64) {
+        self.budget.selection_limit(self.workers, context)
+    }
+
     pub(super) fn ordered_owners(&self) -> u64 {
         self.budget.pending as u64 + 2
     }

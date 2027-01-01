@@ -68,6 +68,13 @@ pub fn write_produced_many_controlled<T>(
                 .with_native_execution_context(cancellation, |context| admission.start(context))?,
         );
     }
+    let request = VortexQueryPrimitiveRequest::project(
+        request
+            .source_uri
+            .clone()
+            .ok_or_else(|| failed("native producer source is absent"))?,
+        shardloom_plan::ProjectionRequest::All,
+    );
     let mut recorder = None;
     let execution = produce(&mut |array, context| {
         session.validate_execution_context(context)?;
@@ -85,13 +92,32 @@ pub fn write_produced_many_controlled<T>(
                 .map_err(|_| failed("native output dtype was bound twice"))?;
         }
         if recorder.is_none() {
+            // The first delivered schema is sufficient to prepare all
+            // destinations. Bind the actual row count after capture.
+            let mut writers = super::ReservedVec::new(context.memory())?;
+            for (_, format) in targets {
+                let plan = NativeSinkPlan::produced_sources(
+                    session.clone(),
+                    array.dtype().clone(),
+                    u64::MAX,
+                    None,
+                    sources.to_vec(),
+                )?;
+                writers.push(completed_result::prepare_stream(
+                    plan,
+                    &request,
+                    *format,
+                    policy,
+                    cancellation,
+                )?)?;
+            }
             recorder = Some(replay::Output::new(
                 schema
                     .get()
                     .ok_or_else(|| failed("native output schema is absent"))?,
                 array.dtype(),
                 &metrics,
-                targets,
+                writers,
                 context,
             )?);
         }
@@ -109,33 +135,8 @@ pub fn write_produced_many_controlled<T>(
                 let replay = recorder
                     .take()
                     .ok_or_else(|| failed("native producer did not complete"))?;
-                let request = VortexQueryPrimitiveRequest::project(
-                    request
-                        .source_uri
-                        .clone()
-                        .ok_or_else(|| failed("native producer source is absent"))?,
-                    shardloom_plan::ProjectionRequest::All,
-                );
-                let mut writers = super::ReservedVec::new(context.memory())?;
-                for (_, format) in targets {
-                    let plan = NativeSinkPlan::produced_sources(
-                        session.clone(),
-                        dtype.clone(),
-                        replay.rows(),
-                        None,
-                        sources.to_vec(),
-                    )?;
-                    writers.push(completed_result::prepare_stream(
-                        plan,
-                        &request,
-                        *format,
-                        policy,
-                        cancellation,
-                    )?)?;
-                }
                 let (staged, mut report) = replay.stage(
-                    writers, dtype, &metrics, context, &request, policy, targets, overwrite,
-                    validate,
+                    dtype, &metrics, context, &request, policy, targets, overwrite, validate,
                 )?;
                 if let Some(spill) = &metrics.spill {
                     // Verify this execution's owned store before publication.

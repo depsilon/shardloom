@@ -72,57 +72,129 @@ def input_variants(paths):
     yield "arrow-ipc", paths["arrow-ipc"].with_name("stream.arrow")
 
 
+def mixed_peer(test, root):
+    # Disjoint tails and a common range. The two sides disagree on NULLs,
+    # payloads, row counts, order and physical batch boundaries.
+    rows = [{"n": n, "measure": None if offset % 11 == 0 else n * 7,
+             "payload": f"peer {452 - offset} λ"}
+            for offset, n in enumerate(range(64, 453))]
+    table = test.pa.Table.from_pylist(rows[::-1])
+    ipc = root / "peer.arrow"
+    with test.pa.ipc.new_file(str(ipc), table.schema) as writer:
+        writer.write_table(table, max_chunksize=11)
+    vortex = root / "peer.vortex"
+    report = test.session.sql(f"SELECT * FROM '{ipc}'").write(vortex, "write_vortex")
+    test.assertEqual(report["fallback_attempted"], "false")
+    test.assertEqual(report["external_engine_invoked"], "false")
+    return ipc, vortex, rows
+
+
+def union_rows(left, right):
+    rows = [dict(row, origin=side) for side, source in enumerate((left, right))
+            for row in source if row["n"] >= -3]
+    return sorted(rows, key=lambda row: (row["n"], row["origin"]))
+
+
 def declaration(test, sl, client, path, peer=None):
-    frame = sl.read(path, client=client)
-    relation = test.native.Relation.scan(str(path))
-    sql = f"SELECT n,measure,payload FROM '{path}'"
-    if peer is not None:
-        frame = frame.union_all(sl.read(peer, client=client))
-        relation = relation.set_operation(test.native.Relation.scan(str(peer)), kind="union_all")
-        sql = f"SELECT * FROM ({sql} UNION ALL SELECT n,measure,payload FROM '{peer}') AS combined"
-    frame = frame.filter("n >= -3").select("n", "measure", "payload").sort("n")
+    columns = ("n", "measure", "payload")
     E = test.native.Expression
+
+    def source(file, side):
+        frame = sl.read(file, client=client)
+        relation = test.native.Relation.scan(str(file))
+        if peer is None:
+            return frame, relation, f"SELECT n,measure,payload FROM '{file}'"
+        # Tag the operand here. Tagging the file in the fixture would make a
+        # swapped pair undetectable for UNION ALL.
+        frame = frame.select(*columns, f"{side} AS origin")
+        relation = relation.project([(name, E.column(name)) for name in columns]
+                                    + [("origin", E.literal(side))])
+        return frame, relation, f"SELECT n,measure,payload,{side} AS origin FROM '{file}'"
+
+    frame, relation, sql = source(path, 0)
+    order = ["n"]
+    if peer is not None:
+        other, typed, query = source(peer, 1)
+        frame = frame.union_all(other)
+        relation = relation.set_operation(typed, kind="union_all")
+        sql = f"SELECT * FROM ({sql} UNION ALL {query}) AS combined"
+        columns += ("origin",)
+        order.append("origin")
+    frame = frame.filter("n >= -3").select(*columns).sort(*order)
     relation = relation.filter(E.column("n") >= E.literal(-3)).project(
-        [(name, E.column(name)) for name in ("n", "measure", "payload")]).sort([("n", False, None)])
-    return frame, relation, sql + " WHERE n >= -3 ORDER BY n"
+        [(name, E.column(name)) for name in columns]).sort([(key, False, None) for key in order])
+    return frame, relation, sql + " WHERE n >= -3 ORDER BY " + ", ".join(order)
+
+
+def native_plan(owner, relation, statement, surface, memory, lanes):
+    if surface == "typed_relation":
+        return owner.plan(relation)
+    if surface == "python_sql":
+        return owner.sql(statement)
+    assert surface == "embedded_workflow"
+    return owner.workflow(["sql", "--sql", statement, "--request", "collect", "--bounded", "true",
+                           "--memory-bytes", str(memory), "--max-parallelism", str(lanes)])
 
 
 def write_surface(test, owner, declaration, surface, name, destination, memory, lanes):
     import shardloom as sl
 
+    def write(frame):
+        if name is None:
+            return frame.fanout(destination, reuse=False, check=True).envelope.field_map
+        return frame.write(destination, output_format=name, check=True).envelope.field_map
+
     frame, relation, statement = declaration
     if surface == "dataframe":
-        fields = frame.write(destination, output_format=name, check=True).envelope.field_map
+        fields = write(frame)
     elif surface == "cli_sql":
         with test.fresh_cli(memory, lanes) as cli:
-            fields = sl.sql(statement, client=cli).write(
-                destination, output_format=name, check=True).envelope.field_map
+            fields = write(sl.sql(statement, client=cli))
     else:
-        arguments = ["sql", "--sql", statement, "--request", "collect", "--bounded", "true",
-                     "--memory-bytes", str(memory), "--max-parallelism", str(lanes)]
-        plan = (owner.plan(relation) if surface == "typed_relation" else
-                owner.sql(statement) if surface == "python_sql" else owner.workflow(arguments))
-        fields = plan.write(destination, "write_" + name.replace("-", "_"))
+        plan = native_plan(owner, relation, statement, surface, memory, lanes)
+        if name is None:
+            fields = plan.write_many([(path, "write_" + kind) for kind, path in destination.items()])
+        else:
+            fields = plan.write(destination, "write_" + name.replace("-", "_"))
     for key, value in checks(memory, lanes).items():
         test.assertEqual(fields[key], value, (surface, name, key))
+    return fields
 
 
-def write_matrix(test, root, paths, wanted, memory, lanes, owner, client):
+def write_matrix(test, root, paths, peer, expected, memory, lanes, owner, client):
     import shardloom as sl
+    if __package__:
+        from .native_columnar_fanout_cases import check_delivery
+    else:
+        from native_columnar_fanout_cases import check_delivery
 
-    plan = declaration(test, sl, client, paths["parquet"], paths["arrow-ipc"])
-    expected = sorted(wanted * 2, key=lambda row: row["n"])
-    for name in OUTPUTS:
-        for surface in SURFACES:
+    def reopen(destination, name):
+        result = owner.sql(f"SELECT * FROM '{destination}'",
+                           files=[(str(destination), name, None)]).collect()
+        table = test.table(result)
+        test.assertEqual(table.schema.names, list(expected[0]))
+        test.assertEqual(table.to_pylist(), expected)
+        if name == "arrow-ipc":
+            with test.pa.ipc.open_file(str(destination)) as reader:
+                test.assertEqual(reader.read_all().to_pylist(), expected)
+
+    plan = declaration(test, sl, client, paths["parquet"], peer)
+    for surface in SURFACES:
+        for name in OUTPUTS:
             destination = root / f"result-{memory}-{surface}.{name}"
             with test.subTest(memory=memory, lanes=lanes, output=name, surface=surface):
-                write_surface(test, owner, plan, surface, name, destination, memory, lanes)
-                reopened = owner.sql(f"SELECT n,measure,payload FROM '{destination}'",
-                    files=[(str(destination), name, None)]).collect()
-                table = test.table(reopened)
-                test.assertEqual(table.to_pylist(), expected)
-                test.assertEqual(table.schema.names, ["n", "measure", "payload"])
-                del table, reopened
+                fields = write_surface(test, owner, plan, surface, name, destination, memory, lanes)
+                check_source_reads(test, fields.get, 2, [])
+                reopen(destination, name)
+                destination.unlink()
+        with test.subTest(memory=memory, lanes=lanes, output="fanout", surface=surface):
+            destinations = {"vortex": root / f"fan-{memory}-{surface}.vortex",
+                            "arrow_ipc": root / f"fan-{memory}-{surface}.arrow"}
+            fields = write_surface(test, owner, plan, surface, None, destinations, memory, lanes)
+            check_delivery(test, fields, len(destinations), len(expected))
+            check_source_reads(test, fields.get, 2, [])
+            for name, destination in destinations.items():
+                reopen(destination, name.replace("_", "-"))
                 destination.unlink()
 
 
@@ -266,6 +338,96 @@ def check_projection(test):
             client.close()
 
 
+def mixed_join(test, sl, client, left, right):
+    fields = [("left", "n", "n"), ("left", "payload", "left_text"),
+              ("right", "payload", "right_text"), ("left", "measure", "left_value"),
+              ("right", "measure", "right_value")]
+    names = [f"{'f' if side == 'left' else 'd'}.{name} AS {alias}"
+             for side, name, alias in fields]
+    frame = sl.read(left, client=client).join(sl.read(right, client=client), on="n")
+    relation = test.native.Relation.scan(str(left)).join(test.native.Relation.scan(str(right)),
+        [("n", "n")], fields, kind="inner")
+    sql = (f"SELECT {', '.join(names)} FROM '{left}' AS f "
+           f"JOIN '{right}' AS d ON f.n = d.n ORDER BY n")
+    return frame.select(*names).sort("n"), relation.sort([("n", False, None)]), sql
+
+
+def check_substitution(test, sl, client, owner, path, peer, left, right):
+    expected = union_rows(left, right)
+    # Run the wrong inputs through real SQL. Ensure each result matches the
+    # incorrect population exactly and fails the original comparison.
+    for one, two, result in ((path, path, union_rows(left, left)),
+                             (peer, peer, union_rows(right, right)),
+                             (peer, path, union_rows(right, left))):
+        statement = declaration(test, sl, client, one, two)[2]
+        actual = test.table(owner.sql(statement).collect()).to_pylist()
+        test.assertEqual(actual, result)
+        test.assertNotEqual(actual, expected)
+    for side, source, rows in ((0, path, left), (1, peer, right)):
+        statement = (f"SELECT n, measure, payload, {side} AS origin FROM '{source}' "
+                     "WHERE n >= -3 ORDER BY n")
+        actual = test.table(owner.sql(statement).collect()).to_pylist()
+        test.assertEqual(actual, [dict(row, origin=side) for row in rows if row["n"] >= -3])
+        test.assertNotEqual(actual, expected)
+
+
+def check_source_reads(test, get, batch_files, native_extents):
+    # A previously consumed projection can have zero new read bytes. Its
+    # completed field coverage still accounts for the reused input.
+    if batch_files:
+        test.assertEqual(get("native_source_demand_sources"), str(batch_files))
+        test.assertEqual(get("native_source_demand_files"), str(batch_files))
+        if int(get("native_source_demand_rows_decoded")):
+            test.assertGreater(int(get("native_source_demand_data_read_bytes")), 0)
+        else:
+            test.assertGreater(int(get("native_source_coverage_field_rows")), 0)
+    if native_extents:
+        scans = json.loads(get("local_primitive_native_io_file_scans_json"))
+        test.assertCountEqual([scan["source_rows"] for scan in scans["contracts"]], native_extents)
+        test.assertEqual(len(scans["sources"]), len(native_extents))
+        for source in scans["sources"]:
+            test.assertGreater(source["completed_read_bytes"], 0)
+
+
+def check_mixed_stream(test, owner, declaration, expected, memory, lanes):
+    import shardloom as sl
+
+    frame, relation, statement = declaration
+    window = 4 << 20
+    for surface in SURFACES:
+        with test.subTest(surface=surface, memory=memory, operation="mixed_stream"):
+            if surface == "cli_sql":
+                with test.fresh_cli(memory, lanes) as cli:
+                    query = sl.sql(statement, client=cli)
+                    with query.iter_batches(columnar=True) as stream:
+                        test.assertEqual([row for batch in stream for row in batch.to_arrow().to_pylist()],
+                                         expected)
+                        test.assertFalse(stream.report.envelope.fallback.attempted)
+                        test.assertEqual(stream.report.envelope.field("external_engine_invoked"), "false")
+                    with test.assertRaisesRegex(ValueError, "output_window_bytes requires transport='native'"):
+                        query.iter_batches(output_window_bytes=window)
+                continue
+
+            query = frame if surface == "dataframe" else native_plan(
+                owner, relation, statement, surface, memory, lanes)
+            for requested, policy in ((0, "ordinary_not_requested"), (window, "ordinary_ineligible")):
+                with query.iter_batches(output_window_bytes=requested) as stream:
+                    rows = []
+                    for batch in stream:
+                        test.assertIsNone(stream.report)
+                        if surface == "dataframe":
+                            rows.extend(batch.to_arrow().to_pylist())
+                        else:
+                            with test.pa.RecordBatchReader.from_stream(batch) as reader:
+                                rows.extend(reader.read_all().to_pylist())
+                    test.assertEqual(rows, expected)
+                    fields = stream.report.envelope.field_map if surface == "dataframe" else stream.report
+                    test.assertEqual(fields["columnar_output_window_selected_policy"], policy)
+                    test.assertEqual(fields["columnar_output_window_requested_bytes"], str(requested))
+                    test.assertEqual(fields["fallback_attempted"], "false")
+                    test.assertEqual(fields["external_engine_invoked"], "false")
+
+
 def check_matrix(test):
     import shardloom as sl
 
@@ -273,25 +435,44 @@ def check_matrix(test):
         root = Path(directory)
         paths, rows = fixtures(test, root)
         wanted = [row for row in rows if row["n"] >= -3]
+        ipc, peer, right = mixed_peer(test, root)
+        expected_union = union_rows(rows, right)
+        by_key = {row["n"]: row for row in right}
+        expected_join = [{"n": row["n"], "left_text": row["payload"],
+                          "right_text": by_key[row["n"]]["payload"], "left_value": row["measure"],
+                          "right_value": by_key[row["n"]]["measure"]}
+                         for row in rows if row["n"] in by_key]
         for memory, lanes in ((16 << 20, 1), (128 << 20, 2)):
             owner = test.native.Session(test.native.ExecutionResources(memory, lanes))
             client = sl.ShardLoomClient(transport="native", memory_bytes=memory, max_parallelism=lanes)
             try:
+                check_substitution(test, sl, client, owner, paths["parquet"], peer, rows, right)
                 for name, path in input_variants(paths):
-                    for mixed in (False, True):
-                        frame, relation, statement = declaration(test, sl, client, path,
-                            paths["vortex"] if mixed else None)
-                        expected = sorted(wanted * (2 if mixed else 1), key=lambda row: row["n"])
-                        with test.subTest(memory=memory, lanes=lanes, input=name, source=path.name, mixed=mixed):
-                            tables = test.all_surfaces(frame, relation, statement, checks(memory, lanes),
-                                file_binding=(path, name), execution_session=owner, resources=(memory, lanes))
+                    for operation, expected in (("single", wanted), ("union", expected_union),
+                                                ("join", expected_join)):
+                        with test.subTest(memory=memory, lanes=lanes, input=name,
+                                          source=path.name, operation=operation):
+                            if operation == "join":
+                                plan = mixed_join(test, sl, client, path, peer)
+                            else:
+                                plan = declaration(test, sl, client, path, peer if operation == "union" else None)
+                            native = [len(rows)] if name == "vortex" else []
+                            if operation != "single":
+                                native.append(len(right))
+
+                            def participation(get):
+                                check_source_reads(test, get, int(name != "vortex"), native)
+
+                            tables = test.all_surfaces(*plan, checks(memory, lanes), file_binding=(path, name),
+                                execution_session=owner, resources=(memory, lanes), report_check=participation)
                             test.assertEqual(len(tables), 5)
                             for table in tables:
                                 test.assertEqual(table.to_pylist(), expected)
                                 test.assertEqual(table.schema, tables[0].schema)
-                            del table, tables
-                        del frame, relation
-                write_matrix(test, root, paths, wanted, memory, lanes, owner, client)
+                            del table, tables, plan
+                check_mixed_stream(test, owner, declaration(test, sl, client, paths["parquet"], peer),
+                                   expected_union, memory, lanes)
+                write_matrix(test, root, paths, ipc, expected_union, memory, lanes, owner, client)
                 snapshot = owner.snapshot()
                 test.assertEqual(snapshot["memory_limit_bytes"], memory)
                 test.assertEqual(snapshot["admitted_max_parallelism"], lanes)

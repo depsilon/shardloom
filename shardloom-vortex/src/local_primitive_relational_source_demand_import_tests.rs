@@ -477,6 +477,45 @@ fn direct_vortex_import_never_publishes_a_partial_columnar_file() {
 }
 
 #[test]
+fn numeric_writers_reuse_a_complete_probe_with_or_without_a_prefix_consumer() {
+    use arrow_array::{Int64Array, RecordBatch};
+    let input = Indexed::new();
+    let data = RecordBatch::try_from_iter([(
+        "id",
+        Arc::new(Int64Array::from_iter_values(0_i64..213)) as arrow_array::ArrayRef,
+    )])
+    .unwrap();
+    input.write("values.arrow", std::slice::from_ref(&data), None);
+    let prepared = input.prepare(|scan| scan);
+    let baseline = prepared.snapshot().memory.reserved_bytes;
+    for prefix in [false, true] {
+        let output = Indexed::new();
+        let mut targets = vec![
+            (output.0.join("out.vortex"), Format::Vortex),
+            (output.0.join("out.arrow"), Format::ArrowIpc),
+        ];
+        if prefix {
+            targets.push((output.0.join("out.parquet"), Format::Parquet));
+        }
+        let before = prepared.snapshot().completed_executions;
+        let written = crate::writer_physical::observation::verify_probe(
+            || {
+                prepared
+                    .write_many_shared_controlled(&targets, false, &CancellationToken::default())
+                    .unwrap()
+            },
+            true,
+        );
+        assert_eq!(prepared.snapshot().completed_executions, before + 1);
+        assert_eq!(written.replay.as_ref().unwrap().rows_detached, 213);
+        assert_eq!(written.outputs.len(), targets.len());
+        verify_numeric_vortex(&targets[0].0, &data);
+        drop(written);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+    }
+}
+
+#[test]
 fn numeric_writers_share_replay_evidence_and_preserve_changed_distributions() {
     use arrow_array::{ArrayRef, Decimal128Array, Int64Array, RecordBatch};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;

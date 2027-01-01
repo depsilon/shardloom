@@ -150,6 +150,12 @@ impl File {
             .or_else(|| self.orc.as_deref().map(HeldFacts::Stripes))
     }
 
+    /// A sealed frame reader can lend its first owned batch without
+    /// re-opening the source or losing the physical allocation envelope.
+    pub(super) fn profile_on_first_frame(&self) -> bool {
+        self.ipc.is_some()
+    }
+
     pub(super) fn has_count_directory(&self) -> bool {
         self.ipc
             .as_ref()
@@ -354,13 +360,21 @@ pub(super) fn schema_bytes(
 pub(super) struct Decoded {
     pub(super) batch: OwnedBatch,
     pub(super) first: u64,
-    pub(super) ownership: crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy,
 }
 
 impl Decoded {
     fn ordinary(self) -> (OwnedBatch, u64) {
         (self.batch, self.first)
     }
+}
+
+/// Consumption controls the lifetime of the physical owner. It does not
+/// grant transfer of any particular allocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Intake {
+    Export,
+    Preparation,
+    Query,
 }
 
 pub(super) struct Reader {
@@ -377,7 +391,7 @@ pub(super) struct Reader {
     pub(super) row_groups_read: usize,
     pub(super) rows: u64,
     pub(super) decoded_rows: u64,
-    owned_parquet_handoff: bool,
+    intake: Intake,
     pub(super) ended: bool,
     pub(super) mandatory_predicate: Option<(super::PredicateExpr, bool)>,
     pub(super) runtime_predicate: Option<super::PredicateExpr>,
@@ -403,7 +417,7 @@ impl Reader {
             mandatory_predicate: None,
             runtime_predicate: None,
             row_groups_pruned: 0,
-            owned_parquet_handoff: false,
+            intake: Intake::Export,
             ended: false,
         }
     }
@@ -416,25 +430,10 @@ impl Reader {
         }
     }
 
-    /// Only the sealed complete-ingest Parquet constructor selects this path.
-    /// Its batch envelope retains input credits through the native conversion.
-    pub(super) fn for_owned_parquet(batch_rows: usize) -> Self {
+    /// Complete tasks and the sequential owner use the same batch contract.
+    pub(super) fn for_preparation(groups: std::ops::Range<usize>, batch_rows: usize) -> Self {
         Self {
-            owned_parquet_handoff: true,
-            batch_rows,
-            ..Self::new()
-        }
-    }
-
-    /// A complete-source task shares the immutable admission and visits only
-    /// its assigned contiguous region range. No footer or schema is re-admitted.
-    #[cfg(feature = "vortex-write")]
-    pub(super) fn for_owned_parquet_groups(
-        groups: std::ops::Range<usize>,
-        batch_rows: usize,
-    ) -> Self {
-        Self {
-            owned_parquet_handoff: true,
+            intake: Intake::Preparation,
             batch_rows,
             ..Self::for_groups(groups)
         }
@@ -460,7 +459,7 @@ impl Reader {
     ) -> Result<Option<Decoded>> {
         self.next_with(
             prepared,
-            true,
+            Intake::Query,
             context.memory(),
             context.cancellation(),
             &mut |identity| context.local_source_reader(identity, Arc::clone(metrics)),
@@ -480,7 +479,7 @@ impl Reader {
     ) -> Result<Option<(OwnedBatch, u64)>> {
         self.next_with(
             prepared,
-            false,
+            self.intake,
             memory,
             cancellation,
             &mut |identity| {
@@ -526,13 +525,12 @@ impl Reader {
     fn next_with(
         &mut self,
         prepared: &PreparedColumnarSource,
-        native_query: bool,
+        intake: Intake,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
         open: &mut impl FnMut(Arc<SourceIdentity>) -> Result<OwnedLocalRead>,
         record: &mut impl FnMut(WorkShape),
     ) -> Result<Option<Decoded>> {
-        use crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy;
         let source = &prepared.source;
         loop {
             cancellation.check()?;
@@ -553,7 +551,7 @@ impl Reader {
             }
             if let Some(active) = &mut self.active {
                 let block_rows = active.prepare_rows()?;
-                let handoff = active.handoff(self.owned_parquet_handoff)?;
+                let handoff = active.handoff(intake);
                 if active.can_resize()
                     && let Some(limit) = prepared.max_rows
                 {
@@ -625,7 +623,7 @@ impl Reader {
                     // Only an untouched physical batch may carry its own allocation
                     // proof across alignment. In particular a prefix can keep a
                     // much larger allocation alive, even when its offset is zero.
-                    let handoff = if native_query
+                    let handoff = if intake != Intake::Export
                         && source.table.is_none()
                         && partitions.is_empty()
                         && prepared.max_rows.is_none()
@@ -680,16 +678,13 @@ impl Reader {
                     if batch.num_rows() == 0 {
                         continue;
                     }
-                    let ownership = match handoff {
-                        schema::Handoff::PrivateLeased(proof) => {
-                            ArrowOwnershipPolicy::Leased(proof)
-                        }
-                        _ => ArrowOwnershipPolicy::ControlledOwnedReader,
+                    let batch = match handoff {
+                        schema::Handoff::PrivateLeased(proof) => batch.with_payload(proof, memory),
+                        _ => batch,
                     };
                     return Ok(Some(Decoded {
                         batch: batch.retain(prepared.source.clone()),
                         first,
-                        ownership,
                     }));
                 }
                 if self
@@ -807,7 +802,7 @@ impl Reader {
                         &projection,
                         memory,
                         cancellation,
-                        native_query && source.table.is_none(),
+                        intake != Intake::Export && source.table.is_none(),
                     )?;
                     Decoder::Ipc(reader)
                 }

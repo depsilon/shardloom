@@ -57,6 +57,29 @@ fn text_inventory_accounts_each_stage_and_replays_on_the_same_generation() {
                 );
             }
             assert_eq!(ids, [1, 2, 3]);
+            let private = source
+                .complete_ingest_stream_with_parallelism(None, 4, memory, &token)
+                .unwrap();
+            assert_eq!(
+                private.ingest_executor_kind,
+                "sequential_generation_held_local_dataset"
+            );
+            assert_eq!(private.row_count_hint, Some(3));
+            assert_eq!(
+                private.source_stream_unit_hint_kind,
+                "width_bounded_text_record_batches"
+            );
+            let (metadata, policy, mut reader) = private.into_parts();
+            for original in &complete {
+                let batch = reader.next().unwrap().unwrap();
+                assert_eq!(&*batch, original);
+                assert!(!matches!(
+                    batch.ownership(memory, policy),
+                    crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::Leased(_)
+                ));
+            }
+            assert!(reader.next().is_none());
+            drop((metadata, reader));
             let prepared = source
                 .prepare(&SourceDemand::default(), &session, &token)
                 .unwrap();

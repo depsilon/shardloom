@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 /// observations. Only destinations with a supported prefix objective opt in.
 pub(in super::super) struct Output<'p, 's> {
     recorder: Recorder<'p, 's>,
+    writers: ReservedVec<PreparedStreamWriter>,
     copied: CopyStats,
     #[cfg(feature = "universal-format-io")]
     samples: Option<crate::writer_physical::ReplaySamples>,
@@ -29,20 +30,29 @@ impl<'p, 's> Output<'p, 's> {
         schema: &'p Schema,
         dtype: &DType,
         metrics: &'s Metrics<'_>,
-        targets: &[(PathBuf, Format)],
+        writers: ReservedVec<PreparedStreamWriter>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         #[cfg(not(feature = "universal-format-io"))]
-        let _ = (dtype, targets);
+        let _ = dtype;
         let recorder = Recorder::with_batch_rows(schema, metrics, context, OUTPUT_ROWS)?;
         #[cfg(feature = "universal-format-io")]
-        let samples = if targets.iter().any(|(_, format)| *format == Format::Parquet) {
-            crate::writer_physical::ReplaySamples::new(dtype, context)?
-        } else {
-            None
+        let samples = {
+            use crate::writer_physical::{Observation, ReplaySamples};
+            // Every prepared destination is bound to this producer's
+            // projection. The same prefix also covers any complete probe
+            // contained in it. Writers can only use their declared scope.
+            let request = writers
+                .values
+                .iter()
+                .map(PreparedStreamWriter::observations)
+                .max()
+                .unwrap_or(Observation::None);
+            ReplaySamples::new(dtype, request, context)?
         };
         Ok(Self {
             recorder,
+            writers,
             copied: CopyStats::default(),
             #[cfg(feature = "universal-format-io")]
             samples,
@@ -62,14 +72,9 @@ impl<'p, 's> Output<'p, 's> {
         Ok(())
     }
 
-    pub(in super::super) fn rows(&self) -> u64 {
-        self.copied.rows
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn stage(
         self,
-        writers: ReservedVec<PreparedStreamWriter>,
         dtype: &DType,
         metrics: &Metrics<'_>,
         context: &NativeExecutionContext<'_>,
@@ -95,19 +100,19 @@ impl<'p, 's> Output<'p, 's> {
             capability_decisions: NativeIoCapabilityDecisions::default(),
         };
         report.record_capture()?;
-        let (writers, _writer_metadata) = writers.into_parts();
+        let (mut writers, _writer_metadata) = self.writers.into_parts();
         #[cfg(feature = "universal-format-io")]
-        let writers = {
-            let mut writers = writers;
-            if let Some(sample) = self.samples
-                && let Some(profile) = sample.finish(copied.rows, context)?
-            {
-                for writer in &mut writers {
-                    writer.bind_replay(&profile);
-                }
-            }
-            writers
+        let profile = match self.samples {
+            Some(samples) => samples.finish(copied.rows, context)?,
+            None => None,
         };
+        for writer in &mut writers {
+            writer.bind_replay(
+                copied.rows,
+                #[cfg(feature = "universal-format-io")]
+                profile.as_ref(),
+            )?;
+        }
         let mut writers = writers.into_iter();
         let staged = output_fanout::stage_owned(targets, overwrite, validate, |path, _| {
             let writer = writers

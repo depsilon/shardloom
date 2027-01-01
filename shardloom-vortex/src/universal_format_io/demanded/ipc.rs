@@ -294,6 +294,7 @@ fn copy_blocks(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BatchRead {
     Complete,
+    PrivateComplete,
     Directory,
     Ranges,
     PrivateRanges,
@@ -473,6 +474,13 @@ pub(super) fn projected_bytes(block: &Block, sizes: &[u64], roots: &[usize]) -> 
     })
 }
 
+fn independently_decoded(input: &Buffer, framed: bool) -> bool {
+    framed
+        && input
+            .first_chunk::<8>()
+            .is_some_and(|size| i64::from_le_bytes(*size) >= 0)
+}
+
 pub(super) struct Reader {
     decoder: Option<OwnedFileDecoder>,
     input: OwnedLocalRead,
@@ -494,7 +502,7 @@ impl Reader {
         projection: &[usize],
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
-        native_query: bool,
+        private: bool,
     ) -> Result<Self> {
         cancellation.check()?;
         let credit = memory.reserve(size_of::<Self>() as u64)?;
@@ -518,9 +526,13 @@ impl Reader {
                     .copied()
                     .eq(0..metadata.schema.schema().fields().len()) =>
             {
-                BatchRead::Complete
+                if private && metadata.supports_metadata_count() {
+                    BatchRead::PrivateComplete
+                } else {
+                    BatchRead::Complete
+                }
             }
-            Layout::File { .. } if native_query => BatchRead::PrivateRanges,
+            Layout::File { .. } if private => BatchRead::PrivateRanges,
             Layout::File { .. } => BatchRead::Ranges,
         };
         Ok(Self {
@@ -556,7 +568,7 @@ impl Reader {
     }
 
     /// The controlled decoder builds each decompressed buffer in a
-    /// separately charged 64-byte-rounded allocation. Whole messages,
+    /// separately charged 64-byte-rounded allocation. A message alone,
     /// uncompressed frames and dictionaries cannot confer that permission.
     pub(super) fn next_physical(
         &mut self,
@@ -608,6 +620,20 @@ impl Reader {
         if self.batch_read == BatchRead::Complete {
             let input = wire(&self.input, start, length, &self.memory)?;
             decoder.read_record_batch(block, &input)
+        } else if self.batch_read == BatchRead::PrivateComplete {
+            // Full-file projection still reads the entire block exactly once.
+            // Let the same checked decoder expose each frame's ownership
+            // before it can be consumed, even when the wire owner is shared.
+            let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
+            let input = wire(&self.input, start, length, &self.memory)?;
+            let metadata = input.slice_with_length(0, size);
+            let body = input.slice(size);
+            *decoded = true;
+            decoder.read_record_batch_ranges(block, &metadata, |offset, bytes, framed| {
+                let range = body.slice_with_length(offset, bytes);
+                *decoded &= independently_decoded(&range, framed);
+                Ok(range)
+            })
         } else {
             let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
             let metadata = wire(&self.input, start, size, &self.memory)?;
@@ -644,10 +670,7 @@ impl Reader {
                             .map_err(memory::external)?;
                         // A -1 prefix passes a slice of the wire input through.
                         // Invalid framing is diagnosed by the ordinary decoder.
-                        *decoded &= framed
-                            && input
-                                .first_chunk::<8>()
-                                .is_some_and(|size| i64::from_le_bytes(*size) >= 0);
+                        *decoded &= independently_decoded(&input, framed);
                         Ok(input)
                     }
                 })

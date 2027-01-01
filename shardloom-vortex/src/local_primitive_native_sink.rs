@@ -77,17 +77,7 @@ fn build_native_sink_strategy(
     let Some(fields) = dtype.as_struct_fields_opt() else {
         return flat_fallback();
     };
-    if matches!(
-        input,
-        NativeSinkInput::Produced {
-            shape: ProducerShape::Fragments,
-            ..
-        }
-    ) || force_flat
-        || fields.nfields() == 0
-        || fields.nfields() > NATIVE_SINK_ZONED_MAX_COLUMNS
-        || memory.snapshot().limit_bytes < NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
-    {
+    if force_flat || !plan.permits_zoned_layout(memory) {
         return flat_fallback();
     }
 
@@ -644,6 +634,28 @@ fn prepare_source_projection(
 }
 
 impl NativeSinkPlan {
+    #[cfg(feature = "vortex-write")]
+    fn permits_zoned_layout(&self, memory: &shardloom_exec::live_memory::LiveMemoryPool) -> bool {
+        !matches!(
+            self.source,
+            NativeSinkInput::Produced {
+                shape: ProducerShape::Fragments,
+                ..
+            }
+        ) && (1..=NATIVE_SINK_ZONED_MAX_COLUMNS).contains(&self.columns.len())
+            && memory.snapshot().limit_bytes >= NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn observations(&self) -> crate::writer_physical::Observation {
+        use crate::writer_physical::Observation;
+        if self.permits_zoned_layout(self.session.memory()) {
+            Observation::CompleteProbe
+        } else {
+            Observation::None
+        }
+    }
+
     /// An unfiltered import already holds the source batch under scan
     /// admission. Let the native writer consume that batch without first
     /// cutting it into public result pages. Other producers keep their cap.
@@ -655,8 +667,7 @@ impl NativeSinkPlan {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if format == super::VortexLocalPrimitiveRowExportFormat::Vortex
             && self.source.is_local_scan()
-            && (1..=NATIVE_SINK_ZONED_MAX_COLUMNS).contains(&self.columns.len())
-            && self.session.memory().snapshot().limit_bytes >= NATIVE_SINK_ZONED_MIN_MEMORY_BYTES
+            && self.permits_zoned_layout(self.session.memory())
         {
             return SCAN_ROWS;
         }

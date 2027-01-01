@@ -5,34 +5,29 @@ use crate::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
 use std::hash::Hash;
 use vortex::array::{
     ArrayRef,
-    arrays::{Bool, bool::BoolArrayExt as _},
+    arrays::{Bool, Struct, bool::BoolArrayExt as _, struct_::StructArrayExt as _},
     validity::Validity,
 };
 use vortex::error::VortexResult;
 
 pub(super) struct Sample {
     rows: usize,
-    half: usize,
-    valid: [usize; 2],
-    windows: [Occupancy; 2],
-    total: Occupancy,
+    // A fixed-width bucket per logical row. Invalid rows keep their sentinel
+    // and still count towards the midpoint. The replay vector charges the
+    // entire bounded array before the first fragment is observed.
+    buckets: [u16; MAX_PROFILE_SAMPLE_ROWS],
     small: [i128; 16],
     distinct: usize,
-    width: Option<usize>,
     stable_bytes: bool,
 }
 
 impl Sample {
-    pub(super) fn new(rows: usize) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             rows: 0,
-            half: rows.min(MAX_PROFILE_SAMPLE_ROWS).div_ceil(2),
-            valid: [0; 2],
-            windows: [Occupancy::new(), Occupancy::new()],
-            total: Occupancy::new(),
+            buckets: [u16::MAX; MAX_PROFILE_SAMPLE_ROWS],
             small: [0; 16],
             distinct: 0,
-            width: None,
             stable_bytes: true,
         }
     }
@@ -45,10 +40,9 @@ impl super::NumericVisitor for Sample {
         origin: usize,
         leaf: &ArrayRef,
     ) -> VortexResult<bool> {
-        let width = std::mem::size_of::<T>();
-        if self.width.replace(width).is_some_and(|w| w != width) {
-            return Ok(false);
-        }
+        // A compact copy can legitimately have a narrower decimal buffer
+        // than its neighbour. Hash like coefficients in the same domain.
+        let decimal = leaf.dtype().is_decimal();
         // Separation concerns the destination's physical width. Stored
         // Decimal128 may still hold a wide buffer. Read every coefficient
         // at its actual width and require a proven INT64 lowering separately.
@@ -74,9 +68,12 @@ impl super::NumericVisitor for Sample {
             if mask.as_ref().is_some_and(|mask| !mask.value(origin + i)) {
                 continue;
             }
-            let window = usize::from(self.rows + i >= self.half);
-            self.valid[window] += 1;
             let coefficient = value.into();
+            self.buckets[self.rows + i] = if decimal {
+                Occupancy::bucket(coefficient)
+            } else {
+                Occupancy::bucket(value)
+            };
             if self.distinct <= self.small.len()
                 && !self.small[..self.distinct].contains(&coefficient)
             {
@@ -86,8 +83,6 @@ impl super::NumericVisitor for Sample {
                 self.distinct += 1;
             }
             self.stable_bytes &= coefficient.unsigned_abs() < 1_u128 << 48;
-            self.total.observe(value);
-            self.windows[window].observe(value);
         }
         self.rows += take;
         Ok(true)
@@ -95,21 +90,74 @@ impl super::NumericVisitor for Sample {
 }
 
 impl Sample {
+    fn capture(&mut self, batch: &ArrayRef, index: usize) -> VortexResult<bool> {
+        if batch.dtype().is_nullable() {
+            return Ok(false);
+        }
+        let Some((root, range)) = super::physical_range(batch, 0..batch.len()) else {
+            return Ok(false);
+        };
+        let Some(fields) = root.as_opt::<Struct>() else {
+            return Ok(false);
+        };
+        let Some(field) = fields
+            .unmasked_field_opt(index)
+            .filter(|v| v.len() == root.len())
+        else {
+            return Ok(false);
+        };
+        super::visit_range(field, range, self)
+    }
+
     pub(super) fn facts(&self) -> Facts {
+        let half = self.rows.div_ceil(2);
+        let mut valid = [0; 2];
+        let mut windows = [Occupancy::new(), Occupancy::new()];
+        let mut total = Occupancy::new();
+        for (row, &bucket) in self.buckets[..self.rows].iter().enumerate() {
+            if bucket != u16::MAX {
+                let side = usize::from(row >= half);
+                windows[side].insert(bucket);
+                valid[side] += 1;
+                total.insert(bucket);
+            }
+        }
         Facts {
             rows: self.rows,
-            valid: self.valid.iter().sum(),
-            distinct_lower_bound: self.total.distinct,
-            dense: self.valid.iter().all(|&count| count >= 128),
+            valid: valid.iter().sum(),
+            distinct_lower_bound: total.distinct,
+            dense: valid.iter().all(|&count| count >= 128),
             small: self.distinct <= self.small.len(),
             stable_diverse_bytes: self.stable_bytes
-                && self
-                    .windows
+                && windows
                     .iter()
-                    .zip(self.valid)
+                    .zip(valid)
                     .all(|(local, n)| local.distinct > n / 2),
         }
     }
+}
+
+pub(super) fn first_objective(batch: &ArrayRef, index: usize) -> VortexResult<Objective> {
+    if batch.len() < 512 {
+        return Ok(Objective::Existing);
+    }
+    prefix_objective(std::iter::once(batch), index)
+}
+
+pub(crate) fn prefix_objective<'a>(
+    batches: impl Iterator<Item = &'a ArrayRef>,
+    index: usize,
+) -> VortexResult<Objective> {
+    let mut sample = Sample::new();
+    for batch in batches {
+        if !sample.capture(batch, index)? {
+            return Ok(Objective::Existing);
+        }
+        if sample.rows == MAX_PROFILE_SAMPLE_ROWS {
+            break;
+        }
+    }
+    Ok(sample.facts().objective())
 }
 
 /// Scoped observations, never metadata proofs for unexamined rows.
@@ -137,25 +185,32 @@ impl Facts {
     }
 }
 
+/// Both consumers examine the same top-level numeric fields over the same
+/// bounded interval. A complete-probe request cannot use a truncated prefix.
+#[cfg(feature = "vortex-write")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Observation {
+    None,
+    CompleteProbe,
+    Prefix,
+}
+
 #[cfg(feature = "vortex-write")]
 pub(crate) use replay::{ReplayProfile, ReplaySamples};
 
 #[cfg(feature = "vortex-write")]
 mod replay {
-    use super::{Facts, MAX_PROFILE_SAMPLE_ROWS, Sample};
+    use super::{Facts, MAX_PROFILE_SAMPLE_ROWS, Observation, Sample};
     use crate::local_primitives::native_capacity::ReservedVec;
     use crate::resident_session::NativeExecutionContext;
     use shardloom_core::Result;
-    use vortex::array::{
-        ArrayRef,
-        arrays::{Struct, struct_::StructArrayExt as _},
-        dtype::DType,
-    };
+    use vortex::array::{ArrayRef, dtype::DType};
 
     /// Lives only inside one writer execution. The declaration binds the
     /// projection and logical types. Gaps and encoded fields supply no facts.
     pub(crate) struct ReplaySamples {
         dtype: DType,
+        request: Observation,
         rows: usize,
         samples: ReservedVec<(usize, Option<Sample>)>,
     }
@@ -166,7 +221,14 @@ mod replay {
     }
 
     impl ReplaySamples {
-        pub(crate) fn new(dtype: &DType, ctx: &NativeExecutionContext<'_>) -> Result<Option<Self>> {
+        pub(crate) fn new(
+            dtype: &DType,
+            request: Observation,
+            ctx: &NativeExecutionContext<'_>,
+        ) -> Result<Option<Self>> {
+            if request == Observation::None {
+                return Ok(None);
+            }
             let Some(fields) = dtype.as_struct_fields_opt() else {
                 return Ok(None);
             };
@@ -190,10 +252,11 @@ mod replay {
             };
             for (index, _) in eligible() {
                 ctx.check_cancelled()?;
-                samples.push((index, Some(Sample::new(MAX_PROFILE_SAMPLE_ROWS))))?;
+                samples.push((index, Some(Sample::new())))?;
             }
             Ok(Some(Self {
                 dtype: dtype.clone(),
+                request,
                 rows: 0,
                 samples,
             }))
@@ -207,17 +270,12 @@ mod replay {
             if self.rows == MAX_PROFILE_SAMPLE_ROWS || batch.is_empty() {
                 return Ok(());
             }
-            let fields = batch
-                .as_opt::<Struct>()
-                .filter(|_| batch.dtype() == &self.dtype);
             for (index, sample) in &mut self.samples.values {
                 ctx.check_cancelled()?;
                 if let Some(sample) = sample.as_mut()
-                    && let Some(values) = fields
-                        .as_ref()
-                        .and_then(|fields| fields.unmasked_field_opt(*index))
-                    && values.len() == batch.len()
-                    && super::super::visit(values, sample)
+                    && batch.dtype() == &self.dtype
+                    && sample
+                        .capture(batch, *index)
                         .map_err(crate::local_primitives::vortex_error)?
                 {
                     continue;
@@ -233,7 +291,8 @@ mod replay {
             rows: u64,
             ctx: &NativeExecutionContext<'_>,
         ) -> Result<Option<std::sync::Arc<ReplayProfile>>> {
-            if self.rows < 512
+            if self.rows < 64
+                || (self.request == Observation::CompleteProbe && self.rows as u64 != rows)
                 || self.rows as u64 != rows.min(MAX_PROFILE_SAMPLE_ROWS as u64)
                 || self
                     .samples
@@ -299,6 +358,130 @@ mod tests {
     }
 
     #[test]
+    fn replay_and_direct_observe_identical_logical_halves() {
+        use super::super::{Scope, numeric_objective};
+
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let batch = values();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let before = ctx.memory().snapshot().reserved_bytes;
+                for rows in [
+                    0, 1, 127, 128, 255, 256, 511, 512, 600, 639, 640, 1023, 1024, 1025, 16_385,
+                ] {
+                    let take = rows.min(MAX_PROFILE_SAMPLE_ROWS);
+                    let direct = |field| {
+                        numeric_objective(
+                            &batch.slice(0..take).unwrap(),
+                            Scope::FirstBatch { field },
+                        )
+                        .unwrap()
+                    };
+                    for widths in [&[1024][..], &[13, 7, 126, 1, 83, 291, 503][..]] {
+                        let mut profile =
+                            ReplaySamples::new(batch.dtype(), Observation::Prefix, ctx)?.unwrap();
+                        let mut first = 0;
+                        for width in widths {
+                            let end = (first + width).min(take);
+                            if first < end {
+                                profile.capture(&batch.slice(first..end).unwrap(), ctx)?;
+                                first = end;
+                            }
+                        }
+                        assert_eq!(first, take);
+                        let mut tail = rows - take;
+                        while tail != 0 {
+                            let part = tail.min(batch.len());
+                            profile.capture(&batch.slice(0..part).unwrap(), ctx)?;
+                            tail -= part;
+                        }
+                        let facts = profile.finish(rows as u64, ctx)?;
+                        for index in [0, 1] {
+                            let from_replay = facts
+                                .as_ref()
+                                .and_then(|f| f.field(index))
+                                .map_or(Objective::Existing, Facts::objective);
+                            assert_eq!(
+                                from_replay,
+                                direct(index),
+                                "rows={rows} field={index} widths={widths:?}"
+                            );
+                        }
+                    }
+                    assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn prefix_validity_magnitude_and_distribution_changes_survive_fragmentation() {
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let decimal = |values: fn(i128) -> Option<i128>| {
+            DecimalArray::from_option_iter((-7..16_385_i128).map(values), DecimalDType::new(24, 2))
+                .into_array()
+                .slice(7..16_392)
+                .unwrap()
+        };
+        let batch = StructArray::from_fields(&[
+            ("nulls", decimal(|_| None)),
+            ("sparse", decimal(|i| (i % 17 == 0).then_some(i))),
+            ("wide", decimal(|i| Some((1_i128 << 78) - i))),
+            ("low", decimal(|i| Some(i % 11))),
+            ("shift", decimal(|i| Some(if i < 300 { -5 } else { i }))),
+            ("negative", decimal(|i| (i % 19 != 0).then_some(-i))),
+        ])
+        .unwrap()
+        .into_array();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let before = ctx.memory().snapshot().reserved_bytes;
+                for rows in [
+                    0, 1, 127, 128, 255, 256, 511, 512, 600, 639, 640, 1023, 1024, 1025, 16_385,
+                ] {
+                    let interval = batch.slice(0..rows).unwrap();
+                    let mut fragments = Vec::new();
+                    let mut start = 0;
+                    for width in [1, 11, 67, 113, 387, 10, 21, 412, 20_000] {
+                        let end = (start + width).min(rows);
+                        if start < end {
+                            fragments.push(batch.slice(start..end).unwrap());
+                            start = end;
+                        }
+                    }
+                    assert_eq!(start, rows);
+                    let mut replay =
+                        ReplaySamples::new(batch.dtype(), Observation::Prefix, ctx)?.unwrap();
+                    for fragment in &fragments {
+                        replay.capture(fragment, ctx)?;
+                    }
+                    let profile = replay.finish(rows as u64, ctx)?;
+                    for field in 0..6 {
+                        let whole = first_objective(&interval, field).unwrap();
+                        let direct = prefix_objective(fragments.iter(), field).unwrap();
+                        let shared = profile
+                            .as_ref()
+                            .and_then(|p| p.field(field))
+                            .map_or(Objective::Existing, Facts::objective);
+                        let expected = if field == 3 && rows >= 512 {
+                            Objective::PreferDictionary
+                        } else {
+                            Objective::Existing
+                        };
+                        assert_eq!(whole, expected, "rows={rows} field={field}");
+                        assert_eq!(direct, whole, "rows={rows} field={field}");
+                        assert_eq!(shared, whole, "rows={rows} field={field}");
+                    }
+                    drop(profile);
+                    assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn shared_prefix_permissions_follow_exact_scope_and_release_credit() {
         let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
         let before = session.snapshot().memory.reserved_bytes;
@@ -309,10 +492,11 @@ mod tests {
                 let pressure = ctx
                     .memory()
                     .reserve(initial.limit_bytes - initial.reserved_bytes - 4096)?;
-                assert!(ReplaySamples::new(batch.dtype(), ctx)?.is_none());
+                assert!(ReplaySamples::new(batch.dtype(), Observation::Prefix, ctx)?.is_none());
                 drop(pressure);
                 for rows in [1024, 1025] {
-                    let mut profile = ReplaySamples::new(batch.dtype(), ctx)?.unwrap();
+                    let mut profile =
+                        ReplaySamples::new(batch.dtype(), Observation::Prefix, ctx)?.unwrap();
                     profile.capture(&batch, ctx)?;
                     if rows > 1024 {
                         profile.capture(&batch.slice(0..1).unwrap(), ctx)?;
@@ -346,7 +530,7 @@ mod tests {
         assert_eq!(session.snapshot().memory.reserved_bytes, before);
         let cancelled = CancellationToken::default();
         let aborted = session.with_native_execution_context(&cancelled, |ctx| {
-            let mut profile = ReplaySamples::new(batch.dtype(), ctx)?.unwrap();
+            let mut profile = ReplaySamples::new(batch.dtype(), Observation::Prefix, ctx)?.unwrap();
             cancelled.cancel();
             profile.capture(&batch, ctx)
         });
@@ -354,7 +538,8 @@ mod tests {
         assert_eq!(session.snapshot().memory.reserved_bytes, before);
         session
             .with_native_execution_context(&CancellationToken::default(), |ctx| {
-                let mut profile = ReplaySamples::new(batch.dtype(), ctx)?.unwrap();
+                let mut profile =
+                    ReplaySamples::new(batch.dtype(), Observation::Prefix, ctx)?.unwrap();
                 profile.capture(&batch, ctx)?;
                 assert!(profile.finish(17, ctx)?.is_none());
                 Ok(())

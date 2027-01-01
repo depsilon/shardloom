@@ -202,7 +202,7 @@ fn adaptive_compatibility_writers_use_prepaid_workspace_and_regrow_after_pressur
                 let (mut rows, mut delivered) = (0, 0);
                 let mut sizes = Vec::new();
                 prepared.write_native_batch(
-                    &array,
+                    Some(&array),
                     execution,
                     &mut context,
                     &mut writer,

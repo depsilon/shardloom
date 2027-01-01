@@ -784,15 +784,38 @@ pub(super) fn prepare_stream(
 #[cfg(unix)]
 impl PreparedStreamWriter {
     #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+    pub(super) fn observations(&self) -> crate::writer_physical::Observation {
+        match self {
+            Self::Native(plan) => plan.observations(),
+            Self::Compatibility(export) => export.observations(),
+            Self::Text(..) => crate::writer_physical::Observation::None,
+        }
+    }
+
+    #[cfg(feature = "vortex-write")]
     pub(super) fn bind_replay(
         &mut self,
-        profile: &std::sync::Arc<crate::writer_physical::ReplayProfile>,
-    ) {
-        match self {
-            Self::Native(plan) => plan.replay_profile = Some(std::sync::Arc::clone(profile)),
-            Self::Compatibility(plan) => plan.bind_replay(profile),
-            Self::Text(..) => {}
+        rows: u64,
+        #[cfg(feature = "universal-format-io")] profile: Option<
+            &std::sync::Arc<crate::writer_physical::ReplayProfile>,
+        >,
+    ) -> Result<()> {
+        #[cfg(feature = "universal-format-io")]
+        let request = self.observations();
+        let plan = match self {
+            Self::Native(plan) | Self::Text(plan, _) => plan,
+            #[cfg(feature = "universal-format-io")]
+            Self::Compatibility(export) => export.replay_plan(rows),
+        };
+        if rows > plan.row_count {
+            return Err(failed("replay exceeded its admitted output extent"));
         }
+        plan.row_count = rows.max(1);
+        #[cfg(feature = "universal-format-io")]
+        if request != crate::writer_physical::Observation::None {
+            plan.replay_profile = profile.cloned();
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -11,6 +11,11 @@ use arrow_schema::ArrowError;
 #[cfg(feature = "vortex-write")]
 use arrow_schema::SchemaRef;
 use std::{ops::Deref, sync::Arc};
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+use {
+    super::demanded::ExactPayload, crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy,
+    shardloom_exec::live_memory::LiveMemoryPool,
+};
 
 pub(crate) type Owner = Option<Arc<dyn Send + Sync>>;
 pub(crate) type BatchResult = std::result::Result<OwnedBatch, ArrowError>;
@@ -19,6 +24,10 @@ pub(crate) struct OwnedBatch {
     // Release arrays/schema before their independent structural reservations.
     batch: RecordBatch,
     owner: Owner,
+    // Only a controlled decoder can issue this proof. The payload credits
+    // travel with the buffers, independently of the batch structure owner.
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    payload: Option<(ExactPayload, LiveMemoryPool)>,
 }
 
 impl std::fmt::Debug for OwnedBatch {
@@ -26,15 +35,37 @@ impl std::fmt::Debug for OwnedBatch {
         f.debug_struct("OwnedBatch")
             .field("batch", &self.batch)
             .field("has_owner", &self.owner.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl OwnedBatch {
     pub(crate) fn with_owner(batch: RecordBatch, owner: Arc<dyn Send + Sync>) -> Self {
-        Self {
-            batch,
-            owner: Some(owner),
+        let mut owned = Self::from(batch);
+        owned.owner = Some(owner);
+        owned
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    pub(super) fn with_payload(mut self, proof: ExactPayload, memory: &LiveMemoryPool) -> Self {
+        self.payload = Some((proof, memory.clone()));
+        self
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    pub(crate) fn ownership(
+        &self,
+        memory: &LiveMemoryPool,
+        policy: ArrowOwnershipPolicy,
+    ) -> ArrowOwnershipPolicy {
+        match &self.payload {
+            Some((proof, pool))
+                if policy.allows_zero_copy_transfer() && memory.owns_same_pool(pool) =>
+            {
+                ArrowOwnershipPolicy::Leased(*proof)
+            }
+            Some(_) => ArrowOwnershipPolicy::ValidatedCopy,
+            None => policy,
         }
     }
 
@@ -59,13 +90,22 @@ impl OwnedBatch {
         transform: impl FnOnce(&RecordBatch) -> std::result::Result<RecordBatch, E>,
     ) -> std::result::Result<Self, E> {
         self.batch = transform(&self.batch)?;
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
+        {
+            self.payload = None;
+        }
         Ok(self)
     }
 }
 
 impl From<RecordBatch> for OwnedBatch {
     fn from(batch: RecordBatch) -> Self {
-        Self { batch, owner: None }
+        Self {
+            batch,
+            owner: None,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            payload: None,
+        }
     }
 }
 

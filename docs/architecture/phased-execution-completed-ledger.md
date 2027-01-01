@@ -23,6 +23,28 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+#### January 1, 2027 — Harden inherited physical execution
+
+[Series 3B on #2021](https://github.com/depsilon/shardloom/pull/2021)
+closed the [seven review findings](architectural-performance-review-2026-12-30.md#series-3b)
+at `4df51d5a2`. A two-group control reproduced a late failure under 5 MiB.
+Staging now prices retained keys and fixes the admitted window geometry
+before advancing. Equivalent numeric intervals produced matching physical
+decisions through direct and fragmented writes and replay. The production
+matrix used distinct inputs and detected wrong-source substitutions across
+five public entry points. The separate IPC adapter tests the projected-read
+contract. It grants no extra production IPC capabilities.
+
+Formatting, workspace and feature Clippy, 3,453 workspace tests, 5,915
+native tests (42 ignored), 1,452 CLI tests and the minimal reader build
+passed. The installed release wheel passed its 81 checks and separate
+ordering, writer, preparation and join controls. All 57 Rust observation
+controls and 14 Python window checks passed, including late failures and
+credit retained through the last exported owner.
+No workload was timed. G223 remains the performance parent and G245
+remains the integrated architectural comparison. Continue with
+[Series 4A](universal-physical-execution-parity-2027-01-01.md).
+
 #### December 31, 2026 — Verify the shared physical execution decisions
 
 Series 3 step 10 on [#2020](https://github.com/depsilon/shardloom/pull/2020)

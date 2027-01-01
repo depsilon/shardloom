@@ -142,6 +142,10 @@ fn native_owned_credited_payload_denial_and_cancel_leave_the_same_session_reusab
             let prepared = local.prepare(&SourceDemand::default(), &session, &token)?;
             let mut reader = prepared.open(context)?;
             let input = reader.next_import(context)?.unwrap();
+            let ownership = input.batch.ownership(
+                context.memory(),
+                crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
+            );
             let (physical, held) = input.batch.into_parts();
             let snapshot = pool.snapshot();
             let _pressure = (attempt == 0)
@@ -151,10 +155,7 @@ fn native_owned_credited_payload_denial_and_cancel_leave_the_same_session_reusab
                 token.cancel();
             }
             let source = ResidentMemorySource::from_local_arrow_with_ownership(
-                &session,
-                physical,
-                context,
-                input.ownership,
+                &session, physical, context, ownership,
             )?;
             drop(held);
             assert_eq!(source.intake_columnar_buffer_bytes_transferred(), 1024);
@@ -228,12 +229,13 @@ fn native_owned_credited_payload_preserves_validity_decimal_and_text_with_indepe
             let first = input.batch.column(0).to_data();
             let before = first.buffers()[0].as_ptr().addr();
             drop(first);
+            let ownership = input.batch.ownership(
+                context.memory(),
+                crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
+            );
             let (physical, held) = input.batch.into_parts();
             let source = ResidentMemorySource::from_local_arrow_with_ownership(
-                &session,
-                physical,
-                context,
-                input.ownership,
+                &session, physical, context, ownership,
             )?;
             drop(held);
             assert_eq!(source.intake_columnar_buffer_bytes_copied(), 0);

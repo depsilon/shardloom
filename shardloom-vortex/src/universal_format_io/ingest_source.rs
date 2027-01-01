@@ -27,7 +27,7 @@ mod derived_resources;
 
 /// A local ingest source whose reader cannot be replaced after admission.
 /// Existing flat/custom sources retain validated-copy admission. Only the
-/// private constructors retaining Parquet readers admit per-buffer ownership checks.
+/// sealed reader constructors admit per-buffer ownership checks.
 /// Read-only access preserves the existing source metadata inspection surface.
 pub struct IngestColumnarStreamSource {
     source: FlatLocalColumnarStreamSource,
@@ -77,20 +77,6 @@ impl IngestColumnarStreamSource {
             reader: Some(reader),
             memory: Some(memory.clone()),
         }
-    }
-
-    /// Only complete source admission can call this with its private Parquet
-    /// reader and independent batch credits. Public source metadata never grants
-    /// transfer permission; each allocation still passes the existing proof.
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    pub(super) fn from_owned_parquet(
-        source: FlatLocalColumnarStreamSource,
-        reader: Box<dyn OwnedBatchReader>,
-        memory: &LiveMemoryPool,
-    ) -> Self {
-        let mut source = Self::from_owned(source, reader, memory);
-        source.ownership = ArrowOwnershipPolicy::ControlledParquet;
-        source
     }
 
     /// Apply the existing full derived-column recipe without exposing the reader.

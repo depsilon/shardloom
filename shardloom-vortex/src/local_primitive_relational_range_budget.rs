@@ -145,6 +145,29 @@ impl Budget {
             .saturating_sub(self.shared)
     }
 
+    /// Price optional region state against this schedule's actual owner
+    /// inventory. A lane cannot borrow another lane's operator or task grant.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn selection_limit(
+        self,
+        lanes: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> (u64, u64) {
+        let lanes = lanes.max(1) as u64;
+        let bytes = (self.available(context) / lanes)
+            .saturating_sub(self.private)
+            .saturating_sub(TASK_RESERVATION_BYTES)
+            .min(self.reader_limit / lanes);
+        let owners = match self.inventory {
+            Inventory::Direct { .. } => 1,
+            Inventory::Ordered { .. } => self.pending as u64 + 2,
+            Inventory::Fixed => {
+                super::ORDERED_BATCHES_PER_READER.max(super::ASSIST_BATCHES_PER_LANE)
+            }
+        };
+        (bytes, owners)
+    }
+
     fn lane(self) -> u64 {
         self.reader
             .saturating_add(self.private)

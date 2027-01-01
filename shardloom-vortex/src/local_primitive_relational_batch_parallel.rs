@@ -319,6 +319,7 @@ pub(super) fn admit_ranges(
 /// consumer and a worker-local operator get the same selection and status.
 struct SourceRanges {
     source: Arc<PreparedColumnarSource>,
+    selection_limit: (u64, u64),
     session: ResidentVortexSession,
     mandatory: Option<(PredicateExpr, bool)>,
     runtime: Option<PredicateExpr>,
@@ -343,6 +344,7 @@ impl SourceRanges {
             false,
             context,
         )?;
+        reader.limit_selection(self.selection_limit);
         while let Some(batch) = reader.next_native_batch(&self.session, context)? {
             consume(batch)?;
         }
@@ -407,6 +409,7 @@ pub(super) fn run_streaming_ranges(
     let tasks = admission.task_count() as u64;
     let ranges = SourceRanges {
         source: Arc::clone(prepared),
+        selection_limit: admission.selection_limit(context),
         session: execution.prepared.session.clone(),
         mandatory,
         runtime,
@@ -578,6 +581,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             let reader_probes = if filters { probes } else { &[] };
             let groups = SourceRanges {
                 source,
+                selection_limit: admission.selection_limit(context),
                 session: execution.prepared.session.clone(),
                 mandatory: mandatory
                     .filter(|_| filters)

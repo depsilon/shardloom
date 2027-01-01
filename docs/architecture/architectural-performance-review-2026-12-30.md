@@ -1325,6 +1325,40 @@ slices, NULLs, nested leaves, a distribution shift, physical column
 metadata and final release. Keep the admission change for review.
 No elapsed storage cost or change to existing input files follows.
 
+### Series 3B
+
+The December 31 review identified seven gaps in the implementation measured
+by G245. Keep the measured revision and its disposition unchanged. The
+[Series 4 plan](universal-physical-execution-parity-2027-01-01.md) inherits these
+changes and extends their tests. The following controls are untimed.
+
+| Boundary | Implemented owner and decision | Counterexample and limit |
+| --- | --- | --- |
+| Staged selection | `early_filter_inventory` and the range budget account for projected keys across a whole group, positions, descriptors, decoder and live output. The existing pool funds the interval before the key cursor. | Two compressed 1,048,576-row groups reproduced a 5 MiB reservation failure. The same query completes by declining staging before the read. Ample credit exercises staging. Further overlap and failure controls belong to §12. |
+| Observation interval | `writer_physical/prefix` uses the actual midpoint. The pending encoder in `local_primitive_columnar_compat_design` can retain fewer than 1,024 rows across short frames under the live grant. Decimal coefficients keep their logical identity across narrower copies. | Previously 512 rows split into 512/0 on replay. Irregular direct frames and replay now match whole inputs at 511, 512, 600, 639, 640, 1,023, 1,024 and 1,025 rows. Tests inspect persisted encodings and reopened values with full, partial and denied interner grants. Insufficient prefix credit seals the observed interval early. |
+| Fanout | Prepared sinks declare no request, a complete probe or a prefix. `local_primitive_relational_output_replay` combines compatible requests and seals evidence for the one captured result. | Native and Parquet writers lower independently. A truncated observation cannot justify a full-domain native decision. Missing credit leaves the ordinary writer available. |
+| Explicit preparation | `demanded/complete` binds ordered region work, continuation and first-frame profiling. `generic` distinguishes query, preparation and public export. Allocation-level proof survives only matching projections and pool identity. | Same-pool ORC preparation originally copied 126,843 bytes. Prove held payload transfer independently of query eligibility. Sequential IPC, text, mixed or unproved buffers keep validated intake. A reader capability never grants an arbitrary buffer. |
+| Projected reads | `projected_selection` binds physical operations to the real shared preflight, cost, selection and completion path. `parquet_decoder` supplies the physical implementation. | The independent message adapter opens held IPC regions through that boundary. Production IPC has no equivalent key-first claim. Missing evidence declines before commitment. |
+| Mixed providers | `native_adaptive_resource_cases.py` identifies the two operands with asymmetric keys, payloads, NULLs, framing and deterministic order. | Missing, duplicated and exchanged inputs change the oracle. The five entry points cover 300 reads including joins, 80 write/reopens and ten fanouts. These cases establish the exercised combinations only. |
+| Interfaces | Rust `OutputConsumer` carries the actual proof from Python stream and CLI producers through relational Arrow and batch forwarding to the existing ledger. | The unpublished Rust callback changed from Boolean to typed. No supported workspace caller needs a Boolean overload. Keep a single contract, explicit activation and the public transports. |
+
+`retained_projected_keys_preserve_hidden_filter_key_and_release_baseline` exercises
+both projections under one and four worker grants. The regression test
+`fixed_key_geometry_does_not_inherit_a_prior_groups_width` isolates
+a second admission error. With feedback from a wider earlier group, a later
+window could contract after the reader priced its descriptors. Key windows now
+bind the priced geometry before opening the group. Other decoder continuations
+still adapt. The two controls check distinct lifetimes.
+
+Physical branches remain at provider boundaries. `admission` and dataset
+manifests resolve declarations and identity. `generic_decoder` constructs
+physical cursors. `projected_read` binds costs and retrieval. Integer pages
+interpret physical schema, codes and levels. Each sink translates schema and
+encoders. Source and destination labels report those implementations.
+Selection, staged memory, ingestion eligibility, observation scope and FIFO
+admission must use supplied evidence. Completed telemetry cannot grant them.
+The decisions below apply to the original Series 3 revision.
+
 ### Architectural acceptance
 
 The [final build](../benchmarks/overall-workload-2026-12-22/shared-physical-execution-decisions/README.md)

@@ -14,10 +14,22 @@ use shardloom_exec::{
 };
 use std::{fmt::Write as _, mem::size_of, sync::Arc};
 
-pub(super) fn ingest(
+/// No inferred permissions from a format name. The provider must own
+/// the complete aligned projection and its physical group boundaries.
+pub(super) fn bind(source: &super::LocalColumnarSource, access: &mut super::Preparation) {
+    if source.chunks.is_none() || source.direct_chunks() || source.table.is_some() {
+        return;
+    }
+    access.bulk = Some(|rows| rows.unwrap_or(io::PRODUCT_COLUMNAR_STREAM_RECORD_BATCH_ROWS));
+    if source.regions.held() {
+        access.regions = Some(ingest);
+    }
+}
+
+fn ingest(
     mut source: FlatLocalColumnarStreamSource,
     reader: CompleteReader,
-    requested: usize,
+    grant: Option<usize>,
 ) -> Result<IngestColumnarStreamSource> {
     reader.cancellation.check()?;
     let groups = &reader.prepared.row_groups;
@@ -48,7 +60,7 @@ pub(super) fn ingest(
             Ok((start, end))
         })
         .collect::<Result<Vec<_>>>()?;
-    let tasks = (requested > 1 && groups.len() > 1).then(|| {
+    let tasks = grant.map(|_| {
         io::parquet_row_group_read_tasks(groups.len(), Some(&rows), source.source_stream_batch_size)
     });
     source.source_stream_unit_count_hint = Some(tasks.as_ref().map_or(groups.len(), Vec::len));
@@ -80,7 +92,7 @@ pub(super) fn ingest(
     let cancellation = reader.cancellation.clone();
     let schema = Arc::clone(&reader.schema);
     let memory = reader.memory.clone();
-    let output: Box<dyn OwnedBatchReader> = if let Some(tasks) = tasks {
+    let output: Box<dyn OwnedBatchReader> = if let Some((tasks, requested)) = tasks.zip(grant) {
         ordered_tasks(&mut source, &reader, tasks, requested, &mut credit)?
     } else {
         Box::new(reader)
@@ -88,7 +100,7 @@ pub(super) fn ingest(
     source.source_stream_policy.push_str(
         ";source_generation_guard=held_descriptor_and_path_unix_identity_before_after_pull_and_before_publication",
     );
-    Ok(IngestColumnarStreamSource::from_owned_parquet(
+    Ok(IngestColumnarStreamSource::from_owned(
         source,
         Box::new(PlanReader {
             reader: Some(output),
@@ -140,10 +152,7 @@ fn ordered_tasks(
             .ok_or_else(|| failed("Parquet task range overflow"))?;
         let task_reader = CompleteReader {
             prepared: Arc::clone(&reader.prepared),
-            reader: Some(generic::Reader::for_owned_parquet_groups(
-                first..end,
-                batch_rows,
-            )),
+            reader: Some(generic::Reader::for_preparation(first..end, batch_rows)),
             schema: Arc::clone(&reader.schema),
             metrics: Arc::clone(&reader.metrics),
             memory: reader.memory.clone(),

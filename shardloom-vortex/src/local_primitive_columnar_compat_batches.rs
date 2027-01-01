@@ -77,10 +77,10 @@ impl PreparedCompatibilityExport {
         .ok_or_else(|| error("footer schema admission overflow"))
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn write_native_batch(
         &self,
-        array: &ArrayRef,
+        array: Option<&ArrayRef>,
         execution: &NativeExecutionContext<'_>,
         ctx: &mut ExecutionCtx,
         writer: &mut Writer<'_>,
@@ -90,9 +90,6 @@ impl PreparedCompatibilityExport {
         rows: &mut u64,
         after_batch: &mut impl FnMut(u64) -> Result<()>,
     ) -> Result<()> {
-        if array.is_empty() {
-            return Ok(());
-        }
         let mut limits = self.limits.clone();
         if limits.streaming {
             // First measure the native expansion. Arrow allocation is admitted
@@ -100,27 +97,91 @@ impl PreparedCompatibilityExport {
             // uses the same allocator, validation and cancellation contract.
             limits.arrow_batch_bytes = u64::MAX;
         }
-        let nested_values = array.dtype().as_struct_fields_opt().is_some_and(|fields| {
-            fields
-                .fields()
-                .any(|dtype| super::super::native_payload::is_nested(&dtype))
-        });
-        // Preserve the original field-major validation window before changing
-        // physical conversion geometry. Its metadata and native arrays remain
-        // owned until every selected part has completed its writer operation.
-        let _validation_metadata = execution
-            .memory()
-            .reserve(sizing::canonical_metadata(&self.plan.dtype, execution)?)?;
-        let (validated, validated_bytes) =
-            admitted_canonical(array, &self.plan.dtype, ctx, &limits, execution.memory())?;
-        writer.bind(self, Some((&validated, validated_bytes)), owner, work)?;
-        let window = sizing::ConversionWindow::new(self, writer, array.len(), execution)?;
-        let mut width = validated_bytes.div_ceil(array.len() as u64).max(1);
+        let current = if let Some(array) = array {
+            if array.is_empty() {
+                return Ok(());
+            }
+            // Preserve the original field-major validation window before changing
+            // physical conversion geometry. Its metadata and native arrays remain
+            // owned until every selected part has completed its writer operation.
+            let metadata_owner = execution
+                .memory()
+                .reserve(sizing::canonical_metadata(&self.plan.dtype, execution)?)?;
+            let (validated, validated_bytes) =
+                admitted_canonical(array, &self.plan.dtype, ctx, &limits, execution.memory())?;
+            if writer.defer_prefix(self, &validated, validated_bytes, execution)? {
+                return Ok(());
+            }
+            Some((validated, validated_bytes, metadata_owner))
+        } else {
+            None
+        };
+        let first = current.as_ref().map(|(array, bytes, _)| (array, *bytes));
+        if let Some(mut held) = writer.bind(self, first, owner, work)? {
+            for prior in held.values.drain(..) {
+                self.write_validated(
+                    &prior.array,
+                    prior.bytes,
+                    &limits,
+                    execution,
+                    ctx,
+                    writer,
+                    work,
+                    owner,
+                    metadata,
+                    rows,
+                    after_batch,
+                )?;
+            }
+        }
+        if let Some((array, bytes, _metadata_owner)) = current {
+            self.write_validated(
+                &array,
+                bytes,
+                &limits,
+                execution,
+                ctx,
+                writer,
+                work,
+                owner,
+                metadata,
+                rows,
+                after_batch,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn write_validated(
+        &self,
+        validated: &ArrayRef,
+        validated_bytes: u64,
+        limits: &CompatibilityLimits,
+        execution: &NativeExecutionContext<'_>,
+        ctx: &mut ExecutionCtx,
+        writer: &mut Writer<'_>,
+        work: &mut CompatibilityWork,
+        owner: &mut MemoryLease,
+        metadata: &mut u64,
+        rows: &mut u64,
+        after_batch: &mut impl FnMut(u64) -> Result<()>,
+    ) -> Result<()> {
+        let nested_values = validated
+            .dtype()
+            .as_struct_fields_opt()
+            .is_some_and(|fields| {
+                fields
+                    .fields()
+                    .any(|dtype| super::super::native_payload::is_nested(&dtype))
+            });
+        let window = sizing::ConversionWindow::new(self, writer, validated.len(), execution)?;
+        let mut width = validated_bytes.div_ceil(validated.len() as u64).max(1);
         let mut start = 0;
-        while start < array.len() {
+        while start < validated.len() {
             self.limits.check()?;
             execution.check_cancelled()?;
-            let maximum = self.limits.batch_rows.min(array.len() - start);
+            let maximum = self.limits.batch_rows.min(validated.len() - start);
             let mut selected = if self.limits.streaming {
                 Some(window.select(writer, work, owner.bytes(), maximum, width, execution)?)
             } else {
@@ -131,7 +192,7 @@ impl PreparedCompatibilityExport {
             })?;
             loop {
                 self.limits.check()?;
-                let (canonical, expanded, subset_metadata) = if count == array.len() {
+                let (canonical, expanded, subset_metadata) = if count == validated.len() {
                     (validated.clone(), validated_bytes, None)
                 } else {
                     let metadata =
@@ -155,7 +216,7 @@ impl PreparedCompatibilityExport {
                         &subset,
                         &self.plan.dtype,
                         ctx,
-                        &limits,
+                        limits,
                         execution.memory(),
                     )?;
                     (canonical, expanded, Some(metadata))

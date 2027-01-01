@@ -11,6 +11,13 @@ use parquet::{
 };
 use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
 
+fn first_objective(column: ArrayRef) -> Objective {
+    let batch = StructArray::from_fields(&[("value", column)])
+        .unwrap()
+        .into_array();
+    numeric_objective(&batch, Scope::FirstBatch { field: 0 }).unwrap()
+}
+
 fn prepare_output(batch: &ArrayRef, rows: u64, limit: u64) -> PreparedCompatibilityExport {
     let session = ResidentVortexSession::new(limit, 1).unwrap();
     let plan =
@@ -235,10 +242,10 @@ fn parquet_design_declines_empty_short_low_and_late_diverse_inputs_and_limits_in
     ] {
         let path = fixture.0.join(format!("{name}.parquet"));
         let input = [batch(first_rows, distinct), batch(1055, true)];
-        let input = if first_rows == 0 {
-            &input[..0]
-        } else {
-            &input[..]
+        let input = match first_rows {
+            0 => &input[..0],
+            131 => &input[..1],
+            _ => &input[..],
         };
         let prepared = prepare_output(
             &batch(1, false),
@@ -296,7 +303,7 @@ fn parquet_design_qualifies_slices_and_declines_sparse_or_irregular_decimal_samp
         .into_array()
         .slice(17..len + 17)
         .unwrap();
-        numeric_objective(&sample, Scope::FirstBatch).unwrap()
+        first_objective(sample)
     };
     let high = (0..1024).map(|n| prices(n, true)).collect::<Vec<_>>();
     assert_eq!(objective(high.clone()), Objective::SeparateBytes);
@@ -387,6 +394,204 @@ fn parquet_design_selects_repeated_numeric_leaves_under_pressure_without_replayi
     }
 }
 
+// Deny only the optional interner inventory. The real encoder, conversion
+// and footer still need their mandatory grants to complete and reopen.
+#[cfg(feature = "vortex-write")]
+fn write_without_interner(
+    prepared: &PreparedCompatibilityExport,
+    path: &Path,
+    batches: &[ArrayRef],
+) -> CompatibilityWork {
+    let memory = prepared.plan.session.memory();
+    prepared
+        .plan
+        .session
+        .with_native_execution_context(&CancellationToken::default(), |execution| {
+            let mut file = File::create(path).map_err(vortex_error)?;
+            let mut metadata = prepared
+                .limits
+                .metadata_reservation(prepared.schema_fields)?;
+            let overhead = prepared.writer_overhead()?;
+            let mut owner = memory.reserve(overhead + metadata)?;
+            let mut writer = Writer::new(prepared, &mut file, 64 << 10, &mut owner, overhead)?;
+            let mut work = CompatibilityWork::default();
+            let mut ctx = execution.native_session().create_execution_ctx();
+            let mut rows = 0;
+            let mut emit = |batch: &ArrayRef,
+                            writer: &mut Writer<'_>,
+                            owner: &mut shardloom_exec::live_memory::MemoryLease,
+                            work: &mut CompatibilityWork| {
+                prepared.write_native_batch(
+                    Some(batch),
+                    execution,
+                    &mut ctx,
+                    writer,
+                    work,
+                    owner,
+                    &mut metadata,
+                    &mut rows,
+                    &mut |_| Ok(()),
+                )
+            };
+            let last = if prepared.plan.replay_profile.is_some() || prepared.plan.row_count < 512 {
+                0
+            } else {
+                batches.len() - 1
+            };
+            for fragment in &batches[..last] {
+                emit(fragment, &mut writer, &mut owner, &mut work)?;
+            }
+            let (first, bytes) = admitted_canonical(
+                &batches[last],
+                &prepared.plan.dtype,
+                &mut execution.native_session().create_execution_ctx(),
+                &prepared.limits,
+                memory,
+            )?;
+            let snapshot = memory.snapshot();
+            let pressure = memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - 8192)?;
+            let prior = writer.bind(prepared, Some((&first, bytes)), &mut owner, &mut work)?;
+            drop((pressure, first));
+            if let Some(mut prior) = prior {
+                assert_eq!(prior.values.len(), last);
+                for held in prior.values.drain(..) {
+                    emit(&held.array, &mut writer, &mut owner, &mut work)?;
+                }
+            }
+            for batch in &batches[last..] {
+                emit(batch, &mut writer, &mut owner, &mut work)?;
+            }
+            writer.finish()?;
+            assert_eq!(rows, prepared.plan.row_count);
+            Ok(work)
+        })
+        .unwrap()
+}
+
+#[cfg(feature = "vortex-write")]
+fn inspect_design(
+    path: &Path,
+    prepared: &PreparedCompatibilityExport,
+    rows: usize,
+) -> (Vec<(bool, bool)>, Vec<RecordBatch>) {
+    let file = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap()).unwrap();
+    assert_eq!(file.schema(), &prepared.schema);
+    let groups = file.metadata().row_groups();
+    let encodings = |column: &parquet::file::metadata::ColumnChunkMetaData| {
+        (
+            column.dictionary_page_offset().is_some(),
+            column.encodings().any(|e| e == Encoding::BYTE_STREAM_SPLIT),
+        )
+    };
+    let first = groups[0]
+        .columns()
+        .iter()
+        .map(encodings)
+        .collect::<Vec<_>>();
+    for group in groups {
+        assert_eq!(
+            group.columns().iter().map(encodings).collect::<Vec<_>>(),
+            first
+        );
+    }
+    let parts = file
+        .with_batch_size(101)
+        .build()
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        parts
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        rows
+    );
+    (first, parts)
+}
+
+#[cfg(feature = "vortex-write")]
+#[test]
+fn parquet_design_uses_identical_encodings_for_whole_and_fragmented_intervals() {
+    use crate::writer_physical::{Observation, ReplaySamples};
+    let fixture = Fixture::new();
+    for rows in [511, 512, 600, 639, 640, 1023, 1024, 1025] {
+        let input = batch(rows, true);
+        let fragments = [0, 31, 115, 254, 478, 501, 743, 1025]
+            .windows(2)
+            .filter(|pair| pair[0] < rows)
+            .map(|pair| input.slice(pair[0]..pair[1].min(rows)).unwrap())
+            .collect::<Vec<_>>();
+        for (name, budget) in [("full", 32 << 20), ("partial", 5 << 19), ("none", 3 << 20)] {
+            let mut prepared = prepare_output(&input, rows as u64, budget);
+            let session = prepared.plan.session.clone();
+            let baseline = session.snapshot().memory.reserved_bytes;
+            assert_eq!(prepared.observations(), Observation::Prefix);
+            let direct_path = fixture.0.join(format!("direct-{rows}-{name}.parquet"));
+            let replay_path = fixture.0.join(format!("replay-{rows}-{name}.parquet"));
+            let write = if name == "none" {
+                write_without_interner
+            } else {
+                write_batches
+            };
+            let direct = write(&prepared, &direct_path, std::slice::from_ref(&input));
+            let fragmented_path = fixture.0.join(format!("fragmented-{rows}-{name}.parquet"));
+            {
+                let fragmented = write(&prepared, &fragmented_path, &fragments);
+                assert_eq!(
+                    direct.parquet_byte_stream_split_columns,
+                    fragmented.parquet_byte_stream_split_columns,
+                    "direct fragments {name} rows={rows}"
+                );
+                assert_eq!(
+                    direct.parquet_dictionary_columns, fragmented.parquet_dictionary_columns,
+                    "direct fragments {name} rows={rows}"
+                );
+            }
+            let profile = session
+                .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                    let mut sample =
+                        ReplaySamples::new(input.dtype(), prepared.observations(), ctx)?.unwrap();
+                    for fragment in &fragments {
+                        sample.capture(fragment, ctx)?;
+                    }
+                    sample.finish(rows as u64, ctx)
+                })
+                .unwrap()
+                .unwrap();
+            prepared.plan.replay_profile = Some(profile);
+            let replay = write(&prepared, &replay_path, &fragments);
+            assert_eq!(
+                direct.parquet_byte_stream_split_columns,
+                u64::from(rows >= 512)
+            );
+            assert_eq!(
+                direct.parquet_byte_stream_split_columns,
+                replay.parquet_byte_stream_split_columns
+            );
+            assert_eq!(
+                direct.parquet_dictionary_columns, replay.parquet_dictionary_columns,
+                "{name} rows={rows}"
+            );
+            match name {
+                "full" => assert_eq!(
+                    direct.parquet_dictionary_columns,
+                    5 - u64::from(rows >= 512)
+                ),
+                "partial" if rows >= 512 => assert_eq!(direct.parquet_dictionary_columns, 1),
+                _ => assert_eq!(direct.parquet_dictionary_columns, 0),
+            }
+            let inspect = |path: &Path| inspect_design(path, &prepared, rows);
+            assert_eq!(inspect(&direct_path), inspect(&replay_path));
+            assert_eq!(inspect(&direct_path), inspect(&fragmented_path));
+            prepared.plan.replay_profile = None;
+            assert_eq!(session.snapshot().memory.reserved_bytes, baseline);
+            drop(prepared);
+            assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+        }
+    }
+}
+
 #[test]
 fn parquet_design_interner_priority_respects_live_headroom_and_releases_the_plan() {
     const INTERNER: u64 = 96 * 1024;
@@ -437,7 +642,7 @@ fn parquet_design_interner_priority_respects_live_headroom_and_releases_the_plan
 
 #[test]
 fn parquet_design_samples_actual_decimal_width_and_preserves_integer_high_bits() {
-    let objective = |values: ArrayRef| numeric_objective(&values, Scope::FirstBatch).unwrap();
+    let objective = first_objective;
     let decimal = |distinct: i128| {
         DecimalArray::from_iter(
             (0..1024_i128).map(|v| v % distinct - 9),

@@ -17,6 +17,71 @@ fn demand(max_rows: Option<u64>) -> SourceDemand {
 }
 
 #[test]
+fn complete_owned_ipc_only_retains_unchanged_same_pool_frames() {
+    let source = |count| {
+        RecordBatch::try_from_iter([(
+            "n",
+            Arc::new(Int64Array::from_iter_values(0..count)) as ArrayRef,
+        )])
+        .unwrap()
+    };
+    let batches = [source(65), source(1), source(65)];
+    let token = CancellationToken::default();
+    for codec in [CompressionType::ZSTD, CompressionType::LZ4_FRAME] {
+        let fixture = Fixture::new(&encode(&batches, false, Some(codec), false));
+        let pool = LiveMemoryPool::new(32 << 20).unwrap();
+        let foreign = LiveMemoryPool::new(32 << 20).unwrap();
+        let local =
+            LocalColumnarSource::admit_complete(&fixture.0, "arrow-ipc", false, &pool, &token)
+                .unwrap();
+        let before = pool.snapshot().reserved_bytes;
+        for cancel in [true, false] {
+            let cancellation = CancellationToken::default();
+            let stream = local
+                .complete_ingest_stream(None, &pool, &cancellation)
+                .unwrap();
+            let (metadata, policy, mut reader) = stream.into_parts();
+            assert!(metadata.first_batch_profile.is_some());
+            for (i, expected) in batches.iter().enumerate() {
+                let batch = reader.next().unwrap().unwrap();
+                assert_eq!(&*batch, expected);
+                assert_eq!(
+                    matches!(
+                        batch.ownership(&pool, policy),
+                        ArrowOwnershipPolicy::Leased(_)
+                    ),
+                    i != 1
+                );
+                assert_eq!(
+                    batch.ownership(&pool, ArrowOwnershipPolicy::ValidatedCopy),
+                    ArrowOwnershipPolicy::ValidatedCopy
+                );
+                assert!(!matches!(
+                    batch.ownership(&foreign, policy),
+                    ArrowOwnershipPolicy::Leased(_)
+                ));
+                let changed = batch.map(|value| Ok::<_, ()>(value.slice(0, 1))).unwrap();
+                assert!(!matches!(
+                    changed.ownership(&pool, policy),
+                    ArrowOwnershipPolicy::Leased(_)
+                ));
+                if cancel {
+                    cancellation.cancel();
+                    assert!(reader.next().unwrap().is_err());
+                    break;
+                }
+            }
+            assert!(reader.next().is_none());
+            drop((reader, metadata));
+            assert_eq!(pool.snapshot().reserved_bytes, before);
+        }
+        drop(local);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+        assert_eq!(foreign.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn native_owned_ipc_lease_checks_each_frame_and_charges_full_padding() {
     let source = |count| {
         RecordBatch::try_from_iter([

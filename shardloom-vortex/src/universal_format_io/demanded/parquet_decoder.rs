@@ -21,6 +21,7 @@ pub(super) struct Decoder {
     reader: PhysicalReader,
     first_row: u64,
     expected_rows: u64,
+    keys: bool,
     emitted_rows: u64,
     sparse_cursor: Option<Cursor>,
     pub(super) wrapped_alignment: Option<WrappedAlignment>,
@@ -28,20 +29,144 @@ pub(super) struct Decoder {
     pub(super) staged: Option<StagedKeyStream>,
 }
 
-impl ColumnarReader {
-    /// Commit to this group's physical reads once the projected layout
-    /// satisfies every key, projection and validation obligation.
-    pub(super) fn stage_keys(
-        &mut self,
+/// Physical binding for flat projected chunks. No logical selection or
+/// memory policy is specific to this reader.
+pub(super) struct ProjectedChunks;
+
+impl super::projected_selection::ProjectedRead for ProjectedChunks {
+    type Keys = Decoder;
+    type Payload = Decoder;
+
+    fn columns<'a>(
+        &'a self,
+        source: &'a super::PreparedColumnarSource,
         group: SourceGroup,
-        plan: super::early_filter::EarlyFilterPlan,
+    ) -> Option<super::early_filter::InputColumns<'a>> {
+        let projection = source.evidence().key_first()?;
+        let file = source.source.parquet_file(group.file);
+        Some(super::early_filter::InputColumns {
+            logical: &source.source.schema,
+            projection,
+            physical: file.metadata.schema(),
+            decoded: file.encoded_metadata.unwrap_or(file.metadata).schema(),
+            partitions: file.partitions,
+        })
+    }
+
+    fn cost(
+        &self,
+        source: &super::PreparedColumnarSource,
+        group: SourceGroup,
+        roots: &[usize],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<super::early_filter::ProjectionCost>> {
+        use arrow_schema::DataType;
+        let file = source.source.parquet_file(group.file);
+        let metadata = file.encoded_metadata.unwrap_or(file.metadata);
+        let schema = metadata.schema();
+        let physical = metadata.metadata().row_group(group.index);
+        let mask = super::ProjectionMask::roots(metadata.parquet_schema(), roots.iter().copied());
+        let mut cursor = batch_work::parquet_workspace(physical, &mask)?;
+        let mut count = 0;
+        let mut variable_bytes = 0_u64;
+        for (leaf, column) in physical.columns().iter().enumerate() {
+            if !mask.leaf_included(leaf) {
+                continue;
+            }
+            context.check_cancelled()?;
+            count += 1;
+            let wire = u64::try_from(column.compressed_size()).map_err(failed)?;
+            cursor = cursor.saturating_add(wire);
+            let root = metadata.parquet_schema().get_column_root_idx(leaf);
+            let dtype = schema.field(root).data_type();
+            if dtype.primitive_width().is_none()
+                && !matches!(dtype, DataType::Boolean | DataType::FixedSizeBinary(_))
+            {
+                // Wire bytes can be orders of magnitude smaller than the
+                // repeated strings. Never infer a value bound from them.
+                let Some(bytes) = column
+                    .unencoded_byte_array_data_bytes()
+                    .and_then(|n| u64::try_from(n).ok())
+                else {
+                    return Ok(None);
+                };
+                let values = match dtype {
+                    DataType::Utf8
+                    | DataType::LargeUtf8
+                    | DataType::Binary
+                    | DataType::LargeBinary => bytes,
+                    DataType::Dictionary(..) => bytes.saturating_add(
+                        u64::try_from(column.uncompressed_size())
+                            .map_err(failed)?
+                            .saturating_mul(3),
+                    ),
+                    // A view with unbounded external handles has no fixed
+                    // descriptor proof at this boundary.
+                    _ => return Ok(None),
+                };
+                variable_bytes = variable_bytes.saturating_add(values);
+            }
+        }
+        if count != roots.len() {
+            return Ok(None);
+        }
+        cursor = cursor.saturating_add(chunks::SelectedChunks::directory_bytes(count)?);
+        let cost = batch_work::projected_cost(schema, roots, None, file.partitions)?;
+        let rows = group.rows.min(batch_work::MAX_ROWS as u64);
+        let mut header = crate::native_payload_schema::names_bytes(roots.len(), |i| {
+            schema.field(roots[i]).name()
+        })?;
+        for &root in roots {
+            header =
+                header.saturating_add(crate::native_payload_schema::arrow_file_metadata_bytes(
+                    schema.field(root),
+                    context,
+                )?);
+        }
+        // The ordinary intake caps transferable allocations at their
+        // aligned copy cost. Include decoded and gathered validity, offsets,
+        // alignment and transient copies of variable payload.
+        let window = cost
+            .fixed_bytes
+            .saturating_add(cost.bytes_per_unit.saturating_mul(rows))
+            .saturating_add(variable_bytes.saturating_mul(2));
+        Ok(Some(super::early_filter::ProjectionCost {
+            cursor,
+            window,
+            metadata: header,
+            windows: group.rows.div_ceil(batch_work::MAX_ROWS as u64),
+            max_rows: rows,
+        }))
+    }
+
+    fn keys(
+        &self,
+        reader: &mut ColumnarReader,
+        group: SourceGroup,
+        roots: &[usize],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self::Keys> {
+        Decoder::open(reader, group, Read::Keys(roots), context)
+    }
+
+    fn next(
+        &self,
+        keys: &mut Decoder,
+        sizing: &mut batch_work::Sizing,
         session: &super::ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Stage1Result> {
-        let mut keys = Decoder::open(self, group, Read::Keys(&plan.key_indices), context)?;
-        super::early_filter::run_stage1(self, plan, group, session, context, |sizing| {
-            keys.next_keys(sizing, session, context)
-        })
+    ) -> Result<Option<(super::ResidentMemorySource, u64)>> {
+        keys.next_keys(sizing, session, context)
+    }
+
+    fn payload(
+        &self,
+        reader: &mut ColumnarReader,
+        group: SourceGroup,
+        selected: Stage1Result,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Decoder> {
+        Decoder::open(reader, group, Read::Payload(selected), context)
     }
 }
 
@@ -86,6 +211,7 @@ impl Decoder {
         let mut wrapped_alignment = None;
         let mut rows = Rows::Full;
         let mut staged = None;
+        let keys = matches!(read, Read::Keys(_));
         let projection = match read {
             Read::Demand => {
                 rows = if let Some(winners) = &source.ranked_positions {
@@ -159,6 +285,7 @@ impl Decoder {
             reader,
             first_row: group.first_row,
             expected_rows,
+            keys,
             emitted_rows: 0,
             sparse_cursor,
             wrapped_alignment,
@@ -176,12 +303,12 @@ impl Decoder {
         if self.expected_rows == 0 {
             return Ok(None);
         }
-        let selected = sizing.select(
-            context.memory(),
-            self.cost,
-            self.expected_rows - self.emitted_rows,
-            batch_work::MAX_ROWS,
-        )?;
+        let remaining = self.expected_rows - self.emitted_rows;
+        let selected = if self.keys {
+            batch_work::Sizing::key_window(context.memory(), self.cost, remaining)?
+        } else {
+            sizing.select(context.memory(), self.cost, remaining, batch_work::MAX_ROWS)?
+        };
         if let Some(selected) = selected {
             self.reader
                 .batches
@@ -200,6 +327,11 @@ impl Decoder {
             return Ok(None);
         };
         let batch = batch.map_err(failed)?;
+        if self.keys && selected.is_some_and(|shape| batch.num_rows() as u64 != shape.units()) {
+            return Err(failed(
+                "projected keys changed their admitted window extent",
+            ));
+        }
         let sequential_first_row = self
             .first_row
             .checked_add(self.emitted_rows)

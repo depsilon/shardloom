@@ -51,6 +51,7 @@ use crate::local_primitives::native_integer::{IntegerColumn, IntegerFacts};
 mod parquet_decoder;
 mod parquet_reader;
 mod projected_read;
+mod projected_selection;
 use parquet_decoder::Decoder;
 mod orc;
 mod ranked;
@@ -379,6 +380,7 @@ impl PreparedColumnarSource {
             cursor,
             active: None,
             key_sizing: batch_work::Sizing::default(),
+            selection_limit: (u64::MAX, 1),
             pending_selection: if record_region_selection {
                 self.region_selection
             } else {
@@ -526,6 +528,7 @@ pub(crate) struct ColumnarReader {
     active: Option<Decoder>,
     // Key widths must not inherit the high-water mark of a wide payload.
     key_sizing: batch_work::Sizing,
+    selection_limit: (u64, u64),
     pending_selection: Option<decisions::RegionSelection>,
     coverage: Option<coverage::ReaderCoverage>,
     coverage_field_rows: u64,
@@ -551,6 +554,10 @@ struct WrappedAlignment {
 }
 
 impl ColumnarReader {
+    pub(crate) fn limit_selection(&mut self, limit: (u64, u64)) {
+        self.selection_limit = limit;
+    }
+
     /// Consume private reader output before it can escape or be replaced by a
     /// caller. The shared intake still proves each buffer's allocation and may
     /// copy unsuitable regions; decoder provenance is not blanket adoption.
@@ -600,9 +607,9 @@ impl ColumnarReader {
             if let Some(generic::Decoded {
                 batch: owned,
                 first,
-                ownership,
             }) = self.next_import(context)?
             {
+                let ownership = owned.ownership(context.memory(), crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader);
                 let (batch, owner) = owned.into_parts();
                 let source = ResidentMemorySource::from_local_arrow_with_ownership(
                     session, batch, context, ownership,

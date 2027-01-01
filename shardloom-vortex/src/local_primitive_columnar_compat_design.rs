@@ -1,11 +1,14 @@
-//! Translate one held schema, then choose physical encoders once. No input
-//! cursor, native array or producer callback is stored with the writer.
+//! Translate one held schema, then choose physical encoders once.
+//! A bounded short prefix may outlive an individual producer callback.
 
+use super::super::native_payload::{CopyPolicy, detach_with_policy};
 use super::{
     ArrayRef, ArrowWriter, CappedWriter, CodecWriter, CompatibilityWork, DataType,
     PreparedCompatibilityExport, Result, Writer, error, usize_to_u64, vortex_error,
 };
 use crate::local_primitives::native_capacity::ReservedVec;
+use crate::resident_session::NativeExecutionContext;
+use crate::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
 use crate::writer_physical::{Objective, Scope, numeric_objective};
 use parquet::{
     arrow::{ArrowSchemaConverter, arrow_writer::ArrowWriterOptions},
@@ -15,7 +18,86 @@ use parquet::{
 };
 use shardloom_exec::live_memory::MemoryLease;
 use std::sync::Arc;
-use vortex::array::arrays::{Struct, struct_::StructArrayExt as _};
+
+pub(super) struct Window {
+    pub(super) array: ArrayRef,
+    pub(super) bytes: u64,
+}
+
+/// Short producer frames can end before the logical observation interval.
+/// Hold fewer than one prefix of compact, independently credited records.
+/// The completing frame stays borrowed for the duration of its callback.
+#[derive(Default)]
+struct Prefix {
+    held: Option<ReservedVec<Window>>,
+    rows: usize,
+    retained: u64,
+}
+
+impl Prefix {
+    fn admit(
+        &mut self,
+        batch: &ArrayRef,
+        bytes: u64,
+        ctx: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        let rows = self
+            .rows
+            .checked_add(batch.len())
+            .ok_or_else(|| error("Parquet prefix row overflow"))?;
+        if rows >= MAX_PROFILE_SAMPLE_ROWS {
+            return Ok(false);
+        }
+        // Do not pin an arbitrary parent page behind a small source view.
+        // The native copier retains only complete credited integer owners.
+        let metadata = super::sizing::canonical_metadata(batch.dtype(), ctx)?;
+        // Limit the whole optional prefix, including metadata on every tiny
+        // frame. Additional conversion scratch can rotate between frames.
+        let Some(retained) = self
+            .retained
+            .checked_add(bytes)
+            .and_then(|v| v.checked_add(metadata))
+        else {
+            return Ok(false);
+        };
+        let Some(required) = bytes.checked_mul(2).and_then(|v| v.checked_add(metadata)) else {
+            return Ok(false);
+        };
+        // The live pool already charges prior windows. Do not subtract
+        // them again from the space available to the current copy.
+        if retained > ctx.memory().snapshot().limit_bytes / 8
+            || !crate::owned_buffers::has_headroom(ctx.memory(), required)
+        {
+            return Ok(false);
+        }
+        let held = match &mut self.held {
+            Some(held) => held,
+            None => self.held.insert(ReservedVec::new(ctx.memory())?),
+        };
+        held.reserve_one()?;
+        let array = detach_with_policy(batch, CopyPolicy::PreserveUnobserved, ctx)?;
+        held.push(Window { array, bytes })?;
+        self.rows = rows;
+        self.retained = retained;
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Input<'a> {
+    prior: &'a [Window],
+    current: Option<(&'a ArrayRef, u64)>,
+}
+
+impl Input<'_> {
+    fn first_bytes(self) -> u64 {
+        self.prior
+            .first()
+            .map(|w| w.bytes)
+            .or_else(|| self.current.map(|(_, bytes)| bytes))
+            .unwrap_or_default()
+    }
+}
 
 // Pinned provider's interner starts with 4096 entries, irrespective of page target.
 const INTERNER: u64 = 96 * 1024;
@@ -24,6 +106,7 @@ pub(super) struct Pending<'a> {
     sink: CappedWriter<'a>,
     schema: SchemaDescriptor,
     page_bytes: u64,
+    prefix: Prefix,
 }
 
 fn grow(owner: &mut MemoryLease, overhead: &mut u64, bytes: u64) -> Result<()> {
@@ -62,6 +145,7 @@ impl<'a> Pending<'a> {
             sink,
             schema,
             page_bytes,
+            prefix: Prefix::default(),
         })
     }
 }
@@ -94,7 +178,7 @@ fn dictionary_slots(
 fn objective(
     export: &PreparedCompatibilityExport,
     root: usize,
-    first: Option<&ArrayRef>,
+    input: Input<'_>,
 ) -> Result<Objective> {
     #[cfg(feature = "vortex-write")]
     if let Some(profile) = &export.plan.replay_profile {
@@ -104,11 +188,24 @@ fn objective(
         });
     }
     #[cfg(not(feature = "vortex-write"))]
-    let _ = (export, root);
-    match first {
-        Some(values) => numeric_objective(values, Scope::FirstBatch).map_err(vortex_error),
-        None => Ok(Objective::Existing),
+    let _ = export;
+    if input.prior.is_empty() {
+        return match input.current {
+            Some((batch, _)) => {
+                numeric_objective(batch, Scope::FirstBatch { field: root }).map_err(vortex_error)
+            }
+            None => Ok(Objective::Existing),
+        };
     }
+    crate::writer_physical::prefix::prefix_objective(
+        input
+            .prior
+            .iter()
+            .map(|w| &w.array)
+            .chain(input.current.map(|(batch, _)| batch)),
+        root,
+    )
+    .map_err(vortex_error)
 }
 
 /// Translate objectives only for unambiguous flat paths. The prepared
@@ -118,14 +215,12 @@ fn encoders(
     mut properties: WriterPropertiesBuilder,
     schema: &SchemaDescriptor,
     export: &PreparedCompatibilityExport,
-    first: Option<(&ArrayRef, u64)>,
+    input: Input<'_>,
     owner: &mut MemoryLease,
     overhead: &mut u64,
     work: &mut CompatibilityWork,
 ) -> Result<WriterProperties> {
-    let (first, first_bytes) = first.map_or((None, 0), |(batch, bytes)| {
-        (batch.as_opt::<Struct>(), bytes)
-    });
+    let first_bytes = input.first_bytes();
     let mut candidates = 0_u64;
     let mut separated = 0_u64;
     let slots = dictionary_slots(owner, *overhead, schema, first_bytes)?;
@@ -133,7 +228,7 @@ fn encoders(
     // policy. Otherwise keep only measured preferences, in schema order.
     // Even the optional list is reserved before it can be allocated.
     let mut preferred =
-        if slots > 0 && slots < usize_to_u64(schema.num_columns())? && first.is_some() {
+        if slots > 0 && slots < usize_to_u64(schema.num_columns())? && first_bytes != 0 {
             ReservedVec::<usize>::try_with_capacity(
                 owner.pool(),
                 usize::try_from(slots).map_err(vortex_error)?,
@@ -160,10 +255,7 @@ fn encoders(
                 || (can_prefer
                     && (dtype.is_integer() || matches!(dtype, DataType::Decimal128(..)))))
         {
-            let values = first
-                .as_ref()
-                .and_then(|batch| batch.unmasked_field_opt(root));
-            match objective(export, root, values)? {
+            match objective(export, root, input)? {
                 Objective::SeparateBytes if can_split => {
                     let path = column.path();
                     properties = properties
@@ -218,22 +310,57 @@ fn encoders(
 }
 
 impl Writer<'_> {
-    /// The first nonempty validation window already owns its input. Borrow
-    /// only its fixed-width children. Empty results keep the same schema.
+    pub(super) fn defer_prefix(
+        &mut self,
+        export: &PreparedCompatibilityExport,
+        batch: &ArrayRef,
+        bytes: u64,
+        ctx: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        let CodecWriter::PendingParquet(Some(pending)) = &mut self.codec else {
+            return Ok(false);
+        };
+        if batch.len() >= MAX_PROFILE_SAMPLE_ROWS
+            || export.limits.output_rows < 512
+            || export.plan.limit.is_some_and(|limit| limit < 512)
+        {
+            return Ok(false);
+        }
+        #[cfg(feature = "vortex-write")]
+        if export.plan.replay_profile.is_some() {
+            return Ok(false);
+        }
+        if pending.prefix.rows == 0
+            && !export.schema.fields().iter().any(|field| {
+                field.data_type().is_integer()
+                    || matches!(field.data_type(), DataType::Decimal128(..))
+            })
+        {
+            return Ok(false);
+        }
+        match pending.prefix.admit(batch, bytes, ctx) {
+            Err(super::ShardLoomError::MemoryReservationDenied(_)) => Ok(false),
+            other => other,
+        }
+    }
+
+    /// Consume the pending encoder once and return prior windows in order.
+    /// Empty results keep the same schema.
     pub(super) fn bind(
         &mut self,
         export: &PreparedCompatibilityExport,
         first: Option<(&ArrayRef, u64)>,
         owner: &mut MemoryLease,
         work: &mut CompatibilityWork,
-    ) -> Result<()> {
+    ) -> Result<Option<ReservedVec<Window>>> {
         let CodecWriter::PendingParquet(slot) = &mut self.codec else {
-            return Ok(());
+            return Ok(None);
         };
         let Pending {
             sink,
             schema,
             page_bytes,
+            prefix,
         } = slot
             .take()
             .ok_or_else(|| error("Parquet writer was already consumed"))?;
@@ -250,7 +377,10 @@ impl Writer<'_> {
             properties,
             &schema,
             export,
-            first,
+            Input {
+                prior: prefix.held.as_ref().map_or(&[], |v| v.values.as_slice()),
+                current: first,
+            },
             owner,
             &mut self.overhead,
             work,
@@ -271,6 +401,6 @@ impl Writer<'_> {
             ),
             leaves,
         };
-        Ok(())
+        Ok(prefix.held)
     }
 }
