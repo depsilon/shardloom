@@ -60,6 +60,7 @@ impl super::projected_selection::ProjectedRead for ProjectedChunks {
         roots: &[usize],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<super::early_filter::ProjectionCost>> {
+        use arrow_schema::DataType;
         let file = source.source.parquet_file(group.file);
         let metadata = file.encoded_metadata.unwrap_or(file.metadata);
         let schema = metadata.schema();
@@ -78,7 +79,6 @@ impl super::projected_selection::ProjectedRead for ProjectedChunks {
             cursor = cursor.saturating_add(wire);
             let root = metadata.parquet_schema().get_column_root_idx(leaf);
             let dtype = schema.field(root).data_type();
-            use arrow_schema::DataType;
             if dtype.primitive_width().is_none()
                 && !matches!(dtype, DataType::Boolean | DataType::FixedSizeBinary(_))
             {

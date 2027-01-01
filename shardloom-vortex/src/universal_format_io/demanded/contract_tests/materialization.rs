@@ -296,6 +296,13 @@ fn check_selected(composed: &ResidentMemorySource, ctx: &NativeExecutionContext<
     Ok(())
 }
 
+fn projection(name: &str) -> Result<SourceDemand> {
+    Ok(SourceDemand {
+        projection: ProjectionRequest::Columns(vec![ColumnRef::new(name)?]),
+        ..SourceDemand::default()
+    })
+}
+
 #[test]
 fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> Result<()> {
     use shardloom_core::{ComparisonOp, StatValue};
@@ -303,12 +310,7 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
     let session = ResidentVortexSession::new(32 << 20, 1)?;
     let memory = session.shared_memory_pool();
     let token = CancellationToken::default();
-    let projection = |name| -> Result<_> {
-        Ok(SourceDemand {
-            projection: ProjectionRequest::Columns(vec![ColumnRef::new(name)?]),
-            ..SourceDemand::default()
-        })
-    };
+
     let source = LocalColumnarSource::admit(&path, "arrow-ipc", &memory, &token)?;
     let mut output = source.prepare(&projection("v")?, &session, &token)?;
     let keys = source.prepare(&projection("k")?, &session, &token)?;
@@ -347,16 +349,13 @@ fn independent_key_windows_inherit_hidden_filter_and_selection_completion() -> R
                     .admit_selection(provider(&invalid), group, ctx)?
                     .is_none()
             );
+            let too_small = SourceGroup {
+                rows: 4095,
+                ..group
+            };
             assert!(
                 demand
-                    .admit_selection(
-                        provider(&schema),
-                        SourceGroup {
-                            rows: 4095,
-                            ..group
-                        },
-                        ctx
-                    )?
+                    .admit_selection(provider(&schema), too_small, ctx)?
                     .is_none()
             );
             assert!(

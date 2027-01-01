@@ -8,8 +8,8 @@ use crate::universal_format_io::owned_batch::{
     ArrowReader, BatchResult, OwnedBatchReader, SchemaReader,
 };
 use crate::universal_format_io::{
-    FlatColumnarStreamSourcePlan, FlatLocalColumnarStreamSource,
-    flat_columnar_stream_source_from_reader,
+    FlatColumnarStreamSourcePlan, FlatLocalColumnarStreamSource, IngestColumnarStreamSource,
+    first_batch_profile::FirstBatchProfile, flat_columnar_stream_source_from_reader,
 };
 use arrow_schema::{ArrowError, SchemaRef};
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
@@ -18,6 +18,57 @@ use std::{path::Path, sync::Arc};
 #[cfg(feature = "vortex-write")]
 #[path = "complete_parquet.rs"]
 mod parquet;
+
+/// A bound provider can annotate its physical extents even when the grant
+/// admits only one continuation. The engine selects concurrency before the
+/// provider constructs any tasks or starts the cursor.
+type RegionProducer = fn(
+    FlatLocalColumnarStreamSource,
+    CompleteReader,
+    Option<usize>,
+) -> Result<IngestColumnarStreamSource>;
+
+struct Preparation {
+    regions: Option<RegionProducer>,
+    // A private decoder with a bulk continuation accepts the full native
+    // writer's product policy, including the established large-input limit.
+    bulk: Option<fn(Option<usize>) -> usize>,
+    profile_first_frame: bool,
+}
+
+impl Preparation {
+    fn bind(source: &LocalColumnarSource) -> Self {
+        let mut access = Self {
+            regions: None,
+            bulk: None,
+            profile_first_frame: false,
+        };
+        if let Some(file) = source.files.first() {
+            file.bind_preparation(source, &mut access);
+        }
+        access
+    }
+}
+
+impl generic::File {
+    fn bind_preparation(&self, source: &LocalColumnarSource, access: &mut Preparation) {
+        if self.parquet.is_some() {
+            parquet::bind(source, access);
+        }
+        access.profile_first_frame = self.profile_on_first_frame();
+    }
+
+    fn held_profile(&self, schema: &arrow_schema::Schema) -> Option<FirstBatchProfile> {
+        if let Some(metadata) = &self.parquet {
+            Some(FirstBatchProfile::from_parquet_metadata(
+                schema,
+                Some(metadata.metadata().as_ref()),
+            ))
+        } else {
+            self.text.as_ref()?.first_batch_profile().cloned()
+        }
+    }
+}
 
 impl LocalColumnarSource {
     /// Check source aliases and collection membership before staging an output.
@@ -82,7 +133,7 @@ impl LocalColumnarSource {
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<FlatLocalColumnarStreamSource> {
-        let (mut source, reader) = self.complete_source(max_rows, memory, cancellation, false)?;
+        let (mut source, reader) = self.complete_source(max_rows, memory, cancellation, None)?;
         // Explicit public Arrow export; native ingest uses the owned path below.
         source.reader = Box::new(ArrowReader(Box::new(reader)));
         Ok(source)
@@ -90,8 +141,8 @@ impl LocalColumnarSource {
 
     /// Stream complete input to the native writer while retaining schema and
     /// structural owners with each queued batch, including bufferless arrays.
-    /// The privately retained Parquet producer permits the existing per-buffer
-    /// transfer proof; other providers retain validated-copy admission.
+    /// Only private allocations with a verified owner can move across this
+    /// boundary. The ordinary validated copy is always available.
     /// # Errors
     /// Returns the same source, resource, cancellation and row-budget errors as
     /// [`Self::complete_stream`].
@@ -101,11 +152,11 @@ impl LocalColumnarSource {
         max_rows: Option<usize>,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
-    ) -> Result<crate::universal_format_io::IngestColumnarStreamSource> {
+    ) -> Result<IngestColumnarStreamSource> {
         self.complete_ingest_stream_with_parallelism(max_rows, 1, memory, cancellation)
     }
 
-    /// Stream complete input with ordered Parquet source tasks on the existing
+    /// Stream complete input with eligible ordered source tasks on the existing
     /// shared ingest runtime. The caller's CPU and memory ceilings also cover
     /// conversion and writing; this does not allocate an independent grant.
     /// Other formats retain their complete sequential provider continuation.
@@ -119,34 +170,30 @@ impl LocalColumnarSource {
         requested_max_parallelism: usize,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
-    ) -> Result<crate::universal_format_io::IngestColumnarStreamSource> {
+    ) -> Result<IngestColumnarStreamSource> {
         if requested_max_parallelism == 0 {
             return Err(failed("max_parallelism must be positive"));
         }
-        let (mut source, reader) = self.complete_source(max_rows, memory, cancellation, true)?;
-        if self.format == "parquet" {
-            parquet::ingest(source, reader, requested_max_parallelism)
-        } else if self.format == "arrow-ipc" && source.first_batch_profile.is_none() {
-            let mut peeked = PeekedOwnedBatchReader::new(Box::new(reader));
-            if let Some(profile) = peeked.take_profile() {
-                source.first_batch_profile = Some(profile);
-            }
-            Ok(
-                crate::universal_format_io::IngestColumnarStreamSource::from_owned(
-                    source,
-                    Box::new(peeked),
-                    memory,
-                ),
-            )
-        } else {
-            Ok(
-                crate::universal_format_io::IngestColumnarStreamSource::from_owned(
-                    source,
-                    Box::new(reader),
-                    memory,
-                ),
-            )
+        let binding = Preparation::bind(self);
+        let (mut source, reader) =
+            self.complete_source(max_rows, memory, cancellation, Some(&binding))?;
+        if let Some(produce) = binding.regions {
+            let grant = (requested_max_parallelism > 1
+                && reader.prepared.evidence().independent_regions().is_some())
+            .then_some(requested_max_parallelism);
+            return produce(source, reader, grant);
         }
+        let reader: Box<dyn OwnedBatchReader> =
+            if binding.profile_first_frame && source.first_batch_profile.is_none() {
+                let mut peeked = PeekedOwnedBatchReader::new(Box::new(reader));
+                source.first_batch_profile = peeked.take_profile();
+                Box::new(peeked)
+            } else {
+                Box::new(reader)
+            };
+        Ok(IngestColumnarStreamSource::from_owned(
+            source, reader, memory,
+        ))
     }
 
     fn complete_source(
@@ -154,7 +201,7 @@ impl LocalColumnarSource {
         max_rows: Option<usize>,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
-        native_ingest: bool,
+        preparation: Option<&Preparation>,
     ) -> Result<(FlatLocalColumnarStreamSource, CompleteReader)> {
         cancellation.check()?;
         if !memory.owns(&self.metadata_credit) || self.direct_chunks() {
@@ -199,14 +246,15 @@ impl LocalColumnarSource {
             region_selection: None,
             prefer_dictionary_on_miss: false,
         });
-        let owned_parquet = native_ingest && self.format == "parquet";
-        let stream_plan = complete_stream_plan(self, row_count_hint, owned_parquet);
+        let ceiling = preparation
+            .and_then(|bound| bound.bulk)
+            .map_or(super::batch_work::MAX_ROWS, |bulk| bulk(row_count_hint));
+        let stream_plan = complete_stream_plan(self, ceiling);
         let batch_rows = stream_plan.stream_batch_size;
         let reader = CompleteReader {
             prepared,
-            reader: Some(if owned_parquet {
-                // The sealed producer retains each returned batch's owners.
-                generic::Reader::for_owned_parquet(batch_rows)
+            reader: Some(if preparation.is_some() {
+                generic::Reader::for_preparation(0..usize::MAX, batch_rows)
             } else {
                 generic::Reader::new()
             }),
@@ -237,7 +285,8 @@ impl LocalColumnarSource {
         let shared_policy = format!(
             "complete_local_dataset_incremental_record_batch_stream_batch_size_{batch_rows};schema_discovery_read_bytes={discovery};no_partial_source_reuse"
         );
-        source.source_stream_policy = if matches!(self.format, "csv" | "tsv" | "json" | "jsonl") {
+        source.source_stream_policy = if self.files.first().is_some_and(|file| file.text.is_some())
+        {
             source.source_stream_unit_hint_kind = "width_bounded_text_record_batches".into();
             // Preserve text-source evidence; the generic constructor's binary
             // adapter annotation does not describe these typed text builders.
@@ -250,60 +299,30 @@ impl LocalColumnarSource {
         } else {
             shared_policy
         };
-        source.first_batch_profile = complete_first_batch_profile(self, schema.as_ref());
+        source.first_batch_profile = self
+            .files
+            .first()
+            .and_then(|file| file.held_profile(schema.as_ref()));
         source.ingest_executor_kind = "sequential_generation_held_local_dataset".into();
         Ok((source, reader))
     }
 }
 
-fn complete_first_batch_profile(
-    format: &LocalColumnarSource,
-    schema: &arrow_schema::Schema,
-) -> Option<crate::universal_format_io::first_batch_profile::FirstBatchProfile> {
-    if format.format == "parquet" {
-        format
-            .files
-            .first()
-            .and_then(|file| file.parquet.as_ref())
-            .map(|parquet| {
-                crate::universal_format_io::first_batch_profile::FirstBatchProfile::from_parquet_metadata(
-                    schema,
-                    Some(parquet.metadata().as_ref()),
-                )
-            })
-    } else {
-        format
-            .files
-            .first()
-            .and_then(|file| file.text.as_ref())
-            .and_then(|text| text.first_batch_profile().cloned())
-    }
-}
-
 fn complete_stream_plan(
     source: &LocalColumnarSource,
-    row_count_hint: Option<usize>,
-    owned_parquet: bool,
+    ceiling: usize,
 ) -> FlatColumnarStreamSourcePlan {
     // A native bulk writer retains one layout subtree per source batch.
     // Reuse its established product ceiling; the shared decoder still selects
     // actual batches from current headroom and observed costs. Ordinary queries
     // and public Arrow export retain their existing small ceiling.
     FlatColumnarStreamSourcePlan::product_batches(
-        if owned_parquet {
-            row_count_hint
-                .unwrap_or(crate::universal_format_io::PRODUCT_COLUMNAR_STREAM_RECORD_BATCH_ROWS)
-        } else {
-            super::batch_work::MAX_ROWS
-        },
+        ceiling,
         None,
         "complete_local_dataset_batches_unknown_before_read",
         source
             .preparation_dictionary_status
-            .unwrap_or(match source.format {
-                "csv" | "tsv" | "json" | "jsonl" => "text_typed_builders_no_source_dictionary",
-                _ => "provider_dictionary_layout_preserved_when_admitted",
-            }),
+            .unwrap_or("provider_dictionary_layout_preserved_when_admitted"),
     )
 }
 
@@ -360,7 +379,7 @@ impl Iterator for CompleteReader {
 struct PeekedOwnedBatchReader {
     schema: SchemaRef,
     first: Option<BatchResult>,
-    first_profile: Option<crate::universal_format_io::first_batch_profile::FirstBatchProfile>,
+    first_profile: Option<FirstBatchProfile>,
     inner: Box<dyn OwnedBatchReader + Send>,
 }
 
@@ -369,11 +388,7 @@ impl PeekedOwnedBatchReader {
         let schema = inner.schema();
         let first = inner.next();
         let first_profile = match &first {
-            Some(Ok(batch)) => Some(
-                crate::universal_format_io::first_batch_profile::FirstBatchProfile::from_record_batch(
-                    batch,
-                ),
-            ),
+            Some(Ok(batch)) => Some(FirstBatchProfile::from_record_batch(batch)),
             _ => None,
         };
         Self {
@@ -384,9 +399,7 @@ impl PeekedOwnedBatchReader {
         }
     }
 
-    fn take_profile(
-        &mut self,
-    ) -> Option<crate::universal_format_io::first_batch_profile::FirstBatchProfile> {
+    fn take_profile(&mut self) -> Option<FirstBatchProfile> {
         self.first_profile.take()
     }
 }

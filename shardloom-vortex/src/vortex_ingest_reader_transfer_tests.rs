@@ -262,6 +262,106 @@ fn complete_owned_parquet_ingest_preserves_transfer_and_complete_output() {
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
+fn complete_owned_preparation_admits_only_proved_decoder_allocations() {
+    use crate::universal_format_io::demanded::LocalColumnarSource;
+    use arrow_ipc::{
+        CompressionType,
+        writer::{FileWriter, IpcWriteOptions, StreamWriter},
+    };
+
+    let fixture = Fixture::new("complete-buffers");
+    let cancellation = CancellationToken::default();
+    let batch = input_batch();
+    for (name, format, leased) in [
+        ("stripes", "orc", true),
+        ("file", "arrow-ipc", true),
+        ("plain", "arrow-ipc", false),
+        ("stream", "arrow-ipc", false),
+    ] {
+        let path = fixture.0.join(name);
+        let file = fs::File::create(&path).unwrap();
+        let options = IpcWriteOptions::default()
+            .try_with_compression((name != "plain").then_some(CompressionType::ZSTD))
+            .unwrap();
+        match name {
+            "stripes" => {
+                let mut writer = orc_rust::ArrowWriterBuilder::new(file, batch.schema())
+                    .try_build()
+                    .unwrap();
+                writer.write(&batch).unwrap();
+                writer.close().unwrap();
+            }
+            "stream" => {
+                let mut writer =
+                    StreamWriter::try_new_with_options(file, &batch.schema(), options).unwrap();
+                writer.write(&batch).unwrap();
+                writer.finish().unwrap();
+            }
+            _ => {
+                let mut writer =
+                    FileWriter::try_new_with_options(file, &batch.schema(), options).unwrap();
+                writer.write(&batch).unwrap();
+                writer.finish().unwrap();
+            }
+        }
+        for (private, same_pool) in [(false, true), (true, false), (true, true)] {
+            let memory = LiveMemoryPool::new(64 << 20).unwrap();
+            let writer_memory = if same_pool {
+                memory.clone()
+            } else {
+                LiveMemoryPool::new(64 << 20).unwrap()
+            };
+            let local =
+                LocalColumnarSource::admit_complete(&path, format, false, &memory, &cancellation)
+                    .unwrap();
+            let input = if private {
+                local
+                    .complete_ingest_stream_with_parallelism(None, 2, &memory, &cancellation)
+                    .unwrap()
+            } else {
+                local
+                    .complete_stream(None, &memory, &cancellation)
+                    .unwrap()
+                    .into()
+            };
+            assert_eq!(
+                input.ingest_executor_kind,
+                "sequential_generation_held_local_dataset"
+            );
+            if private && format == "arrow-ipc" {
+                assert!(input.first_batch_profile.is_some());
+            }
+            let target = fixture
+                .0
+                .join(format!("{name}-{private}-{same_pool}.vortex"));
+            let report = write_flat_columnar_vortex_prepared_state_streaming(
+                VortexPreparedStateColumnarStreamWriteRequest::new(
+                    &target,
+                    input.with_prefetch(2, &cancellation).unwrap(),
+                    resources(2),
+                )
+                .shared_native_memory_pool(writer_memory.clone()),
+            )
+            .unwrap();
+            drop(local);
+            assert_eq!(report.row_count, 4096);
+            let moved = ownership(&report, "transferred_buffer_bytes");
+            let copied = ownership(&report, "copied_buffer_bytes");
+            assert_eq!(
+                moved > 0,
+                private && same_pool && leased,
+                "{name} private={private} same_pool={same_pool} moved={moved} copied={copied}"
+            );
+            assert!(moved + copied >= 4096 * 8);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+            assert_eq!(writer_memory.snapshot().reserved_bytes, 0);
+            check_complete_values(&target);
+        }
+    }
+}
+
 #[test]
 fn replacement_reader_with_parquet_metadata_cannot_claim_transfer() {
     let fixture = Fixture::new("replacement-reader");

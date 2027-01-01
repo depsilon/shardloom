@@ -38,6 +38,14 @@ impl ArrowOwnershipPolicy {
     pub(crate) const fn allows_zero_copy_transfer(self) -> bool {
         !matches!(self, Self::ValidatedCopy)
     }
+
+    fn leased_multiple(self) -> Option<std::num::NonZeroUsize> {
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
+        if let Self::Leased(proof) = self {
+            return Some(proof.allocation_multiple());
+        }
+        None
+    }
 }
 
 struct CopyObservation {
@@ -203,7 +211,14 @@ pub(crate) fn admit_batch_profiled(
     if !policy.allows_zero_copy_transfer() {
         return copy_batch_profiled(batch, allocator);
     }
-    admit_batch_observed(batch, allocator, CopyObservation::default())
+    admit_batch_observed(
+        batch,
+        allocator,
+        CopyObservation {
+            leased: policy.leased_multiple(),
+            ..CopyObservation::default()
+        },
+    )
 }
 
 /// Consume the query intake's validated physical descriptions without rebuilding
@@ -221,13 +236,7 @@ pub(crate) fn admit_batch_data_counted(
 ) -> Result<(RecordBatch, ArrowOwnershipCounts)> {
     let mut observation = CopyObservation {
         counts: ArrowOwnershipCounts::default(),
-        #[cfg(feature = "universal-format-io")]
-        leased: match policy {
-            ArrowOwnershipPolicy::Leased(proof) => Some(proof.allocation_multiple()),
-            _ => None,
-        },
-        #[cfg(not(feature = "universal-format-io"))]
-        leased: None,
+        leased: policy.leased_multiple(),
         held: None,
     };
     let columns = columns

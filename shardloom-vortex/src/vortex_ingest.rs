@@ -12383,6 +12383,15 @@ fn owned_record_batch_to_vortex_from_arrow_provider_profiled_with_memory(
     let rows = usize_to_u64(batch.num_rows())?;
     let started = Instant::now();
     let projected = project_record_batch_for_vortex(batch, source_shape);
+    // Only an unchanged projection into the same live pool can keep a
+    // decoder's per-allocation lease. No source-wide permission is inferred.
+    let ownership = native_memory.as_ref().map(|(memory, _)| {
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
+        if matches!(&projected, Ok((_, true))) {
+            return input.ownership(&memory.pool, memory.input_ownership);
+        }
+        memory.input_ownership
+    });
     let (batch, owner) = input.into_parts();
     drop(batch);
     timing.record(Stage::Projection, started.elapsed(), rows, 0, 0);
@@ -12406,7 +12415,7 @@ fn owned_record_batch_to_vortex_from_arrow_provider_profiled_with_memory(
         let (retained, ownership_counts) = arrow_ownership::admit_batch_profiled(
             projected,
             &crate::owned_buffers::ReservedHostAllocator::new(memory.pool.clone()),
-            memory.input_ownership,
+            ownership.unwrap_or_default(),
         )?;
         timing.record_ownership(ownership_started.elapsed(), rows, ownership_counts);
         let retained = nested::provider_batch(retained, Some(&memory.pool), &|| Ok(()))?;

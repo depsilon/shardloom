@@ -257,11 +257,11 @@ impl PreparedColumnarSource {
         &self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ReaderCost> {
+        use super::generic::HeldFacts;
         context.check_cancelled()?;
         if !self.has_bound_regions() || !context.memory().owns(&self.metadata) {
             return Err(failed("bound input changed its directory or memory owner"));
         }
-        use super::generic::HeldFacts;
         match self
             .source
             .files

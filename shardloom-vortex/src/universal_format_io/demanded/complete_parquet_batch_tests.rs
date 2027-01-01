@@ -60,6 +60,31 @@ fn check_values(batch: &RecordBatch, first: usize) {
 }
 
 #[test]
+fn complete_parquet_bulk_admission_preserves_the_large_product_ceiling() {
+    use crate::universal_format_io::{
+        PRODUCT_COLUMNAR_LARGE_STREAM_RECORD_BATCH_ROWS,
+        PRODUCT_COLUMNAR_LARGE_STREAM_ROW_THRESHOLD,
+    };
+    let fixture = Fixture::new();
+    let path = fixture.write("input.parquet", 0, 2);
+    let pool = LiveMemoryPool::new(16 << 20).unwrap();
+    let source = LocalColumnarSource::admit_complete(
+        &path,
+        "parquet",
+        false,
+        &pool,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    let binding = super::super::super::Preparation::bind(&source);
+    let ceiling = binding.bulk.unwrap()(Some(PRODUCT_COLUMNAR_LARGE_STREAM_ROW_THRESHOLD));
+    assert_eq!(
+        super::super::super::complete_stream_plan(&source, ceiling).stream_batch_size,
+        PRODUCT_COLUMNAR_LARGE_STREAM_RECORD_BATCH_ROWS
+    );
+}
+
+#[test]
 fn complete_parquet_bulk_geometry_preserves_values_order_and_arrow_export_boundary() {
     let fixture = Fixture::new();
     let input = bulk(&fixture);

@@ -607,9 +607,9 @@ impl ColumnarReader {
             if let Some(generic::Decoded {
                 batch: owned,
                 first,
-                ownership,
             }) = self.next_import(context)?
             {
+                let ownership = owned.ownership(context.memory(), crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader);
                 let (batch, owner) = owned.into_parts();
                 let source = ResidentMemorySource::from_local_arrow_with_ownership(
                     session, batch, context, ownership,

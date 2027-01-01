@@ -50,7 +50,8 @@ pub(crate) enum Objective {
     SeparateBytes,
 }
 
-const BITS: usize = 8192;
+const BUCKET_BITS: u32 = 13;
+const BITS: usize = 1 << BUCKET_BITS;
 
 /// One KiB on the stack. Collisions only weaken the bound. Nothing about
 /// source uniqueness, constraints or future populations follows from it.
@@ -69,8 +70,7 @@ impl Occupancy {
 
     fn bucket<T: Hash>(value: T) -> u16 {
         let [a, b, ..] = rustc_hash::FxBuildHasher.hash_one(value).to_le_bytes();
-        const MASK: u16 = (BITS - 1) as u16;
-        u16::from_le_bytes([a, b]) & MASK
+        u16::from_le_bytes([a, b]) & ((1 << BUCKET_BITS) - 1)
     }
 
     fn insert(&mut self, bucket: u16) {
