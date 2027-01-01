@@ -89,7 +89,9 @@ impl Aggregate<'_> {
             return Err(failed("direct decimal expression lost its scalar total"));
         };
         target.merge(&partial)?;
-        Self::record_delivery(rows, context)
+        #[cfg(feature = "native-plan-observation")]
+        Self::record_delivery(rows, context)?;
+        Ok(())
     }
 }
 
