@@ -80,6 +80,7 @@ impl<'a> Operand<'a> {
                 if valid.is_some_and(|mask| !mask.value(row)) {
                     return Ok(None);
                 }
+                observe_computation!(decimal_operand_loads += 1);
                 let value = match values {
                     Values::I8(buffer) => DecimalValue::I8(buffer[row]),
                     Values::I16(buffer) => DecimalValue::I16(buffer[row]),
@@ -198,10 +199,7 @@ pub(super) fn with_literal(
     )?;
     let typed = Operand::bind(&column, &array.dtype);
     let coefficient = Some(literal_value.value());
-    #[cfg(all(test, debug_assertions))]
-    crate::local_primitives::native_relational_observation::record(|counts| {
-        counts.expression_decimal_literal_rows += input.len() as u64;
-    });
+    observe_computation!(also_debug; expression_decimal_literal_rows += input.len() as u64);
     arithmetic
         .emit((lhs, rhs), &expression.dtype, input.len(), context, |row| {
             let value = match &typed {
@@ -262,11 +260,8 @@ fn bounded_product(
     rows: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    #[cfg(all(test, debug_assertions))]
-    crate::local_primitives::native_relational_observation::record(|counts| {
-        counts.expression_decimal_rows += rows as u64;
-        counts.expression_bounded_product_rows += rows as u64;
-    });
+    observe_computation!(expression_decimal_passes += 1);
+    observe_computation!(also_debug; expression_decimal_rows += rows as u64, expression_bounded_product_rows += rows as u64);
     result_batch::build_decimal(
         dtype,
         rows,
@@ -292,10 +287,8 @@ impl Arithmetic {
         context: &NativeExecutionContext<'_>,
         read: impl Fn(usize) -> Result<(Option<i128>, Option<i128>)>,
     ) -> Result<ArrayRef> {
-        #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.expression_decimal_rows += rows as u64;
-        });
+        observe_computation!(expression_decimal_passes += 1);
+        observe_computation!(also_debug; expression_decimal_rows += rows as u64);
         result_batch::build_decimal(
             dtype,
             rows,

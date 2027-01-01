@@ -19,7 +19,7 @@ import shardloom._native as native
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analytics")]
 
-from query_surface.evidence import no_fallback
+from query_surface.evidence import no_fallback, validate_computation
 from query_surface.overall_workload.answers import compare, encode
 
 CASES = tuple(f"q{i:02}" for i in range(1, 23))
@@ -216,6 +216,8 @@ def completed(fields, observed):
     if observed:
         counters["completed"] = json.loads(work[0])
         validate_completed(counters["completed"], evidence["contracts"])
+        validate_computation(counters["completed"]["computation"], int(fields["output_row_count"]),
+                             counters["relational_output_batches"])
     return counters
 
 

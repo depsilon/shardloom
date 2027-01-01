@@ -1896,6 +1896,8 @@ impl WorkerContextScope {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             file_evidence: Arc::default(),
         };
+        #[cfg(all(feature = "native-plan-observation", unix))]
+        let computation = crate::native_physical_observation::Scope::enter();
         let value = execute(&worker_context)?;
         worker_context.drain_io();
         worker_context.check_cancelled()?;
@@ -1933,10 +1935,14 @@ impl WorkerContextScope {
             capability_decisions,
             join_work,
             #[cfg(all(feature = "native-plan-observation", unix))]
-            physical_work: *worker_context
-                .physical_work
-                .lock()
-                .map_err(|_| resident_error("worker physical work evidence poisoned"))?,
+            physical_work: {
+                let mut work = *worker_context
+                    .physical_work
+                    .lock()
+                    .map_err(|_| resident_error("worker physical work evidence poisoned"))?;
+                computation.complete(&mut work);
+                work
+            },
             count_partial_work,
             dictionary_expression_work,
         };

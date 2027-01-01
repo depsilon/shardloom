@@ -116,6 +116,10 @@ impl Expression<'_> {
                 counts.aggregate_calculated_total_rows += rows;
             }
         });
+        #[cfg(feature = "native-plan-observation")]
+        if self.binary.is_some() {
+            observe_computation!(aggregate_calculated_total_rows += rows);
+        }
         Ok(Some(Fold {
             total,
             rows,

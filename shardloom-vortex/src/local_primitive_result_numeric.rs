@@ -114,6 +114,10 @@ fn build_typed<T: HostBufferElement>(
         .map(|buffer| finish_validity(buffer.freeze(), rows, allocator))
         .transpose()?
         .unwrap_or(Validity::NonNullable);
+    observe_computation!(
+        numeric_arrays_built += 1,
+        numeric_value_bytes_built += (rows * size_of::<T>()) as u64
+    );
     finish_column(dtype, rows, data.freeze(), validity, None, allocator)
 }
 
@@ -302,5 +306,6 @@ fn visit_validated<const COPY: bool>(
         .map(|buffer| finish_validity(buffer.freeze(), rows, allocator))
         .transpose()?
         .unwrap_or(Validity::NonNullable);
+    observe_computation!(numeric_copied_value_bytes += (valid.true_count() * stride) as u64);
     finish_column(dtype, rows, data.freeze(), validity, None, allocator).map(Some)
 }

@@ -129,7 +129,7 @@ impl<T: Copy> DensePages<T> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-plan-observation"))]
     pub(super) fn reserved_bytes(&self) -> u64 {
         self.metadata.bytes()
             + self

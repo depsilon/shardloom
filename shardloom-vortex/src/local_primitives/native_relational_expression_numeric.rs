@@ -48,10 +48,7 @@ pub(super) fn binary(
             Ok(None)
         };
     }
-    #[cfg(all(test, debug_assertions))]
-    super::super::native_relational_observation::record(|counts| {
-        counts.expression_numeric_binary_batches += 1;
-    });
+    observe_computation!(also_debug; expression_numeric_binary_batches += 1);
     let allocator = context.native_session().host_allocator();
     macro_rules! build {
         ($native:ty, $calculate:expr, $validate:expr) => {{
@@ -64,10 +61,7 @@ pub(super) fn binary(
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                #[cfg(all(test, debug_assertions))]
-                super::super::native_relational_observation::record(|counts| {
-                    counts.expression_numeric_binary_rows += 1;
-                });
+                observe_computation!(also_debug; expression_numeric_binary_rows += 1);
                 let (left_present, right_present) = if all_valid {
                     (true, true)
                 } else {
@@ -123,10 +117,7 @@ fn mixed_integer_binary(
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    #[cfg(all(test, debug_assertions))]
-    super::super::native_relational_observation::record(|counts| {
-        counts.expression_numeric_binary_batches += 1;
-    });
+    observe_computation!(also_debug; expression_numeric_binary_batches += 1);
     let allocator = context.native_session().host_allocator();
     let all_valid = left.all_valid() && right.all_valid();
     let output = match_each_integer_ptype!(left.ptype(), |L| {
@@ -137,10 +128,7 @@ fn mixed_integer_binary(
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                #[cfg(all(test, debug_assertions))]
-                super::super::native_relational_observation::record(|counts| {
-                    counts.expression_numeric_binary_rows += 1;
-                });
+                observe_computation!(also_debug; expression_numeric_binary_rows += 1);
                 if all_valid || (left.validity().value(row) && right.validity().value(row)) {
                     integer_binary(
                         i128::from(left_values[row]),

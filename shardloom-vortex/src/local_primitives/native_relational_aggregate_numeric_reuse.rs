@@ -134,11 +134,7 @@ pub(super) fn copy_completed(
 }
 
 pub(super) fn record_copy(rows: usize, context: &NativeExecutionContext<'_>) -> Result<()> {
-    #[cfg(all(test, debug_assertions))]
-    super::super::native_relational_observation::record(|counts| {
-        counts.aggregate_numeric_state_reuses += 1;
-        counts.aggregate_numeric_reused_rows += rows as u64;
-    });
+    observe_computation!(also_debug; aggregate_numeric_state_reuses += 1, aggregate_numeric_reused_rows += rows as u64);
     #[cfg(not(all(test, debug_assertions)))]
     let _ = rows;
     context.check_cancelled()

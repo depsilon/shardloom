@@ -32,6 +32,9 @@ mod batch_input_tests;
 mod bulk_writer_tests;
 #[path = "local_primitive_relational_compact_index_cost_tests.rs"]
 mod compact_index_cost_tests;
+#[cfg(feature = "native-plan-observation")]
+#[path = "local_primitive_relational_computation_tests.rs"]
+mod computation_tests;
 #[path = "local_primitive_relational_correlated_tests.rs"]
 mod correlated_tests;
 #[path = "local_primitive_relational_deep_traversal_tests.rs"]

@@ -23,6 +23,22 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, shared computation controls 5A
+
+The [control record](../benchmarks/evidence/shared-computation-2027-01-01/README.md)
+identifies six boundaries and the first measured differences on Q01, Q03,
+Q12 and Q17. The installed diagnostic wheel passed 392 independent checks.
+Its request-local counters include completed workers. The 30 held controls
+checked the same frozen aggregate across five generated inputs with
+different boundaries, ownership and grants. Direct joined positions remain
+borrowed within the checked frame. They cannot enter an array replay
+without changing the operation.
+
+The [phase plan](phased-execution-plan.md#series-5--universal-execution-efficiency)
+owns the complete 5B–5H scope. Counts determine the investigation order.
+No timing, profiling, performance retention or public support decision
+accompanies this change. G223 and G246 keep their existing dispositions.
+
 ### January 1, 2027 — item 20, integrated parity 4E
 
 The [decision record](universal-physical-execution-parity-2027-01-01.md#4e-integrated-decision)

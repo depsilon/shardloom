@@ -1922,6 +1922,8 @@ impl PreparedVortexRelational {
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
         complete: impl FnOnce(u64, u64) -> Result<T>,
     ) -> Result<(ExecutedVortexRelational, T)> {
+        #[cfg(feature = "native-plan-observation")]
+        let computation = crate::native_physical_observation::Scope::enter();
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         self.validate_preparation_sources(context.cancellation())?;
         let metadata_bytes = Self::EXECUTION_METADATA_BASE
@@ -2102,6 +2104,11 @@ impl PreparedVortexRelational {
         {
             let mut completed = crate::native_physical_observation::Work::default();
             context.observe_physical(|work| completed = *work)?;
+            crate::native_physical_observation::record(|work| {
+                work.publication_batches = batches;
+                work.publication_rows = rows;
+            });
+            computation.complete(&mut completed);
             let proof = &mut certificate.source_pushdown_report.proof_basis;
             proof.push_str(" native_completed_v1=");
             proof.push_str(&serde_json::to_string(&completed).map_err(super::vortex_error)?);

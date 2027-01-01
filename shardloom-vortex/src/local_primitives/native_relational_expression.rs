@@ -656,10 +656,7 @@ impl Expression {
         let result = completed
             .get(index)
             .ok_or_else(|| failed("prepared expression reuse precedes its output"))?;
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| {
-            counts.expression_output_reuses += 1;
-        });
+        observe_computation!(also_debug; expression_output_reuses += 1);
         self.checked_result(result.clone(), rows, context)
     }
 
@@ -696,6 +693,10 @@ impl Expression {
                 "scalar expression changed its bound schema or row count",
             ));
         }
+        observe_computation!(
+            expression_results += 1,
+            expression_result_rows += rows as u64
+        );
         Ok(result)
     }
 

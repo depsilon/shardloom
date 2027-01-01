@@ -204,15 +204,16 @@ impl Aggregate<'_> {
         let ordinals = match &mut self.groups {
             Some(groups) => {
                 let rows = groups.intern_rows(input, context, batch_rows)?;
-                #[cfg(all(test, debug_assertions))]
-                crate::local_primitives::native_relational_observation::record(|counts| {
-                    counts.matched_group_ordinal_rows += rows.values.len() as u64;
-                });
+                observe_computation!(also_debug; matched_group_ordinal_rows += rows.values.len() as u64);
                 GroupOrdinals::Grouped(rows)
             }
             None => GroupOrdinals::Scalar(input.len()),
         };
         self.reserve_states_dtype(dtype, context)?;
+        observe_computation!(
+            match_frame_batches += 1,
+            match_frame_rows += input.len() as u64
+        );
         Ok(ordinals)
     }
 

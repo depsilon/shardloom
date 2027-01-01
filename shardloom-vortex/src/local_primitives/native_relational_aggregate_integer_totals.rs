@@ -55,10 +55,7 @@ impl State {
         rows: Option<&[usize]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.aggregate_integer_total_rows += rows.map_or(owner.len(), <[usize]>::len) as u64;
-        });
+        observe_computation!(also_debug; aggregate_integer_total_rows += rows.map_or(owner.len(), <[usize]>::len) as u64);
         if let Some(rows) = rows {
             // Keep the checked owner's index and cancellation order, including
             // the exact prefix before a bad coordinate or cancellation.
