@@ -45,6 +45,7 @@ counters!(Computation {
     aggregate_value_preparations,
     aggregate_column_reuses,
     aggregate_inputs_retained,
+    aggregate_integer_segments,
     aggregate_input_credit_declines,
     aggregate_numeric_bound_batches,
     aggregate_numeric_bound_rows,
