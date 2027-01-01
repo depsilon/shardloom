@@ -167,23 +167,19 @@ impl PreparedCompatibilityExport {
         rows: &mut u64,
         after_batch: &mut impl FnMut(u64) -> Result<()>,
     ) -> Result<()> {
-        let nested_values = validated
-            .dtype()
-            .as_struct_fields_opt()
-            .is_some_and(|fields| {
-                fields
-                    .fields()
-                    .any(|dtype| super::super::native_payload::is_nested(&dtype))
-            });
         let window = sizing::ConversionWindow::new(self, writer, validated.len(), execution)?;
-        let mut width = validated_bytes.div_ceil(validated.len() as u64).max(1);
+        let source_width = validated_bytes.div_ceil(validated.len() as u64).max(1);
         let mut start = 0;
         while start < validated.len() {
             self.limits.check()?;
             execution.check_cancelled()?;
+            // A partial conversion pays per-array headers even for one row.
+            // Its measured width bounds pre-write splits of this interval only.
+            // Carry the adaptive row target, not that fixed cost per future row.
+            let mut width = source_width;
             let maximum = self.limits.batch_rows.min(validated.len() - start);
             let mut selected = if self.limits.streaming {
-                Some(window.select(writer, work, owner.bytes(), maximum, width, execution)?)
+                Some(window.select(writer, work, owner, maximum, width, execution)?)
             } else {
                 None
             };
@@ -203,7 +199,7 @@ impl PreparedCompatibilityExport {
                     // List views can retain the entire producer child domain.
                     // Compact selected values before Arrow conversion, without
                     // changing logical types, validity or lazy value policy.
-                    let subset = if nested_values {
+                    let subset = if window.nested_values {
                         super::super::native_payload::detach_with_policy(
                             &subset,
                             super::super::native_payload::CopyPolicy::PreserveUnobserved,
@@ -226,14 +222,8 @@ impl PreparedCompatibilityExport {
                     // The measured pre-write failure narrows the next finite
                     // candidate set. No write or callback has occurred.
                     drop((canonical, subset_metadata));
-                    let shape = window.select(
-                        writer,
-                        work,
-                        owner.bytes(),
-                        count.div_ceil(2),
-                        width,
-                        execution,
-                    )?;
+                    let shape =
+                        window.select(writer, work, owner, count.div_ceil(2), width, execution)?;
                     count = usize::try_from(shape.units()).map_err(vortex_error)?;
                     selected = Some(shape);
                     add(&mut work.conversion_splits, 1)?;
@@ -256,8 +246,9 @@ impl PreparedCompatibilityExport {
                 };
                 let conversion_bytes = view_target.as_ref().map_or(expanded, |(_, bytes)| *bytes);
                 if writer.buffered_input_bytes > 0
-                    && writer.buffered_input_bytes.saturating_add(conversion_bytes)
-                        > writer.target_bytes
+                    && writer.buffered_input_bytes.saturating_add(
+                        writer.group_bytes(conversion_bytes, self.schema.fields().len())?,
+                    ) > writer.target_bytes
                 {
                     writer.flush(work, false)?;
                 }
@@ -281,14 +272,8 @@ impl PreparedCompatibilityExport {
                 if self.limits.streaming && admitted > capacity && count > 1 {
                     width = width.max(conversion_bytes.div_ceil(count as u64));
                     drop((canonical, view_target, subset_metadata));
-                    let shape = window.select(
-                        writer,
-                        work,
-                        owner.bytes(),
-                        count.div_ceil(2),
-                        width,
-                        execution,
-                    )?;
+                    let shape =
+                        window.select(writer, work, owner, count.div_ceil(2), width, execution)?;
                     count = usize::try_from(shape.units()).map_err(vortex_error)?;
                     selected = Some(shape);
                     add(&mut work.conversion_splits, 1)?;
@@ -332,7 +317,7 @@ impl PreparedCompatibilityExport {
                 if count == 1 && actual > self.limits.arrow_batch_bytes {
                     add(&mut work.large_value_batches, 1)?;
                 }
-                writer.write(&batch, conversion_bytes, work)?;
+                writer.write(&batch, conversion_bytes, owner.bytes(), work)?;
                 if let Some(shape) = selected {
                     writer.sizing.complete(shape, None);
                     execution.record_adaptive_work(
@@ -344,8 +329,10 @@ impl PreparedCompatibilityExport {
                 add(rows, usize_to_u64(count)?)?;
                 after_batch(*rows)?;
                 start += count;
-                width = width.max(conversion_bytes.div_ceil(count as u64));
                 break;
+            }
+            if self.limits.streaming {
+                writer.finish_conversion(owner, work)?;
             }
         }
         Ok(())

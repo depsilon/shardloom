@@ -1760,14 +1760,16 @@ the same generation for the winning groups. The
 [ranked source](../../shardloom-vortex/src/universal_format_io/demanded/ranked.rs)
 binds the two projections' physical roots once per file. It considers the
 largest possible payload groups, including key rereads, before admission.
-When a winner can occur in every group, the same ranking operator can
-instead retain the ordered keys and request disjoint payload columns at
-exact positions. This requires an unfiltered projection of plain integer
+[Series 4C](universal-physical-execution-parity-2027-01-01.md#4c-access-cost-and-commitment)
+checks sparse positions before whole groups regardless of prefix length.
+It requires reusable keys, an unfiltered projection of ordinary integer
 leaves, a source with exact row selection, at most one winner per 64
 source rows on average, and at least a halving of projected field rows
-at the decoder boundary. Each physical chunk is requested at most once.
-Page decoding and compressed transfers may still cover the whole chunk.
-The ordinary scan remains available when neither proof holds.
+at the decoder boundary. Disjoint Parquet columns request each physical
+chunk at most once. Page decoding and compressed transfers may still
+cover the whole chunk. Where separate streams share framing, the engine
+also requires a strict worst-case saving including repeated footers.
+When neither proof holds, the original scan handles the demand.
 
 When the key reader closes, the [same source owner](../../shardloom-vortex/src/local_primitive_relational_batch_ranked.rs)
 compacts its group list to the strictly increasing winners. Full-group

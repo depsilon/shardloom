@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -84,7 +85,7 @@ def _fixture_rows():
     return sales, orders, accounts
 
 
-def _expected_rows(sales, orders, accounts):
+def _expected_rows(sales, orders, accounts, reduce=sum):
     order_by_id = {row["order_id"]: row for row in orders}
     account_by_id = {row["account_id"]: row for row in accounts}
     totals = {}
@@ -98,11 +99,11 @@ def _expected_rows(sales, orders, accounts):
                 or order["order_date"] >= _CUTOFF or line["ship_date"] <= _CUTOFF):
             continue
         key = (order["order_id"], order["order_date"], order["priority"])
-        totals[key] = totals.get(key, Decimal(0)) + line["price"] * (Decimal("1.0000") - line["discount"])
+        totals.setdefault(key, []).append(line["price"] * (Decimal("1.0000") - line["discount"]))
         survivors += 1
     rows = [
         {"order_id": order_id, "order_date": order_date, "priority": priority,
-         "revenue": revenue}
+         "revenue": reduce(revenue)}
         for (order_id, order_date, priority), revenue in totals.items()
     ]
     rows.sort(key=lambda row: (-row["revenue"], row["order_date"], row["order_id"]))
@@ -116,6 +117,8 @@ class NativeCarriedKeyBindingTests(NativeSourceCase):
 
         sales, orders, accounts = _fixture_rows()
         expected, survivor_rows, group_count = _expected_rows(sales, orders, accounts)
+        maxima, _, _ = _expected_rows(sales, orders, accounts, max)
+        self.assertNotEqual(expected, maxima)
         self.assertEqual(survivor_rows, 48)
         self.assertEqual(group_count, 16)
         self.assertEqual(len(expected), 10)
@@ -215,10 +218,30 @@ class NativeCarriedKeyBindingTests(NativeSourceCase):
                     self.assertGreater(direct["source_batches_direct"], 0)
                     self.assertEqual(direct["source_batches_declined"], 0)
                     self.assertGreaterEqual(direct["match_rows"], survivor_rows)
+                    if os.environ.get("SHARDLOOM_REQUIRE_PLAN_OBSERVATION") == "1":
+                        self.assertTrue(evidence)
                     if evidence:
                         self.assertEqual(len(evidence), 1)
                         self.assertGreater(evidence[0]["projected"]["admitted"], 0)
                         self.assertEqual(evidence[0]["counts"]["ordinary_join_rows"], 0)
+
+                    # Only the measure changes. The projected decimal sum/average
+                    # consumer cannot certify an extremum over the same matches.
+                    other = context.sql(query.replace("SUM(", "MAX("), relations=relations).collect(
+                        reuse=False, check=True,
+                    )
+                    self.assertEqual(other.native_io_certificate_status, "certified")
+                    self.assertFalse(other.fallback_attempted or other.external_engine_invoked)
+                    self.assertEqual(other.to_arrow().to_pylist(), maxima)
+                    if evidence:
+                        other_proof = other.envelope.field("local_primitive_native_io_pushdown_proof_basis")
+                        completed = [json.loads(part.split("=", 1)[1]) for part in other_proof.split()
+                                     if part.startswith("native_completed_v1=")]
+                        self.assertEqual(len(completed), 1)
+                        projected = completed[0]["projected"]
+                        self.assertGreater(projected["measure"], 0)
+                        self.assertEqual(projected["admitted"], 0)
+                        self.assertEqual(completed[0]["counts"]["ordinary_join_rows"], survivor_rows)
 
 
 if __name__ == "__main__":

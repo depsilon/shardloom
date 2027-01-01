@@ -835,6 +835,80 @@ a changed generation fails the committed operation. No shared policy
 inspects a source name, and no additional scheduler or output queue is
 required.
 
+### 4C access, cost and commitment
+
+The engine now tries the strongest proved operation before whole-region
+retrieval, even when the winning prefix is shorter than the number of
+regions. On a 2,048-row Rust fixture the group reader previously delivered
+512 payload rows for three selected positions. The
+[ranked comparison](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+records the same distinction on the installed binding under independent
+sessions. Parquet can read disjoint chunks. IPC messages require their
+own directory and still supply whole payload batches. ORC integer roots
+can supply exact positions within a stripe only if paying for complete
+projected streams, including repeated framing, still saves bytes.
+Unpriced roots, unreadable coordinates and unsupported validation domains
+have no such permission. A declined optimization leaves the original
+native demand available. Once opened, malformed input, changed identity
+or cancellation terminates the request.
+
+The [independent message provider](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/message_projection.rs)
+supplies a test-only physical operation, from binding through opening,
+charged key windows, payload composition, generation validation and
+certification. The ordinary IPC provider still declines staged filtering.
+The same physical bytes can therefore exercise either evidence set without
+a new relational implementation. No diagnostic observation can grant
+production access.
+
+### 4D scan and lifecycle review
+
+Vortex 0.97.0 [RepeatedScan](../../vendor/vortex-layout/src/scan/repeated_scan.rs)
+already prepares once and returns a task for each admitted split. A completed
+task can return no array. ShardLoom's relational scanner owns the requested
+range, actual expression binding, live worker grant and delivery. The file
+contract counts provider invocations and delivered rows. It cannot establish
+the number of bounded tasks per invocation. Collect those facts at the
+existing request and worker completion boundaries in the observation build,
+then reconcile both counts with the independent contract. Keep page requests,
+returned arrays, compared operands and physical storage reads separate.
+Report the maximum underlying child extent visible through a returned array.
+An upstream decoder's unexposed intermediate buffers remain unknown.
+
+#### Credited writer handoff
+
+The [writer control](../../shardloom-vortex/src/local_primitive_columnar_compat_design_tests.rs)
+first failed on the sixth producer batch with 16,385 nested rows and
+2,621,440 bytes. The prior conversion still held its peak reservation. A
+second trace showed that a short slice could inflate the width estimate
+from 83 to 984 bytes per row. The next conversion charged the prior
+slice's fixed headers again. Extra small groups consumed footer credit.
+
+Upstream Vortex already slices struct children with their validity. The
+[native conversion](../../shardloom-vortex/src/native_arrow_preparation.rs)
+charges a fixed header per array. Keep the full current conversion, both
+schemas when a nested slice requires a compact copy, and the live native
+values charged together. Narrow the width estimate only for the current
+pre-write split. Keep completed adaptive row feedback.
+
+The pinned [Parquet writer](../../vendor/parquet/src/arrow/arrow_writer/mod.rs)
+writes leaves synchronously and consumes its in-progress group on flush.
+Carry one set of top-level headers per group plus all value, validity,
+nested and view bytes. After each conversion drops, return only excess
+credit above the fixed encoder, outstanding group and actual footer
+inventory. Reconcile provider observations against the current reservation.
+Keep the peak separately for reporting. Other codecs retain their
+conservative envelopes. No input or completed write is retried.
+
+The original grant now completes. For all 15 populations in §15 the
+three deliveries (whole prefix, fragmented prefix and replay) agree under
+full, partial and denied interner grants. Each of the 135 files is reopened.
+Check schema, every group's dictionary and byte-split choices, decimal
+coefficients, nested values, booleans, order, NULLs and final credit.
+The independent [carried-key fixture](../../python/tests/test_native_carried_key_binding.py)
+also substitutes MAX for SUM. All four readers report the measure refusal,
+then account for the 48 ordinary grouping rows. Both results are computed
+independently from the input lines.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

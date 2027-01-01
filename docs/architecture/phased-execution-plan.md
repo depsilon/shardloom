@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 continues with Series 4C after the Series 4A and 4B checks.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 continues with Series 4D after the Series 4A–4C checks.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and complete [Series 4C–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and complete [Series 4D–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -330,16 +330,18 @@ distinguishes access, validation, shape and selectivity across 22 analytical con
 
 ###### 4C — portable reader operations (§§10–11)
 
-- [ ] Bind physical access separately from semantic demand and shared decisions.
-- [ ] Remove indirect format assumptions from common capability selection.
-- [ ] Prove independent-provider inheritance from physical preparation through certification.
-- [ ] Implement eligible region retrieval with conservative full physical cost comparison.
-- [ ] Extend ORC ranking where stripe projection, cost and validation are proved.
-- [ ] Verify IPC directories, messages, dictionaries and stream refusal.
-- [ ] Preserve exact-position requirements, key reuse, ordering and tie restoration.
-- [ ] Verify generation changes, ownership, cancellation and recovery across phases.
+- [x] Bind physical access separately from semantic demand and shared decisions.
+- [x] Remove indirect format assumptions from common capability selection.
+- [x] Prove independent-provider inheritance from physical preparation through certification.
+- [x] Implement eligible region retrieval with conservative full physical cost comparison.
+- [x] Extend ORC ranking where stripe projection, cost and validation are proved.
+- [x] Verify IPC directories, messages, dictionaries and stream refusal.
+- [x] Preserve exact-position requirements, key reuse, ordering and tie restoration.
+- [x] Verify generation changes, ownership, cancellation and recovery across phases.
 
-Exit when a new physical implementation inherits a complete shared operation without relational changes.
+The [ranked and projected controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+distinguish complete-region retrieval, exact positions and the independent
+test adapter. A corrupt run in a winning stripe prevents completion.
 
 ###### 4D — complete execution lifecycle (§§13–16)
 

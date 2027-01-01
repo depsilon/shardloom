@@ -3,7 +3,7 @@
 use super::{CompatibilityWork, PreparedCompatibilityExport, Result, Writer, error, usize_to_u64};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_exec::adaptive_work::{WorkCost, WorkDecision, WorkLimits, WorkShape};
-use shardloom_exec::live_memory::LiveMemorySnapshot;
+use shardloom_exec::live_memory::{LiveMemorySnapshot, MemoryLease};
 
 const OWNER: &str = "compatibility_writer";
 
@@ -51,7 +51,8 @@ pub(super) struct ConversionWindow<'a> {
     initial: u64,
     overhead: u64,
     source_rows: usize,
-    schema_bytes: u64,
+    pub(super) nested_values: bool,
+    subset_schema_bytes: u64,
     gather_scratch: u64,
 }
 
@@ -62,12 +63,25 @@ impl<'a> ConversionWindow<'a> {
         source_rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
+        let dtype = &export.plan.dtype;
+        let nested_values = dtype.as_struct_fields_opt().is_some_and(|fields| {
+            fields
+                .fields()
+                .any(|dtype| crate::local_primitives::native_payload::is_nested(&dtype))
+        });
+        // A sliced facade keeps its schema until Arrow conversion completes.
+        // A compact nested copy concurrently owns another schema lease.
+        let schema = crate::native_payload_schema::schema_bytes(dtype, context)?;
+        let subset_schema_bytes = schema
+            .checked_mul(1 + u64::from(nested_values))
+            .ok_or_else(|| error("conversion schema estimate overflow"))?;
         Ok(Self {
             export,
             initial: writer.initial,
             overhead: writer.overhead,
             source_rows,
-            schema_bytes: crate::native_payload_schema::schema_bytes(&export.plan.dtype, context)?,
+            nested_values,
+            subset_schema_bytes,
             gather_scratch: crate::local_primitives::native_payload::gather_scratch_per_row(
                 &export.plan.dtype,
                 context.memory(),
@@ -84,7 +98,7 @@ impl<'a> ConversionWindow<'a> {
         &self,
         writer: &mut Writer<'_>,
         work: &mut CompatibilityWork,
-        prepaid: u64,
+        owner: &mut MemoryLease,
         maximum: usize,
         width: u64,
         context: &NativeExecutionContext<'_>,
@@ -93,7 +107,7 @@ impl<'a> ConversionWindow<'a> {
         let mut decision = self.decide(
             writer,
             work.arrow_batches,
-            prepaid,
+            owner.bytes(),
             maximum,
             width,
             context.memory().snapshot(),
@@ -103,7 +117,7 @@ impl<'a> ConversionWindow<'a> {
             decision = self.decide(
                 writer,
                 work.arrow_batches,
-                prepaid,
+                owner.bytes(),
                 maximum,
                 width,
                 context.memory().snapshot(),
@@ -113,10 +127,13 @@ impl<'a> ConversionWindow<'a> {
             // Flushing completes existing admitted state once. Selection never
             // retries a write, input producer or application callback.
             writer.flush(work, true)?;
+            // The next subset needs independent allocator headroom even when
+            // its writer envelope was prepaid by the just-completed group.
+            writer.release_completed_group(owner)?;
             decision = self.decide(
                 writer,
                 work.arrow_batches,
-                prepaid,
+                owner.bytes(),
                 maximum,
                 width,
                 context.memory().snapshot(),
@@ -180,7 +197,7 @@ impl<'a> ConversionWindow<'a> {
             (0, 1)
         } else {
             (
-                self.schema_bytes
+                self.subset_schema_bytes
                     .checked_add(4096)
                     .ok_or_else(|| error("conversion schema estimate overflow"))?,
                 width

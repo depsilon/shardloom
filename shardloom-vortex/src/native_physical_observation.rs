@@ -31,6 +31,56 @@ macro_rules! counters {
     };
 }
 
+// A task can return no array. A predicate attached to a task does not
+// establish that every row was compared. Only the comparison provider
+// counts actual encoded dispatches.
+counters!(FileScan {
+    preparations,
+    projection_bindings,
+    projection_reuses,
+    predicate_bindings,
+    predicate_reuses,
+    executions,
+    predicate_pages,
+    empty_pages,
+    requested_rows,
+    delivered_rows,
+});
+
+impl FileScan {
+    pub(crate) fn bound(
+        &mut self,
+        expressions: &crate::local_primitives::BoundScanExpressions,
+        prepared: bool,
+        narrowed: bool,
+    ) {
+        if expressions.projection.is_some() {
+            let count = if prepared {
+                &mut self.projection_reuses
+            } else {
+                &mut self.projection_bindings
+            };
+            *count = count.saturating_add(1);
+        }
+        if expressions.filter.is_some() {
+            let count = if prepared && !narrowed {
+                &mut self.predicate_reuses
+            } else {
+                &mut self.predicate_bindings
+            };
+            *count = count.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn page(&mut self, rows: u64, predicate: bool, delivered: u64) {
+        self.executions = self.executions.saturating_add(1);
+        self.predicate_pages = self.predicate_pages.saturating_add(u64::from(predicate));
+        self.empty_pages = self.empty_pages.saturating_add(u64::from(delivered == 0));
+        self.requested_rows = self.requested_rows.saturating_add(rows);
+        self.delivered_rows = self.delivered_rows.saturating_add(delivered);
+    }
+}
+
 counters!(Projected {
     considered,
     admitted,
@@ -180,6 +230,8 @@ impl Layout {
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub(crate) struct Work {
+    pub(crate) file_scan: FileScan,
+    pub(crate) scan_output: Layout,
     pub(crate) projected: Projected,
     pub(crate) probes: Probe,
     pub(crate) counts: Counts,
@@ -193,6 +245,8 @@ pub(crate) struct Work {
 
 impl Work {
     pub(crate) fn merge(&mut self, delta: Self) {
+        self.file_scan.merge(delta.file_scan);
+        self.scan_output.merge(delta.scan_output);
         self.projected.merge(delta.projected);
         self.probes.merge(delta.probes);
         self.counts.merge(delta.counts);
@@ -203,6 +257,11 @@ impl Work {
         self.unbound.merge(delta.unbound);
         self.fact_group.merge(delta.fact_group);
         self.reduced.merge(delta.reduced);
+    }
+
+    pub(crate) fn scan(&mut self, pages: FileScan, output: Layout) {
+        self.file_scan.merge(pages);
+        self.scan_output.merge(output);
     }
 
     pub(crate) fn ordinary(&mut self, rows: usize) {

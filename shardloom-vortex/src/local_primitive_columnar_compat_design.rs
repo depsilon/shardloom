@@ -310,6 +310,54 @@ fn encoders(
 }
 
 impl Writer<'_> {
+    /// `ArrowWriter` consumes each batch synchronously. Keep one
+    /// set of top-level headers in the group envelope. Charge all value,
+    /// bitmap, nested and view storage and the full incoming conversion.
+    pub(super) fn group_bytes(&self, conversion: u64, fields: usize) -> Result<u64> {
+        if self.buffered_input_bytes == 0 || !matches!(self.codec, CodecWriter::Parquet { .. }) {
+            return Ok(conversion);
+        }
+        let headers = usize_to_u64(fields)?
+            .checked_mul(super::nested::ARRAY_HEADER_BYTES)
+            .ok_or_else(|| error("Arrow header size overflow"))?;
+        conversion
+            .checked_sub(headers)
+            .ok_or_else(|| error("missing Arrow header allowance"))
+    }
+
+    /// The next native batch needs credit before conversion sizing runs
+    /// again. Flushing Parquet consumes the in-progress
+    /// group. Keep its footer and all fixed encoder credit, and any unfinished
+    /// group, after the conversion owners have gone out of scope. Other codecs
+    /// can retain scratch across file units and keep their existing envelope.
+    pub(super) fn finish_conversion(
+        &mut self,
+        owner: &mut MemoryLease,
+        work: &mut CompatibilityWork,
+    ) -> Result<()> {
+        if !matches!(self.codec, CodecWriter::Parquet { .. }) {
+            return Ok(());
+        }
+        if self.buffered_input_bytes >= self.target_bytes {
+            self.flush(work, false)?;
+        }
+        self.release_completed_group(owner)
+    }
+
+    pub(super) fn release_completed_group(&self, owner: &mut MemoryLease) -> Result<()> {
+        let CodecWriter::Parquet { leaves, .. } = &self.codec else {
+            return Ok(());
+        };
+        let footer = super::CompatibilityLimits::metadata_for_batches(*leaves, self.units(0)?)?;
+        let live =
+            super::sizing::required_bytes(self.buffered_input_bytes, 0, footer, self.overhead)?
+                .max(self.initial);
+        if live < owner.bytes() {
+            owner.resize(live)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn defer_prefix(
         &mut self,
         export: &PreparedCompatibilityExport,

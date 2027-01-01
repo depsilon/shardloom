@@ -560,6 +560,7 @@ impl<'a> Writer<'a> {
         &mut self,
         batch: &RecordBatch,
         bytes: u64,
+        reserved: u64,
         work: &mut CompatibilityWork,
     ) -> Result<()> {
         let retains = matches!(
@@ -579,7 +580,7 @@ impl<'a> Writer<'a> {
                 let retained = usize_to_u64(writer.memory_size())?;
                 work.max_observed_orc_in_progress_bytes =
                     work.max_observed_orc_in_progress_bytes.max(retained);
-                if retained > work.writer_reserved_bytes {
+                if retained > reserved {
                     return Err(error(
                         "ORC observed state exceeded the pre-admitted writer envelope",
                     ));
@@ -590,7 +591,7 @@ impl<'a> Writer<'a> {
                 let retained = usize_to_u64(writer.memory_size())?;
                 work.max_observed_parquet_in_progress_bytes =
                     work.max_observed_parquet_in_progress_bytes.max(retained);
-                if retained > work.writer_reserved_bytes {
+                if retained > reserved {
                     return Err(error(
                         "Parquet observed state exceeded the pre-admitted writer envelope",
                     ));
@@ -598,7 +599,8 @@ impl<'a> Writer<'a> {
             }
         }
         if retains {
-            add(&mut self.buffered_input_bytes, bytes)?;
+            let retained = self.group_bytes(bytes, batch.num_columns())?;
+            add(&mut self.buffered_input_bytes, retained)?;
             let empty = match &self.codec {
                 CodecWriter::Parquet { writer, .. } => writer.in_progress_rows() == 0,
                 CodecWriter::Orc(writer) => writer.in_progress_rows() == 0,

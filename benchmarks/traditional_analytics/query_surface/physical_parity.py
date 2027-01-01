@@ -109,7 +109,22 @@ def verify(files):
                     "input generation differs from independent verification")
 
 
-def validate_completed(work):
+def validate_completed(work, contracts):
+    # Reconcile completed tasks from every worker against the file owner's
+    # independently certified invocations and deliveries.
+    scans = [row for row in contracts if row["route"] == "relational_scan"]
+    pages = work["file_scan"]
+    require(pages["preparations"] == sum(row["provider_scan_invocations"] for row in scans),
+            "native scan preparations differ from completed providers")
+    require(pages["delivered_rows"] == sum(row["delivered_rows"] for row in scans),
+            "native page deliveries differ from file contracts")
+    require(pages["empty_pages"] <= pages["executions"]
+            and pages["predicate_pages"] <= pages["executions"]
+            and pages["delivered_rows"] <= pages["requested_rows"],
+            "inconsistent native page populations")
+    for kind in ("projection", "predicate"):
+        require(pages[kind + "_bindings"] + pages[kind + "_reuses"]
+                <= sum(row["invocations"] for row in scans), "repeated execution binding")
     projected = work["projected"]
     accounted = sum(projected[outcome] for outcome in (
         "admitted", "measure", "source", "origins", "frames", "shape", "restricted",
@@ -129,7 +144,7 @@ def validate_completed(work):
             "integer coverage exceeds the bound population")
     require(values["codes"] + values["plain"] == values["valid"],
             "original values do not account for the valid integer population")
-    for boundary in ("carried", "declined", "reduced", "unbound", "fact_group"):
+    for boundary in ("carried", "declined", "reduced", "unbound", "fact_group", "scan_output"):
         layout = work[boundary]
         require(layout["visible"] <= layout["underlying"], "inconsistent observed extent")
         require((layout["value_owners"] is None) == (layout["pinned_value_bytes"] is None),
@@ -178,11 +193,14 @@ def completed(fields, observed):
             count = value.partition(";")[0]
             require(count.isdecimal(), f"malformed {key} in completed proof")
             counters[key] = int(count)
+        if key.startswith("native_encoded_compare_") and key.endswith(("_calls", "_rows")):
+            require(value.isdecimal(), "invalid completed encoded comparison count")
+            counters[key] = int(value)
     work = [part.partition("=")[2] for part in tokens if part.startswith("native_completed_v1=")]
     require(len(work) == int(observed), "unexpected or missing diagnostic instrumentation")
     if observed:
         counters["completed"] = json.loads(work[0])
-        validate_completed(counters["completed"])
+        validate_completed(counters["completed"], evidence["contracts"])
     return counters
 
 

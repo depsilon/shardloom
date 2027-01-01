@@ -47,6 +47,10 @@ pub(crate) fn field_admitted<'a>(
     .map(Converted::into_field))
 }
 
+/// Fixed Arrow facade allowance per visited array, separate from the values
+/// and validity bitmap. A synchronous writer can release it after the call.
+pub(crate) const ARRAY_HEADER_BYTES: u64 = 128;
+
 /// Callers choose representation/work admission and supply their cancellation
 /// check. Native result export uses its shared grant; compatibility writers keep
 /// their separately admitted per-batch constraints.

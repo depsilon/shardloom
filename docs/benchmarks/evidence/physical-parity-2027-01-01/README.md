@@ -11,7 +11,7 @@ corpus. None of the scored statements ran. The observations carry
 `fallback_attempted=false`, `external_engine_invoked=false` and
 `claim_gate_status=not_claim_grade`.
 
-[Completed work](completed.csv) contains the 112 current rows and eight
+[Completed work](completed.csv) contains the 112 Series 4A–4B rows and eight
 earlier rows to reproduce the two changes in eligibility. The first three
 columns identify the installed binding, control and reader. An empty field
 means the owner supplied no exact value. Zero is a reported count. An
@@ -36,7 +36,7 @@ and development inputs are identified here by SHA-256.
 | Input | SHA-256 |
 | --- | --- |
 | Prior observed library | `eabf69a0d2e7e8c4c0bab3ae67752398e3cc68b7255962df47dfcac5f0b28d2e` |
-| Current observed library | `0dc4b559df0dae6450a49b28320bc1b86bddcedda9649c8086eab6de1163ef15` |
+| 4A–4B observed library | `0dc4b559df0dae6450a49b28320bc1b86bddcedda9649c8086eab6de1163ef15` |
 | Complete request set | `08044dcfeb5eba1849eae8f07af5762e7132f001091310e4b4e2b1813f56aaa9` |
 | Independent answers | `702c4f71c05939b8c9e26aeed3c1add3e672ed503181b86d88cfcd69f9816506` |
 | Operator generator | `36a0dcc54fc59529461f052c477dda017d137d5f5907fc004a9da3c14ddcb20f` |
@@ -95,3 +95,53 @@ the underlying kernels, declines and owner lifetimes. The independent IPC
 key reader is a test adapter. Production IPC still needs its own physical
 permissions. Historical G223 and G245 results and the scored decision
 rule are unchanged.
+
+## Ranked retrieval
+
+The [fixture](../../../../benchmarks/traditional_analytics/query_surface/parity_ranked_values.py)
+computes ordered winners independently, including ties, NULLs, offsets,
+hidden fields and computed keys. Run the installed observation control
+with `--ranked` in place of `--operators`. Each case opens a fresh session
+with four lanes and 256 MiB. Each reader returned all 70 expected tables.
+The [record](ranked.csv) includes each case and two earlier Parquet controls.
+Zero prior column-coverage hits were allowed. Empty cells mean unavailable.
+
+With 65,536 rows and 64 projected payload fields, four results after
+offset three require seven winners. One placement clusters them together.
+The other spreads them over seven groups. These counts cover the payload
+phase before applying the final offset.
+
+| Input and operation | Clustered rows | Scattered rows | Controls reaching separate payload retrieval out of 70 |
+| --- | ---: | ---: | ---: |
+| Parquet before short-prefix correction | 8,192 | 57,344 | 52 |
+| Parquet selected positions | 7 | 7 | 54 |
+| ORC selected positions within priced stripes | 7 | 7 | 32 |
+| IPC whole messages with funded directory | 8,192 | 57,344 | 24 |
+| Vortex native sort payload | 7 | 7 | 50 |
+
+A small winner count alone cannot establish physical savings. ORC paid
+for all projected streams in each winning stripe and for the footer reads
+used to price the projections. IPC message boundaries remained indivisible.
+Parquet paid for the selected chunks. Vortex reports its own payload
+delivery and source reads. All four used ordinary complete projection for
+the dense prefix. The selected rows above describe operator input and do
+not quantify decompression work.
+
+The earlier library was `4a2a81e79a035a8851b41825c45550934a0e325c8b45940525192b226be2d35c`.
+The corrected library at `c08c0e0d9` was
+`1cdebf09ac0592538d6e4dd83a91da6a81e24397f5145bba9edb2687b7931336`.
+Both used generator SHA-256 `c72ae1c0e39816388be617701e0819e1386c5f440c13239d378a560a43eb760b`.
+The corrected library also passed the 112 analytical and operator checks.
+
+The subsequent [decoder checks](../../../../vendor/orc-rust/README.shardloom.md)
+cover signed limits, malformed lengths, patch coordinates and discarded
+high bits. The [engine regression](../../../../shardloom-vortex/src/local_primitive_relational_source_demand_orc_ranked_tests.rs)
+damages a payload run in the last stripe. Reading that field sequentially
+and skipping the run before a winner produce the same explicit error.
+Neither operation certifies completion. When the stripe contains no winner,
+the same request with a shorter prefix reads only the other two payload
+stripes and succeeds. Both grants restore the original live reservations.
+The [independent message reader](../../../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/message_projection.rs)
+is confined to tests. It binds a physical operation through normal preparation
+and reaches the shared selection, final source verification and certificate.
+A cancelled key phase and a late payload error cannot restart the reader.

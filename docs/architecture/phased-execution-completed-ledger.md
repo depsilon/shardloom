@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, physical reader parity 4C
+
+The [ranked controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+verify full projections, region reads and selected positions. A previously
+declined short prefix now uses its physical positions. Held ORC stripes
+can supply priced projections and checked integer gaps. Independent IPC
+key windows exercise the shared source and certificate in tests only.
+The 224 ORC provider tests and 67 focused engine controls include malformed
+runs, cancellation, generation replacement, denied credit and fresh execution.
+These changes carry no performance disposition.
+
 ### January 1, 2027 — item 20, physical execution parity 4A and 4B
 
 Integrated the [bounded segment and consumer changes](universal-physical-execution-parity-2027-01-01.md#4a-and-4b-execution-evidence).

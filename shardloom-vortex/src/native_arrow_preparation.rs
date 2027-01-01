@@ -106,7 +106,7 @@ impl Walk<'_, '_> {
         let rows = array.len();
         charge(
             self.expanded,
-            usize_to_u64(rows.div_ceil(8))? + 128,
+            usize_to_u64(rows.div_ceil(8))? + super::ARRAY_HEADER_BYTES,
             self.limits,
         )?;
         match array.dtype() {
