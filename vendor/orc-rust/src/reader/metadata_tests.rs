@@ -450,6 +450,218 @@ fn stripe_ranges_preserve_physical_indices_and_inclusive_exclusive_boundaries() 
     }
 }
 
+#[test]
+fn independent_root_projections_read_disjoint_stream_bytes() {
+    use crate::reader::memory::{
+        tests::{Counters, Memory},
+        DecoderMemory,
+    };
+    use std::collections::HashSet;
+
+    let left: arrow::array::ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3, 4]));
+    let right: arrow::array::ArrayRef = Arc::new(Int64Array::from(vec![101, 102, 103, 104]));
+    let batch = RecordBatch::try_from_iter([("left", left), ("right", right)]).unwrap();
+    let mut bytes = Vec::new();
+    let mut writer = ArrowWriterBuilder::new(&mut bytes, batch.schema())
+        .try_build()
+        .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let observed = Observed {
+        bytes: bytes.into(),
+        reads: Arc::default(),
+    };
+    let builder = ArrowReaderBuilder::try_new(observed.clone()).unwrap();
+    let metadata = builder.shared_file_metadata();
+    assert_eq!(metadata.stripe_metadatas().len(), 1);
+    let stripe = &metadata.stripe_metadatas()[0];
+    let stripe_footer = (stripe.footer_offset(), stripe.footer_length());
+    let counters = Arc::new(Mutex::new(Counters::default()));
+    let pool: Arc<dyn DecoderMemory> = Arc::new(Memory {
+        counters: Arc::clone(&counters),
+        limit: 1_000_000,
+    });
+    let masks = [&["left"][..], &["right"][..], &["left", "right"][..]].map(|names| {
+        crate::projection::ProjectionMask::named_roots(metadata.root_data_type(), names)
+    });
+    observed.reads.lock().unwrap().clear();
+    let prices = stripe
+        .projected_read_bytes(&mut observed.clone(), &metadata, &masks, &pool)
+        .unwrap();
+    assert_eq!(*observed.reads.lock().unwrap(), vec![stripe_footer]);
+    assert!(counters.lock().unwrap().peak > 0);
+    assert_eq!(counters.lock().unwrap().live, 0);
+    let denied: Arc<dyn DecoderMemory> = Arc::new(Memory {
+        counters: Arc::clone(&counters),
+        limit: 0,
+    });
+    assert!(stripe
+        .projected_read_bytes(&mut observed.clone(), &metadata, &masks, &denied)
+        .is_err());
+    assert_eq!(counters.lock().unwrap().live, 0);
+    let read = |roots: &[&str], expected: u64| {
+        observed.reads.lock().unwrap().clear();
+        let projection =
+            crate::projection::ProjectionMask::named_roots(metadata.root_data_type(), roots);
+        let reader = ArrowReaderBuilder::new_with_metadata(observed.clone(), Arc::clone(&metadata))
+            .with_projection(projection)
+            .build();
+        let mut values = vec![Vec::new(); roots.len()];
+        for batch in reader {
+            let batch = batch.unwrap();
+            assert_eq!(batch.num_columns(), roots.len());
+            for (index, output) in values.iter_mut().enumerate() {
+                output.extend_from_slice(
+                    batch
+                        .column(index)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values(),
+                );
+            }
+        }
+        let reads = observed.reads.lock().unwrap();
+        assert!(reads.contains(&stripe_footer));
+        assert_eq!(reads.iter().map(|(_, len)| *len).sum::<u64>(), expected);
+        let mut stream_bytes = HashSet::new();
+        for &(offset, length) in reads.iter() {
+            let end = offset + length;
+            if offset >= stripe.offset() && end <= stripe.footer_offset() {
+                stream_bytes.extend(offset..end);
+            }
+        }
+        assert!(!stream_bytes.is_empty());
+        (values, stream_bytes)
+    };
+    let (left, mut left_reads) = read(&["left"], prices[0]);
+    let (right, right_reads) = read(&["right"], prices[1]);
+    let (full, full_reads) = read(&["left", "right"], prices[2]);
+    assert_eq!(left, vec![vec![1, 2, 3, 4]]);
+    assert_eq!(right, vec![vec![101, 102, 103, 104]]);
+    assert_eq!(full, vec![vec![1, 2, 3, 4], vec![101, 102, 103, 104]]);
+    assert!(left_reads.is_disjoint(&right_reads));
+    left_reads.extend(right_reads);
+    assert_eq!(left_reads, full_reads);
+}
+
+#[test]
+fn nullable_signed_streams_skip_at_each_physical_width_across_presence_boundaries() {
+    use arrow::array::{ArrayRef, Int16Array, Int32Array, StringArray};
+
+    let rows = 3091_usize;
+    let input = RecordBatch::try_from_iter([
+        (
+            "small",
+            Arc::new(Int16Array::from_iter((0..rows).map(|i| {
+                (!i.is_multiple_of(3)).then(|| i16::try_from(i).unwrap() - 1000)
+            }))) as ArrayRef,
+        ),
+        (
+            "medium",
+            Arc::new(Int32Array::from_iter((0..rows).map(|i| {
+                ((i / 513) % 2 == 1).then(|| i32::try_from(i).unwrap().wrapping_mul(-973_617))
+            }))) as ArrayRef,
+        ),
+        (
+            "wide",
+            Arc::new(Int64Array::from_iter((0..rows).map(|i| {
+                (!i.is_multiple_of(17)).then(|| {
+                    i64::try_from(i)
+                        .unwrap()
+                        .wrapping_mul(0x4137_ab29_fcde_4321)
+                })
+            }))) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let encode = |input: &RecordBatch| {
+        let mut data = Vec::new();
+        let mut writer = ArrowWriterBuilder::new(&mut data, input.schema())
+            .try_build()
+            .unwrap();
+        writer.write(input).unwrap();
+        writer.close().unwrap();
+        Bytes::from(data)
+    };
+    let mut reader = ArrowReaderBuilder::try_new(encode(&input))
+        .unwrap()
+        .with_batch_size(1024)
+        .try_build()
+        .unwrap();
+    reader.select_stripe(0).unwrap();
+    assert!(reader.prepare_next_stripe().unwrap());
+    let mut position = 0;
+    for (skip, take) in [(511, 5), (1024, 9), (491, 11), (1023, 17)] {
+        reader.set_batch_size(1024).unwrap();
+        reader.skip_selected_stripe_rows(skip).unwrap();
+        position += skip;
+        reader.set_batch_size(take).unwrap();
+        let output = reader.next().unwrap().unwrap();
+        assert_eq!(output, input.slice(position, take));
+        position += take;
+    }
+    assert_eq!(position, rows);
+    assert!(reader.next().is_none());
+
+    let strings: ArrayRef = Arc::new(StringArray::from(vec![Some("one"), None, Some("two")]));
+    let text = RecordBatch::try_from_iter([("value", strings)]).unwrap();
+    let mut reader = ArrowReaderBuilder::try_new(encode(&text))
+        .unwrap()
+        .try_build()
+        .unwrap();
+    reader.select_stripe(0).unwrap();
+    assert!(reader.prepare_next_stripe().unwrap());
+    assert!(reader.skip_selected_stripe_rows(1).is_err());
+    assert!(reader.next().is_none());
+}
+
+#[test]
+fn selected_stripe_skips_keep_absolute_positions_and_stop_at_the_boundary() {
+    let mut reader = ArrowReaderBuilder::try_new(selection_input())
+        .unwrap()
+        .with_batch_size(4)
+        .try_build()
+        .unwrap();
+    assert!(reader.skip_selected_stripe_rows(1).is_err());
+    reader.select_stripe(0).unwrap();
+    assert!(reader.skip_selected_stripe_rows(1).is_err());
+    assert!(reader.prepare_next_stripe().unwrap());
+    reader.skip_selected_stripe_rows(4).unwrap();
+    reader.set_batch_size(2).unwrap();
+    let held = reader.next().unwrap().unwrap();
+    reader.skip_selected_stripe_rows(2).unwrap();
+    reader.skip_selected_stripe_rows(2).unwrap();
+    assert!(reader.next().is_none());
+    reader.select_stripe(1).unwrap();
+    assert!(reader.prepare_next_stripe().unwrap());
+    reader.skip_selected_stripe_rows(1).unwrap();
+    let second = reader.next().unwrap().unwrap();
+    assert!(reader.skip_selected_stripe_rows(3).is_err());
+    assert!(reader.next().is_none());
+    assert!(reader.prepare_next_stripe().is_err());
+    assert!(reader.select_stripe(1).is_err());
+    drop(reader);
+    for (batch, expected) in [(held, [4, 5]), (second, [11, 12])] {
+        let column = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(column.values().as_ref(), &expected);
+    }
+
+    let mut tail = ArrowReaderBuilder::try_new(selection_input())
+        .unwrap()
+        .try_build()
+        .unwrap();
+    tail.select_stripe(1).unwrap();
+    assert!(tail.prepare_next_stripe().unwrap());
+    assert!(tail.skip_selected_stripe_rows(11).is_err());
+    assert!(tail.next().is_none());
+}
+
 #[cfg(feature = "async")]
 impl crate::reader::AsyncChunkReader for Observed {
     fn len(&mut self) -> futures::future::BoxFuture<'_, std::io::Result<u64>> {

@@ -9,6 +9,9 @@ use super::{
 pub(super) enum PayloadAccess<'a> {
     Regions,
     SelectedRows(&'a [SourceGroup]),
+    /// The payload cursor can consume an exact winner list, but even a
+    /// single selected row incurs the entire projected region's read.
+    Disjoint(&'a [SourceGroup]),
 }
 
 pub(super) struct PricedProjection<'a> {
@@ -21,6 +24,7 @@ pub(super) struct PricedProjection<'a> {
 enum Directory {
     Chunks,
     Messages,
+    Stripes,
 }
 
 pub(super) struct ReadBound {
@@ -35,6 +39,11 @@ impl PreparedColumnarSource {
                 Directory::Chunks,
                 groups.len(),
                 PayloadAccess::SelectedRows(groups),
+            ),
+            IndependentRegions::Held(groups) if super::orc::can_price(self) => (
+                Directory::Stripes,
+                groups.len(),
+                PayloadAccess::Disjoint(groups),
             ),
             IndependentRegions::Indexed(n)
                 if self
@@ -60,7 +69,7 @@ impl PreparedColumnarSource {
         &self,
         projection: &[usize],
         context: &NativeExecutionContext<'_>,
-        group_cost: &mut impl FnMut(u64, u64) -> Result<()>,
+        group_cost: &mut impl FnMut(u64, u64, u64) -> Result<()>,
     ) -> Result<()> {
         // Bind roots once per physical file, including when statistics have
         // removed intervening groups or different files use different leaves.
@@ -93,7 +102,8 @@ impl PreparedColumnarSource {
                             .ok_or_else(|| failed("key byte count overflow"))?;
                     }
                 }
-                group_cost(rank_bytes, payload_bytes)?;
+                // Whole-region retrieval rereads the keys as well.
+                group_cost(rank_bytes, payload_bytes, payload_bytes)?;
             }
         }
         Ok(())
@@ -102,14 +112,14 @@ impl PreparedColumnarSource {
 impl PricedProjection<'_> {
     pub(super) fn directory(&self) -> Option<BatchDirectory> {
         match self.directory {
-            Directory::Chunks => None,
+            Directory::Chunks | Directory::Stripes => None,
             Directory::Messages => Some(BatchDirectory::messages(self.count)),
         }
     }
 
     pub(super) fn bound(&self, context: &NativeExecutionContext<'_>) -> Result<Option<ReadBound>> {
         match self.directory {
-            Directory::Chunks => Ok(None),
+            Directory::Chunks | Directory::Stripes => Ok(None),
             Directory::Messages => {
                 ipc::directory_cost(&self.source.source.files, context).map(Some)
             }
@@ -120,10 +130,20 @@ impl PricedProjection<'_> {
         &self,
         projection: &[usize],
         context: &NativeExecutionContext<'_>,
-        mut group_cost: impl FnMut(u64, u64) -> Result<()>,
+        mut group_cost: impl FnMut(u64, u64, u64) -> Result<()>,
         directory_bytes: &mut u64,
     ) -> Result<Option<Vec<SourceGroup>>> {
         match self.directory {
+            Directory::Stripes => {
+                super::orc::price(
+                    self.source,
+                    projection,
+                    context,
+                    group_cost,
+                    directory_bytes,
+                )?;
+                Ok(None)
+            }
             Directory::Chunks => {
                 self.source
                     .chunk_costs(projection, context, &mut group_cost)?;
@@ -140,10 +160,8 @@ impl PricedProjection<'_> {
                         ipc::Directory::Costs(&mut sizes),
                         context,
                         |block, sizes| {
-                            group_cost(
-                                ipc::projected_bytes(block, sizes, projection)?,
-                                ipc::projected_bytes(block, sizes, &self.source.projection)?,
-                            )
+                            let full = ipc::projected_bytes(block, sizes, &self.source.projection)?;
+                            group_cost(ipc::projected_bytes(block, sizes, projection)?, full, full)
                         },
                         directory_bytes,
                     )

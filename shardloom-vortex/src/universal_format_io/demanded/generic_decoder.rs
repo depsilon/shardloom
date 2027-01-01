@@ -153,6 +153,16 @@ impl Decoder {
         Ok(true)
     }
 
+    pub(super) fn skip_rows(&mut self, count: usize) -> Result<()> {
+        match self {
+            Self::Orc(reader) => reader
+                .reader
+                .skip_selected_stripe_rows(count)
+                .map_err(source_error),
+            _ => Err(failed("decoder lacks the admitted physical row selection")),
+        }
+    }
+
     pub(super) fn can_resize(&self) -> bool {
         !matches!(self, Self::Ipc(_))
     }

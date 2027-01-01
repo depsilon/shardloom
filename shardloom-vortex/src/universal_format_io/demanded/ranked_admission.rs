@@ -3,14 +3,14 @@
 
 use super::super::{
     Arc, NativeExecutionContext, PreparedColumnarSource, Result, SourceGroup, failed,
-    projected_read::{PayloadAccess, ReadBound},
+    projected_read::{PayloadAccess, PricedProjection, ReadBound},
 };
 use super::{Ranking, Retrieval, Visit, add};
 use crate::local_primitives::prepared_relational::ranked::{
     MAX_RANKED_PREFIX, sparse_integer_payload,
 };
 
-/// Both layouts must save bytes even if each winner occupies a different
+/// Region retrieval must save bytes even if each winner occupies a different
 /// group. Include key rereads and the work needed to discover the groups.
 struct ReadCost {
     complete: u64,
@@ -29,13 +29,13 @@ impl ReadCost {
         })
     }
 
-    fn group(&mut self, keys: u64, complete: u64) -> Result<()> {
-        if keys > complete {
+    fn group(&mut self, keys: u64, payload: u64, complete: u64) -> Result<()> {
+        if keys > complete || payload > complete {
             return Err(failed("rank charge exceeds the complete projection"));
         }
         self.keys = add(self.keys, keys)?;
         self.complete = add(self.complete, complete)?;
-        self.payload.push(complete);
+        self.payload.push(payload);
         Ok(())
     }
 
@@ -89,11 +89,13 @@ impl PreparedColumnarSource {
         if prefix > MAX_RANKED_PREFIX {
             return None;
         }
-        if prefix < count {
-            return Some(Retrieval::Regions);
-        }
-        let PayloadAccess::SelectedRows(groups) = access else {
-            return None;
+        let groups = match access {
+            PayloadAccess::Disjoint(groups) if prefix < count => groups,
+            PayloadAccess::Regions | PayloadAccess::SelectedRows(_) if prefix < count => {
+                return Some(Retrieval::Regions);
+            }
+            PayloadAccess::SelectedRows(groups) => groups,
+            PayloadAccess::Regions | PayloadAccess::Disjoint(_) => return None,
         };
         if !reusable
             || !self.projection.iter().all(|&index| {
@@ -103,11 +105,14 @@ impl PreparedColumnarSource {
         {
             return None;
         }
-        // When winners can touch every region require disjoint, infallible
-        // key and payload projections and a material reduction in cells.
+        // Sparse positions can avoid decoding values. This does not imply
+        // the underlying physical reads have also become smaller.
         let rows = groups.iter().map(|g| u128::from(g.rows)).sum();
-        sparse_integer_payload(rows, self.projection.len(), key_count, prefix)
-            .then_some(Retrieval::SelectedRows)
+        if prefix > 0 && sparse_integer_payload(rows, self.projection.len(), key_count, prefix) {
+            Some(Retrieval::SelectedRows)
+        } else {
+            matches!(access, PayloadAccess::Disjoint(_)).then_some(Retrieval::DisjointRegions)
+        }
     }
 
     fn validate_rank_columns(&self, columns: &[String]) -> Result<()> {
@@ -123,6 +128,51 @@ impl PreparedColumnarSource {
             ));
         }
         Ok(())
+    }
+
+    /// Already-addressable selected rows can qualify by decoded work.
+    /// A disjoint stream still pays for the full winning region, including
+    /// its footer, even when only one value will be decoded.
+    fn rank_groups(
+        &self,
+        priced: &PricedProjection<'_>,
+        projection: &[usize],
+        prefix: usize,
+        retrieval: Retrieval,
+        context: &NativeExecutionContext<'_>,
+        directory_bytes: &mut u64,
+    ) -> Result<Option<Vec<SourceGroup>>> {
+        if retrieval == Retrieval::SelectedRows
+            && matches!(priced.payload, PayloadAccess::SelectedRows(_))
+        {
+            context.check_cancelled()?;
+            self.source
+                .validate_generation_controlled(context.cancellation())?;
+            return Ok(Some(self.row_groups.clone()));
+        }
+        let mut cost = ReadCost::new(priced.count)?;
+        let groups = match priced.measure(
+            projection,
+            context,
+            |keys, payload, all| cost.group(keys, payload, all),
+            directory_bytes,
+        ) {
+            Ok(groups) => groups,
+            Err(shardloom_core::ShardLoomError::MemoryReservationDenied(_)) => {
+                context.check_cancelled()?;
+                self.source
+                    .validate_generation_controlled(context.cancellation())?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        context.check_cancelled()?;
+        self.source
+            .validate_generation_controlled(context.cancellation())?;
+        if cost.payload.len() != priced.count || !cost.saves_bytes(prefix, *directory_bytes)? {
+            return Ok(None);
+        }
+        Ok(Some(groups.unwrap_or_else(|| self.row_groups.clone())))
     }
 
     pub(crate) fn prepare_ranking(
@@ -186,36 +236,41 @@ impl PreparedColumnarSource {
                 .copied()
                 .filter(|&index| columns.iter().any(|name| fields[index].name() == name)),
         );
-        let indexed_groups = if retrieval == Retrieval::Regions {
-            let mut cost = ReadCost::new(count)?;
-            let groups = priced.measure(
-                &projection,
-                context,
-                |keys, all| cost.group(keys, all),
-                directory_bytes,
-            )?;
-            if cost.payload.len() != count || !cost.saves_bytes(prefix, *directory_bytes)? {
-                return Ok(None);
-            }
-            groups
-        } else {
-            None
+        let Some(groups) = self.rank_groups(
+            &priced,
+            &projection,
+            prefix,
+            retrieval,
+            context,
+            directory_bytes,
+        )?
+        else {
+            return Ok(None);
         };
-        context.check_cancelled()?;
-        self.source
-            .validate_generation_controlled(context.cancellation())?;
         // Keep the full projection capacity for the later payload transition.
         let mut visits = Vec::new();
         visits.try_reserve_exact(count).map_err(failed)?;
         visits.resize(count, Visit::default());
+        // Reserve the positions now. Once any key has been consumed,
+        // a denial must never cause a second producer to start.
+        let positions = if retrieval == Retrieval::SelectedRows {
+            let Some(positions) = super::ReservedVec::try_with_capacity(context.memory(), prefix)?
+            else {
+                return Ok(None);
+            };
+            Some(positions)
+        } else {
+            None
+        };
         Ok(Some(Ranking {
             demand: self,
             retrieval,
+            positions,
             winners: None,
             phase: Arc::new(Self {
                 source: Arc::clone(&self.source),
                 projection,
-                row_groups: indexed_groups.unwrap_or_else(|| self.row_groups.clone()),
+                row_groups: groups,
                 indexed_file_batches: directory,
                 scope: super::super::evidence::Scope::Ranked,
                 max_rows: None,

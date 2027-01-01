@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for checked whole-run advancement.
 
 use std::io::Read;
 
@@ -46,9 +48,32 @@ pub(super) const PACKED_SCRATCH: usize = 1024;
 
 pub fn read_ints<N: NInt>(
     buffer: &mut Vec<N>,
+    count: usize,
+    width: usize,
+    reader: &mut impl Read,
+) -> Result<()> {
+    read_packed_blocks::<N>(count, width, reader, |block, n| match width {
+        1 => unpack_subbyte::<8, N>(block, n, buffer),
+        2 => unpack_subbyte::<4, N>(block, n, buffer),
+        4 => unpack_subbyte::<2, N>(block, n, buffer),
+        8 => buffer.extend(block.iter().copied().map(N::from_u8)),
+        16 => unpack_words::<2, N>(block, buffer),
+        24 => unpack_words::<3, N>(block, buffer),
+        32 => unpack_words::<4, N>(block, buffer),
+        40 => unpack_words::<5, N>(block, buffer),
+        48 => unpack_words::<6, N>(block, buffer),
+        56 => unpack_words::<7, N>(block, buffer),
+        64 => unpack_words::<8, N>(block, buffer),
+        _ => unpack_bits(block, n, width, buffer),
+    })
+}
+
+// Share the exact width, padding and short-read checks with whole-run skips.
+pub(super) fn read_packed_blocks<N: NInt>(
     mut count: usize,
     width: usize,
     reader: &mut impl Read,
+    mut consume: impl FnMut(&[u8], usize),
 ) -> Result<()> {
     if !(1..=64).contains(&width) || width > N::BYTE_SIZE * 8 {
         return OutOfSpecSnafu {
@@ -69,20 +94,7 @@ pub fn read_ints<N: NInt>(
         let n = count.min(block_values);
         let block = &mut bytes[..(n * width).div_ceil(8)];
         reader.read_exact(block).context(IoSnafu)?;
-        match width {
-            1 => unpack_subbyte::<8, N>(block, n, buffer),
-            2 => unpack_subbyte::<4, N>(block, n, buffer),
-            4 => unpack_subbyte::<2, N>(block, n, buffer),
-            8 => buffer.extend(block.iter().copied().map(N::from_u8)),
-            16 => unpack_words::<2, N>(block, buffer),
-            24 => unpack_words::<3, N>(block, buffer),
-            32 => unpack_words::<4, N>(block, buffer),
-            40 => unpack_words::<5, N>(block, buffer),
-            48 => unpack_words::<6, N>(block, buffer),
-            56 => unpack_words::<7, N>(block, buffer),
-            64 => unpack_words::<8, N>(block, buffer),
-            _ => unpack_bits(block, n, width, buffer),
-        }
+        consume(block, n);
         count -= n;
     }
     Ok(())

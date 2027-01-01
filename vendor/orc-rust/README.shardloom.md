@@ -89,6 +89,17 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
   before constructing their decoders, including overlapping patch/skip scratch.
   Structural admission remains separate from these payload credits; neither
   establishes an allocator or process RSS bound.
+- On January 1, 2027 ShardLoom added projected byte counts using the same
+  checked stripe footer, root masks and controlled decoder memory as the
+  synchronous reader. A forward-only reader can consume bounded gaps in a
+  prepared stripe without allocating a whole-file row selection. The public
+  cursor checks the projected signed 16-, 32- or 64-bit integer types on
+  first use, rejects boundary violations and stops on a decoder failure.
+  Complete RLEv1 runs check the last value for overflow. A complete RLEv2
+  DIRECT run consumes its exact padded extent with the normal width and
+  truncation checks. Partial runs retain their decoded suffix. The caller
+  decides which fields can legally be skipped and retains all projected
+  stripe bytes in its cost calculation.
 - RLEv2 integer reads consume only the bytes of the current packed run in
   blocks of at most 1 KiB. The decoder credit includes that scratch alongside
   both retained run vectors and the patch list. The ORC provider returns

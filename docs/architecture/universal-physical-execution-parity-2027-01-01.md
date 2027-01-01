@@ -810,6 +810,31 @@ proof, preserving normal error order. This proof cannot certify other
 coordinates or an encoded decimal reconstruction.
 
 
+### 4C physical projection binding
+
+Vortex 0.97.0 already provides projected native scans and selection
+coordinates. Its layouts do not describe the compressed stream extents
+of another provider. Keep the original reader, its metadata lease and
+its validated footer parser. The pinned ORC provider can select a held
+stripe, project physical roots and advance nullable streams. It does not
+export exact per-projection stripe bytes or a bounded way to advance one
+already admitted stripe. Expose only those operations. The engine retains
+the existing ranking owner, issued positions, key values, checked region
+map and final completion barrier.
+
+The [prior stripe trial](../benchmarks/overall-workload-2026-12-22/shared-ranked-stripe-selection/README.md)
+stays dropped. The new admission prices the actual projected streams,
+including directory reads, repeated footers and the most expensive
+possible winning regions. Require identity-mapped optional integer
+fields and a reusable rank record before authorizing disjoint stream
+access. Missing evidence or denied optional credit leaves the original
+demand unopened. A winning stripe still pays its full projected read
+and decoder workspace. Only a verified sparse selection may skip
+integer runs inside it. Crossing a selected boundary, a malformed run or
+a changed generation fails the committed operation. No shared policy
+inspects a source name, and no additional scheduler or output queue is
+required.
+
 ## 22. Review standard
 
 Prioritize segmented, sliced and encoded value access, validation inheritance

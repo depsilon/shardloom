@@ -155,7 +155,13 @@ def completed(fields, observed):
             for key, value in work.items():
                 if type(value) is int:
                     counters[f"join_{scope}_{key}"] = value
-    scans = json.loads(fields[IO + "file_scans_json"])["sources"]
+    evidence = json.loads(fields[IO + "file_scans_json"])
+    for contract in evidence["contracts"]:
+        route = contract["route"]
+        if route in ("sort", "sort_payload"):
+            key = route + "_delivered_rows"
+            counters[key] = counters.get(key, 0) + contract["delivered_rows"]
+    scans = evidence["sources"]
     if scans:
         for key in ("completed_read_bytes", "completed_read_requests", "segment_requests"):
             if all(type(scan.get(key)) is int for scan in scans):
@@ -198,52 +204,90 @@ def exercise(ctx, kind, files, queries, answers, observed):
     return results
 
 
+def _write_fixtures(directory, tables):
+    import pyarrow as pa
+    import pyarrow.orc as orc
+    import pyarrow.parquet as pq
+
+    paths = {kind: {} for kind in READERS}
+    for name, table in tables.items():
+        for kind in READERS:
+            paths[kind][name] = directory / f"{name}.{kind}"
+        pq.write_table(table, paths["parquet"][name], row_group_size=8192, use_dictionary=True)
+        with pa.ipc.new_file(str(paths["ipc"][name]), table.schema) as writer:
+            writer.write_table(table, max_chunksize=8192)
+        orc.write_table(table, paths["orc"][name], stripe_size=1 << 20, batch_size=4096)
+        with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=2) as ctx:
+            ctx.read_parquet(paths["parquet"][name]).write_vortex(paths["vortex"][name], check=True)
+    return paths
+
+
+def _check_values(ctx, sources, name, control, kind, observed, types):
+    sql, names, rows = control
+    result = ctx.sql(sql, relations=sources).collect(reuse=False, check=True)
+    fields = dict(result.envelope.field_map)
+    actual = result.to_arrow()
+    work = completed(fields, observed)
+    require(actual.schema.types == types.setdefault(name, actual.schema.types),
+            f"{kind} {name} type discrepancy")
+    require(tuple(actual.column_names) == names, f"{kind} {name} column order")
+    require(int(fields["output_row_count"]) == actual.num_rows == len(rows),
+            f"{kind} {name} row population")
+    columns = [col.to_pylist() for col in actual.columns]
+    require(list(zip(*columns, strict=True)) == rows, f"{kind} {name} ordered values")
+    print(kind, name, "verified", len(rows), flush=True)
+    return work | dict(output_rows=len(rows))
+
+
 def run_operators(observed):
     """Use private files and a Python oracle, with no analytical input dependency."""
     import tempfile
 
-    import pyarrow as pa
-    import pyarrow.orc as orc
-    import pyarrow.parquet as pq
     from query_surface.parity_values import cases, make_tables
 
     controls = cases()
     proof = {kind: {} for kind in READERS}
     with tempfile.TemporaryDirectory(prefix="physical-controls-") as tmp:
-        paths = {kind: {} for kind in READERS}
-        for name, table in make_tables().items():
-            for kind in READERS:
-                paths[kind][name] = Path(tmp) / f"{name}.{kind}"
-            pq.write_table(table, paths["parquet"][name], row_group_size=8192, use_dictionary=True)
-            with pa.ipc.new_file(str(paths["ipc"][name]), table.schema) as writer:
-                writer.write_table(table, max_chunksize=8192)
-            orc.write_table(table, paths["orc"][name], stripe_size=1 << 20, batch_size=4096)
-            with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=2) as ctx:
-                ctx.read_parquet(paths["parquet"][name]).write_vortex(paths["vortex"][name], check=True)
-
+        paths = _write_fixtures(Path(tmp), make_tables())
         types = {}
         for kind in READERS:
-            for name, (sql, names, rows) in controls.items():
+            for name, control in controls.items():
                 memory = (32 if name == "constrained" else 256) << 20
                 with sl.context(transport="native", memory_bytes=memory, max_parallelism=4) as ctx:
                     read_file = getattr(ctx, READERS[kind])
                     sources = {"events": read_file(paths[kind]["events"])}
                     if name == "duplicates":
                         sources["labels"] = read_file(paths[kind]["labels"])
-                    result = ctx.sql(sql, relations=sources).collect(reuse=False, check=True)
-                    fields = dict(result.envelope.field_map)
-                    actual = result.to_arrow()
-                    work = completed(fields, observed)
-                    require(actual.schema.types == types.setdefault(name, actual.schema.types),
-                            f"{kind} {name} type discrepancy")
-                    require(tuple(actual.column_names) == names, f"{kind} {name} column order")
-                    require(int(fields["output_row_count"]) == actual.num_rows == len(rows),
-                            f"{kind} {name} row population")
-                    columns = [col.to_pylist() for col in actual.columns]
-                    require(list(zip(*columns, strict=True)) == rows, f"{kind} {name} ordered values")
-                    proof[kind][name] = work | dict(output_rows=len(rows), memory_grant=memory)
-                    print(kind, name, "verified", len(rows), flush=True)
-                    del actual, result
+                    work = _check_values(ctx, sources, name, control, kind, observed, types)
+                    proof[kind][name] = work | dict(memory_grant=memory)
+    return proof
+
+
+def run_ranked(observed):
+    """Compare all winners, including hidden, tied, computed and nullable keys."""
+    import tempfile
+
+    from query_surface.parity_ranked_values import cases, make_table
+
+    proof = {kind: {} for kind in READERS}
+    for scattered in (False, True):
+        controls = cases(scattered)
+        types = {}
+        with tempfile.TemporaryDirectory(prefix="physical-ranked-") as tmp:
+            paths = _write_fixtures(Path(tmp), {"events": make_table(scattered)})
+            for kind in READERS:
+                with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=4) as ctx:
+                    read_file = getattr(ctx, READERS[kind])
+                    for name, control in controls.items():
+                        sources = {"events": read_file(paths[kind]["events"])}
+                        work = _check_values(ctx, sources, name, control, kind, observed, types)
+                        proof[kind][name] = work
+    for kind, results in proof.items():
+        require(len(results) == 70, f"{kind} incomplete ranked cases")
+        reached = "sort_payload_delivered_rows" if kind == "vortex" else "native_source_ranked_sources"
+        require(any(work.get(reached, 0) for work in results.values()), f"{kind} never ranked")
+        require(all(not work.get(reached, 0) for case, work in results.items() if case.endswith("_dense")),
+                f"{kind} staged an excessive prefix")
     return proof
 
 
@@ -258,7 +302,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("library", "out", "requests", "oracle", "parquet"):
         parser.add_argument("--" + arg, type=Path, required=arg in ("library", "out"))
-    parser.add_argument("--operators", action="store_true")
+    generated = parser.add_mutually_exclusive_group()
+    generated.add_argument("--operators", action="store_true")
+    generated.add_argument("--ranked", action="store_true")
     for kind in ("vortex", "orc", "ipc"):
         parser.add_argument("--" + kind, nargs=2, type=Path,
                             metavar=("DIRECTORY", "READBACK"))
@@ -270,10 +316,12 @@ def main():
     require(installed.is_relative_to(Path(sys.prefix).resolve())
             and digest(installed) == digest(opts.library), "mismatched installed library")
     require(not opts.out.exists(), "refusing to replace an existing control")
-    if opts.operators:
+    if opts.operators or opts.ranked:
         require(tuple(opts.cases) == CASES, "analytical subsetting does not apply to operator controls")
-        write_result(opts, installed, run_operators(opts.observed),
-                     fixture=digest(Path(__file__).with_name("parity_values.py")))
+        run, fixture = ((run_ranked, "parity_ranked_values.py") if opts.ranked
+                        else (run_operators, "parity_values.py"))
+        write_result(opts, installed, run(opts.observed),
+                     fixture=digest(Path(__file__).with_name(fixture)))
         return
     if not all((opts.requests, opts.oracle, opts.parquet, opts.vortex, opts.orc, opts.ipc)):
         parser.error("supply the independent manifest, requests and oracle, or use --operators")

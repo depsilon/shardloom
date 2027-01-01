@@ -330,6 +330,8 @@ fn admit_collection(
     let source = Arc::new(LocalColumnarSource {
         #[cfg(test)]
         contributions: None,
+        #[cfg(test)]
+        message_projection: None,
         collection,
         invalidated: AtomicBool::new(false),
         chunks: if direct_chunks {

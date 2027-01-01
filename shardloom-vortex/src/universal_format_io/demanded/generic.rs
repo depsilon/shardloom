@@ -447,7 +447,7 @@ impl Reader {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(OwnedBatch, u64)>> {
         Ok(self
-            .next_query(prepared, metrics, context)?
+            .next_query(prepared, metrics, context, None)?
             .map(Decoded::ordinary))
     }
 
@@ -456,10 +456,11 @@ impl Reader {
         prepared: &PreparedColumnarSource,
         metrics: &Arc<LocalReadMetrics>,
         context: &NativeExecutionContext<'_>,
+        positions: Option<&[u64]>,
     ) -> Result<Option<Decoded>> {
         self.next_with(
             prepared,
-            Intake::Query,
+            (Intake::Query, positions),
             context.memory(),
             context.cancellation(),
             &mut |identity| context.local_source_reader(identity, Arc::clone(metrics)),
@@ -479,7 +480,7 @@ impl Reader {
     ) -> Result<Option<(OwnedBatch, u64)>> {
         self.next_with(
             prepared,
-            self.intake,
+            (self.intake, None),
             memory,
             cancellation,
             &mut |identity| {
@@ -521,11 +522,53 @@ impl Reader {
         Ok(Some(first..last))
     }
 
+    /// Emit one contiguous winning span or advance one losing interval.
+    /// The outer loop rechecks cancellation and generation at each step.
+    fn ranked_window(
+        decoder: &mut Decoder,
+        region: super::SourceGroup,
+        offset: &mut u64,
+        positions: &[u64],
+        limit: usize,
+    ) -> Result<bool> {
+        let start = add(region.first_row, *offset)?;
+        let remaining = region
+            .rows
+            .checked_sub(*offset)
+            .ok_or_else(|| failed("ranked reader advanced past its region"))?;
+        if remaining == 0 {
+            // Require the decoder's EOF before starting the next region.
+            return Ok(true);
+        }
+        let limit = limit
+            .min(1024)
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let next = positions.partition_point(|&position| position < start);
+        let upcoming = &positions[next..];
+        let gap = upcoming.first().map_or(remaining, |&first| first - start);
+        if gap != 0 {
+            let skip = limit.min(usize::try_from(gap).unwrap_or(usize::MAX));
+            decoder.set_batch_size(limit)?;
+            decoder.skip_rows(skip)?;
+            *offset = add(*offset, skip as u64)?;
+            return Ok(false);
+        }
+        let contiguous = upcoming
+            .iter()
+            .take(limit)
+            .copied()
+            .zip(start..)
+            .take_while(|(position, expected)| position == expected)
+            .count();
+        decoder.set_batch_size(contiguous)?;
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn next_with(
         &mut self,
         prepared: &PreparedColumnarSource,
-        intake: Intake,
+        (intake, positions): (Intake, Option<&[u64]>),
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
         open: &mut impl FnMut(Arc<SourceIdentity>) -> Result<OwnedLocalRead>,
@@ -572,7 +615,23 @@ impl Reader {
                     })
                     .transpose()?
                     .flatten();
-                if let Some(selected) = selected {
+                if let Some(positions) = positions {
+                    let region = self
+                        .active_region
+                        .ok_or_else(|| failed("ranked reader has no region"))?;
+                    let limit = selected.map_or(Ok(self.batch_rows), |shape| {
+                        usize::try_from(shape.units()).map_err(failed)
+                    })?;
+                    if !Self::ranked_window(
+                        active,
+                        region,
+                        &mut self.region_rows,
+                        positions,
+                        limit,
+                    )? {
+                        continue;
+                    }
+                } else if let Some(selected) = selected {
                     active.set_batch_size(usize::try_from(selected.units()).map_err(failed)?)?;
                 }
                 if let Some((batch, payload)) = active.next_physical(memory)? {
@@ -836,15 +895,11 @@ impl Reader {
                     // A complete projection uses the provider's identity mask.
                     // Otherwise bind names once, including nested root columns.
                     if projection.len() != file.schema.fields().len() {
-                        let names = projection
-                            .iter()
-                            .map(|&i| file.schema.field(i).name().as_str())
-                            .collect::<Vec<_>>();
-                        let mask = orc_rust::projection::ProjectionMask::named_roots(
-                            metadata.root_data_type(),
-                            &names,
-                        );
-                        builder = builder.with_projection(mask);
+                        builder = builder.with_projection(super::orc::projection(
+                            metadata,
+                            &file.schema,
+                            &projection,
+                        ));
                     }
                     Decoder::orc(builder, memory, cancellation)?
                 }

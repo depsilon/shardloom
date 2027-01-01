@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for checked whole-run advancement.
 
 use std::io::Read;
 
@@ -40,7 +42,8 @@ pub fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
     reader: &mut R,
     out_ints: &mut Vec<N>,
     header: u8,
-) -> Result<()> {
+    skip: usize,
+) -> Result<usize> {
     let encoded_bit_width = (header >> 1) & 0x1F;
     let bit_width = rle_v2_decode_bit_width(encoded_bit_width);
 
@@ -54,6 +57,13 @@ pub fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
     let second_byte = read_u8(reader)?;
     let length = extract_run_length_from_header(header, second_byte);
 
+    if length <= skip {
+        // Every bit pattern is a legal DIRECT integer at the checked
+        // destination width. The full final padded byte still belongs here.
+        super::super::util::read_packed_blocks::<N>(length, bit_width, reader, |_, _| {})?;
+        return Ok(length);
+    }
+
     // Write the unpacked values and zigzag decode to result buffer
     read_ints(out_ints, length, bit_width, reader)?;
 
@@ -61,7 +71,7 @@ pub fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
         *lit = S::zigzag_decode(*lit);
     }
 
-    Ok(())
+    Ok(0)
 }
 
 /// `values` and `max` must be zigzag encoded. If `max` is not provided, it is derived
@@ -110,7 +120,7 @@ mod tests {
 
         write_direct(&mut buf, values, None);
         let header = buf[0];
-        read_direct_values::<_, _, S>(&mut Cursor::new(&buf[1..]), &mut out, header)?;
+        read_direct_values::<_, _, S>(&mut Cursor::new(&buf[1..]), &mut out, header, 0)?;
 
         Ok(out)
     }

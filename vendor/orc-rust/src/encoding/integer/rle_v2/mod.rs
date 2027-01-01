@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
+// Modified by ShardLoom on 2027-01-01 for checked whole-run advancement.
 
 use std::{io::Read, marker::PhantomData};
 
@@ -98,18 +100,8 @@ impl<N: NInt, R: Read, S: EncodingSign> RleV2Decoder<N, R, S> {
             sign: Default::default(),
         }
     }
-}
 
-impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> {
-    fn advance(&mut self, n: usize) {
-        self.current_head += n;
-    }
-
-    fn available(&self) -> &[N] {
-        &self.decoded_ints[self.current_head..]
-    }
-
-    fn decode_batch(&mut self) -> Result<()> {
+    fn read_run(&mut self, skip: usize) -> Result<usize> {
         self.current_head = 0;
         self.decoded_ints.clear();
         let header = match try_read_u8(&mut self.reader)? {
@@ -129,7 +121,12 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
                 header,
             )?,
             EncodingType::Direct => {
-                read_direct_values::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?
+                return read_direct_values::<_, _, S>(
+                    &mut self.reader,
+                    &mut self.decoded_ints,
+                    header,
+                    skip,
+                );
             }
             EncodingType::PatchedBase => {
                 read_patched_base::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?
@@ -142,7 +139,21 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
             )?,
         }
 
-        Ok(())
+        Ok(0)
+    }
+}
+
+impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> {
+    fn advance(&mut self, n: usize) {
+        self.current_head += n;
+    }
+
+    fn available(&self) -> &[N] {
+        &self.decoded_ints[self.current_head..]
+    }
+
+    fn decode_batch(&mut self) -> Result<()> {
+        self.read_run(0).map(|_| ())
     }
 
     fn skip_values(&mut self, n: usize) -> Result<()> {
@@ -160,11 +171,14 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
         remaining -= available;
 
         while remaining > 0 {
-            // Decode the next block into buffer
-            // TODO(optimization): avoid decode
-            self.decode_batch()?;
+            // A complete DIRECT run can advance without unpacking. Other
+            // encodings and partial runs retain their ordinary decoder.
+            let skipped = self.read_run(remaining)?;
+            if skipped != 0 {
+                remaining -= skipped;
+                continue;
+            }
 
-            // Skip from the newly decoded buffer
             let decoded_count = self.decoded_ints.len();
             let to_skip = decoded_count.min(remaining);
             self.advance(to_skip);
@@ -810,6 +824,37 @@ mod tests {
         assert_eq!(batch, vec![300, 300, 300]);
 
         Ok(())
+    }
+
+    #[test]
+    fn skipping_complete_direct_runs_consumes_only_padded_bytes_and_keeps_checks() {
+        use crate::encoding::integer::util::rle_v2_decode_bit_width;
+
+        for id in 0_u8..=31 {
+            let bits = rle_v2_decode_bit_width(id);
+            for count in [1_usize, 7, 8, 9, 129, 511, 512] {
+                let mut data = vec![
+                    0x40 | (id << 1) | (((count - 1) >> 8) as u8),
+                    (count - 1) as u8,
+                ];
+                data.resize(2 + (bits * count).div_ceil(8), 0xff);
+                let mut truncated = RleV2Decoder::<i64, _, SignedEncoding>::new(Cursor::new(
+                    &data[..data.len() - 1],
+                ));
+                assert!(truncated.skip(count).is_err());
+                data.extend_from_slice(&[0x00, 0x0e]);
+                let mut decoder = RleV2Decoder::<i64, _, SignedEncoding>::new(Cursor::new(&data));
+                decoder.skip(count).unwrap();
+                assert!(decoder.decoded_ints.is_empty());
+                let mut next = [0; 3];
+                decoder.decode(&mut next).unwrap();
+                assert_eq!(next, [7; 3]);
+            }
+        }
+        let mut invalid = RleV2Decoder::<i16, _, SignedEncoding>::new(Cursor::new([
+            0x7e, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]));
+        assert!(invalid.skip(1).is_err());
     }
 
     #[test]

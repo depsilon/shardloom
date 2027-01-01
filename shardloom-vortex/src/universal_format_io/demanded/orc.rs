@@ -42,6 +42,90 @@ fn source_error(error: orc_rust::error::OrcError) -> ShardLoomError {
     super::generic::decoder::source_error(error.into())
 }
 
+/// Both pricing and opening use the same physical root projection.
+pub(super) fn projection(
+    file: &FileMetadata,
+    schema: &Schema,
+    columns: &[usize],
+) -> orc_rust::projection::ProjectionMask {
+    let names = columns
+        .iter()
+        .map(|&i| schema.field(i).name())
+        .collect::<Vec<_>>();
+    orc_rust::projection::ProjectionMask::named_roots(file.root_data_type(), &names)
+}
+
+/// A stripe total proves neither a projected cost nor permissions to skip
+/// validation. Only aligned, optional integer roots can use this operation.
+pub(super) fn can_price(prepared: &super::PreparedColumnarSource) -> bool {
+    let source = &prepared.source;
+    prepared.evidence().unrestricted()
+        && prepared.projection.iter().all(|&i| {
+            let field = source.schema.field(i);
+            field.is_nullable()
+                && field.metadata().is_empty()
+                && matches!(
+                    field.data_type(),
+                    DataType::Int16 | DataType::Int32 | DataType::Int64
+                )
+        })
+        && source.files.iter().enumerate().all(|(index, file)| {
+            file.orc.is_some() && super::batch_work::fixed_projection(prepared, index).is_some()
+        })
+}
+
+/// The existing demand lease covers the physical root masks and ordinal
+/// scratch. Footer input, parsed storage and decompression have their own
+/// provider leases. Count actual I/O even if a later optional lease declines.
+pub(super) fn price(
+    prepared: &super::PreparedColumnarSource,
+    keys: &[usize],
+    context: &super::NativeExecutionContext<'_>,
+    mut group_cost: impl FnMut(u64, u64, u64) -> Result<()>,
+    directory_bytes: &mut u64,
+) -> Result<()> {
+    let source = &prepared.source;
+    source.validate_generation_controlled(context.cancellation())?;
+    let metrics = Arc::new(super::LocalReadMetrics::default());
+    let memory = super::generic::decoder::orc_memory(context.memory(), context.cancellation());
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(prepared.projection.len())
+        .map_err(failed)?;
+    payload.extend(
+        prepared
+            .projection
+            .iter()
+            .copied()
+            .filter(|index| !keys.contains(index)),
+    );
+    for groups in prepared.row_groups.chunk_by(|a, b| a.file == b.file) {
+        let file = &source.files[groups[0].file];
+        let metadata = file
+            .orc
+            .as_ref()
+            .ok_or_else(|| failed("ORC pricing lost its metadata"))?;
+        let mut input =
+            context.local_source_reader(Arc::clone(&file.identity), Arc::clone(&metrics))?;
+        let masks = [keys, &payload, &prepared.projection]
+            .map(|indices| projection(metadata, &file.schema, indices));
+        for group in groups {
+            context.check_cancelled()?;
+            let stripe = metadata
+                .stripe_metadatas()
+                .get(group.index)
+                .filter(|stripe| stripe.number_of_rows() == group.rows)
+                .ok_or_else(|| failed("ORC stripe changed its bound extent"))?;
+            let prices = stripe.projected_read_bytes(&mut input, metadata, &masks, &memory);
+            *directory_bytes = metrics.bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let [keys, payload, complete] = prices.map_err(source_error)?;
+            group_cost(keys, payload, complete)?;
+        }
+        file.identity.validate()?;
+    }
+    Ok(())
+}
+
 /// Estimate a reader's largest surviving stripe plus one decoded batch.
 /// Stream selection happens inside the provider. Charge the entire physical
 /// stripe here, including indexes and footer, without reading it to plan.

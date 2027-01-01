@@ -481,6 +481,9 @@ fn one_ordered_stripe_can_feed_a_nonmergeable_consumer_without_splitting_it() {
     assert_eq!(run(1), run(4));
 }
 
+#[path = "local_primitive_relational_source_demand_orc_ranked_tests.rs"]
+mod ranked;
+
 #[test]
 fn orc_stripe_bytes_do_not_authorize_a_second_top_k_payload_read() {
     use crate::relational_query::{VortexRelationalOrderKey, VortexRelationalSort};

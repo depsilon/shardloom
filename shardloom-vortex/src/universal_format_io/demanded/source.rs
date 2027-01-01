@@ -68,6 +68,8 @@ pub(super) enum ChunkProjection {
 pub struct LocalColumnarSource {
     #[cfg(test)]
     pub(crate) contributions: Option<Arc<super::ContributionFixture>>,
+    #[cfg(test)]
+    pub(super) message_projection: Option<Arc<super::MessageProjection>>,
     pub(super) collection: LocalDataset,
     pub(super) invalidated: AtomicBool,
     pub(super) format: &'static str,
