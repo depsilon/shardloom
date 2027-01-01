@@ -180,6 +180,10 @@ def completed(fields, observed):
     for key, value in fields.items():
         if key.startswith(IO + "decision_") and str(value).isdecimal():
             counters[key.removeprefix(IO)] = int(value)
+    partial = json.loads(fields[IO + "count_partial_work_json"])
+    for key, value in partial.items():
+        if type(value) is int:
+            counters["count_partial_" + key] = value
     joins = json.loads(fields[IO + "join_work_json"])
     for scope, work in joins.items():
         if isinstance(work, dict):
@@ -307,10 +311,18 @@ def run_operators(observed):
                 memory = (32 if name == "constrained" else 256) << 20
                 with sl.context(transport="native", memory_bytes=memory, max_parallelism=4) as ctx:
                     read_file = getattr(ctx, READERS[kind])
-                    sources = {"events": read_file(paths[kind]["events"])}
+                    primary = "activity" if name == "volume_by_day" else "events"
+                    sources = {primary: read_file(paths[kind][primary])}
                     if name == "duplicates":
                         sources["labels"] = read_file(paths[kind]["labels"])
                     work = _check_values(ctx, sources, name, control, kind, observed, types)
+                    if name == "volume_by_day" and observed:
+                        counts = work["completed"]["counts"]
+                        expected = sum(n for _, n in control[2])
+                        require(work["count_partial_input_rows"] > 0
+                                and counts["finalized_groups"] == len(control[2])
+                                and counts["aggregate_value_rows"] + work["count_partial_input_rows"]
+                                == expected, f"{kind} grouped input accounting discrepancy")
                     proof[kind][name] = work | dict(memory_grant=memory)
     return proof
 

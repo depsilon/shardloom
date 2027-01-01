@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    local_primitives::{native_capacity::ReservedVec, native_relational_expression::keys},
+    local_primitives::{
+        native_capacity::ReservedVec, native_relational_expression::keys, vortex_error,
+    },
     native_provider_memory::decimal,
     resident_session::ResidentVortexSession,
 };
@@ -302,5 +304,128 @@ fn decimal_blocks_respect_cancellation_before_the_first_update() {
         })
         .unwrap_err();
     assert!(err.to_string().contains("cancel"));
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn decimal_shared_typed_totals_preserve_repeated_sliced_deliveries_and_nulls() {
+    const GROUPS: usize = 9;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let dtype = DecimalDType::new(38, 2);
+            let mut actual = vec![Total::default(); GROUPS * 2];
+            let mut expected = actual.clone();
+            for (delivery, rows) in [5, 1537, 7, 2099].into_iter().enumerate() {
+                let mut data = Vec::with_capacity(rows + 2);
+                let mut validity = Vec::with_capacity(rows + 2);
+                data.push(0);
+                validity.push(true);
+                let mut mapping = ReservedVec::new(ctx.memory())?;
+                mapping.reserve(rows)?;
+                for row in 0..rows {
+                    let group = (row * 7 + delivery * 3) % GROUPS;
+                    let value = if row % 2 == 0 {
+                        10_i128.pow(37) + (row as i128 * 101)
+                    } else {
+                        -(10_i128.pow(37) + (row as i128 * 97))
+                    };
+                    let is_null = row % 31 == 4;
+                    mapping.values.push(group);
+                    data.push(if is_null { 10_i128.pow(38) } else { value });
+                    validity.push(!is_null);
+                    if !is_null {
+                        expected[group * 2 + 1].add(value, dtype)?;
+                    }
+                }
+                data.push(0);
+                validity.push(true);
+                let input =
+                    decimal::fixture(Buffer::from(data), dtype, Validity::from_iter(validity));
+                let input = input.slice(1..rows + 1).map_err(vortex_error)?;
+                let column = keys(&input, ctx)?;
+                #[cfg(feature = "native-plan-observation")]
+                let observation = crate::native_physical_observation::Scope::enter();
+                accumulate(
+                    &mut actual,
+                    &GroupOrdinals::Grouped(mapping),
+                    &column,
+                    2,
+                    1,
+                    dtype,
+                    ctx,
+                )?;
+                #[cfg(feature = "native-plan-observation")]
+                {
+                    let mut work = crate::native_physical_observation::Work::default();
+                    observation.complete(&mut work);
+                    assert_eq!(work.computation.raw_cell_requests, 0);
+                    assert_eq!(work.computation.decimal_block_rows, 0);
+                    let valid = (0..rows).filter(|row| row % 31 != 4).count();
+                    assert_eq!(work.computation.decimal_sequential_adds, valid as u64);
+                }
+            }
+            assert_eq!(actual, expected);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[cfg(all(feature = "vortex-write", unix))]
+#[test]
+fn decimal_shared_typed_restored_total_checks_count_before_later_precision_error() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let dtype = DecimalDType::new(38, 2);
+            let mut seed = Total::default();
+            seed.add(-13, dtype)?;
+            let (sum, _) = seed.spill_parts();
+            let mut actual = [Total::from_spill_parts(sum, u64::MAX - 1)];
+            let mut expected = actual[0];
+            expected.add(7, dtype)?;
+
+            let input = decimal::fixture(
+                Buffer::from(vec![7_i128, -8, 10_i128.pow(38)]),
+                dtype,
+                Validity::NonNullable,
+            );
+            let column = keys(&input, ctx)?;
+            let err = accumulate(
+                &mut actual,
+                &GroupOrdinals::Scalar(input.len()),
+                &column,
+                1,
+                0,
+                dtype,
+                ctx,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("count overflow"), "{err}");
+            assert_eq!(actual[0], expected);
+            assert_eq!(actual[0].count(), u64::MAX);
+
+            let independent =
+                decimal::fixture(Buffer::from(vec![-4_i128, 9]), dtype, Validity::NonNullable);
+            let independent_column = keys(&independent, ctx)?;
+            let mut independent_actual = [Total::default()];
+            let mut independent_expected = Total::default();
+            for value in [-4, 9] {
+                independent_expected.add(value, dtype)?;
+            }
+            accumulate(
+                &mut independent_actual,
+                &GroupOrdinals::Scalar(independent.len()),
+                &independent_column,
+                1,
+                0,
+                dtype,
+                ctx,
+            )?;
+            assert_eq!(independent_actual[0], independent_expected);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }

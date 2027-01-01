@@ -145,6 +145,16 @@ fn compare_controls(
             "repeated upstream projection"
         );
         assert_eq!(work.counts.ordinary_join_rows, 0, "repeated upstream join");
+        if original.work["computation"]["decimal_block_rows"] != 0 {
+            let observed = &work.computation;
+            assert_eq!(observed.decimal_block_rows, rows * 2);
+            assert_eq!(
+                original.work["computation"]["decimal_block_values"],
+                observed.decimal_block_values
+            );
+            assert_eq!(observed.decimal_sequential_adds, 0);
+            assert_eq!(observed.raw_cell_requests, 0);
+        }
         let phases = (
             work.computation.aggregate_value_preparations,
             work.computation.group_key_preparations,
@@ -193,6 +203,16 @@ fn computation_isolation_decimal_values_start_after_filter_and_arithmetic() {
         let a = compare_controls(&prepared, check, name);
         assert_eq!(a["counts"]["aggregate_value_rows"], rows);
         assert_eq!(a["computation"]["expression_decimal_rows"], rows * 2);
+        // Each measure must reach the same checked typed reduction, including
+        // the short final delivery after filtering the original input.
+        let valid = (0..ROWS)
+            .filter(|r| r % 11 > 2 && value(*r).is_some())
+            .count() as u64;
+        let work = &a["computation"];
+        assert_eq!(work["decimal_block_rows"], rows * 2);
+        assert_eq!(work["decimal_block_values"], valid * 2);
+        assert_eq!(work["decimal_sequential_adds"], 0);
+        assert_eq!(work["raw_cell_requests"], 0);
         drop(prepared);
         assert_eq!(pool.snapshot().reserved_bytes, 0);
     }

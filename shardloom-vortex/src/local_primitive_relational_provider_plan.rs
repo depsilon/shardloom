@@ -281,8 +281,13 @@ pub(super) fn lower(
             _ => break,
         }
     }
-    if let Step::Aggregate { input: child, spec } = plan.kind() {
-        let input = file_aggregate_input(child, spec, source, resident, parallel)?;
+    if let Step::Aggregate {
+        input: child,
+        spec,
+        count_partial,
+    } = plan.kind()
+    {
+        let input = file_aggregate_input(child, spec, source, resident, parallel, count_partial)?;
         return lower_aggregate(input, spec, source, output, limit, order, having);
     }
     if !having.is_empty() {
@@ -389,7 +394,15 @@ fn file_aggregate_input(
     source: &DType,
     resident: Option<shardloom_core::FloatPolicy>,
     parallel: bool,
+    count_partial: bool,
 ) -> Option<Input> {
+    // Binding proved a total order. Each delivery supplies its own validity.
+    // Keep the credited weighted group owner. The file scan beneath it
+    // still owns projection, pruning and encoded values. Explicit spill
+    // permission, if present, belongs to the complete file operation.
+    if resident.is_some() && count_partial {
+        return None;
+    }
     if spec.measures.is_empty()
         || spec.measures.len() > 1024
         || spec.groups.len() > 1024

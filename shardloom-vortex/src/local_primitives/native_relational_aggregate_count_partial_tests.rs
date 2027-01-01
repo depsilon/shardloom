@@ -14,6 +14,9 @@ mod weights;
 #[path = "native_relational_aggregate_count_owners_tests.rs"]
 mod owners;
 
+#[path = "native_relational_aggregate_count_dictionary_tests.rs"]
+mod dictionary;
+
 fn binding(dtype: &DType, argument: bool) -> Spec {
     let groups = vec![("g".into(), dtype.clone())];
     Spec {
@@ -139,6 +142,55 @@ fn count_partial_preserves_every_integer_group_across_physical_inputs() {
             assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
     }
+}
+
+#[test]
+fn count_partial_checks_the_visible_key_domain_for_each_nullable_delivery() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let valid = input(
+                PrimitiveArray::from_option_iter([Some(2_i64), Some(1), Some(2), Some(1)])
+                    .into_array(),
+            );
+            let mixed = input(
+                PrimitiveArray::from_option_iter([None, Some(2_i64), None, Some(2)]).into_array(),
+            );
+            let spec = binding(&DType::Primitive(PType::I64, Nullability::Nullable), false);
+            let mut aggregate = Aggregate::new(&spec, context.memory())?;
+            assert!(try_consume(&mut aggregate, &valid, context, 1024)?);
+            assert!(!try_consume(&mut aggregate, &mixed, context, 1024)?);
+            aggregate.consume(&mixed, context, 1024)?;
+            assert!(try_consume(&mut aggregate, &valid, context, 1024)?);
+            let mut groups = BTreeMap::new();
+            aggregate.finish(context, 1024, &mut |array| {
+                let field = logical_field_from_native_array(&array, "g")?;
+                assert!(field.dtype().is_nullable());
+                let key = keys(&field, context)?;
+                let count = keys(&logical_field_from_native_array(&array, "n")?, context)?;
+                for row in 0..array.len() {
+                    let day = match key.raw_cell(row)? {
+                        Cell::NonnegativeInteger(day) => Some(day),
+                        Cell::Null => None,
+                        _ => panic!("unexpected key"),
+                    };
+                    let Cell::NonnegativeInteger(n) = count.raw_cell(row)? else {
+                        panic!("unexpected count")
+                    };
+                    assert!(groups.insert(day, n).is_none());
+                }
+                Ok(())
+            })?;
+            assert_eq!(
+                groups,
+                BTreeMap::from([(None, 2), (Some(1), 4), (Some(2), 6)])
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]
@@ -513,7 +565,7 @@ fn count_partial_reduced_buffer_denial_and_surviving_child_keep_exact_credits() 
                 .memory()
                 .reserve(context.memory().snapshot().limit_bytes - initial - metadata - 16)?;
             assert!(
-                reduced_keys("g", &partial, context)?.is_none(),
+                reduced_keys("g", Nullability::NonNullable, &partial, context)?.is_none(),
                 "alignment capacity must be charged"
             );
             assert_eq!(
@@ -522,7 +574,7 @@ fn count_partial_reduced_buffer_denial_and_surviving_child_keep_exact_credits() 
             );
             assert_eq!(context.memory().snapshot().denied_reservations, 1);
             drop(blocked);
-            let reduced = reduced_keys("g", &partial, context)?.unwrap();
+            let reduced = reduced_keys("g", Nullability::NonNullable, &partial, context)?.unwrap();
             let retained = context.memory().snapshot().reserved_bytes;
             assert!(
                 retained

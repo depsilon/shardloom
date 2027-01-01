@@ -6,6 +6,7 @@ use super::{
     AggregateSingleNumericKey, AggregateValueTransform, GroupedAggregateStates,
     VortexLocalPrimitiveExecutionPolicy, VortexQueryPrimitiveRequest,
     aggregate_chunk_jobs::{AggregateChunkJobs, ChunkWorkerContext},
+    native_numeric_owner::NativeNumericOwner,
     numeric_count_partial::{self, NumericCountKey, OwnedNumericCounts},
     numeric_count_partitions::{self, NumericPartition, NumericPartitions},
     string_count_partial::{self, CountSlotScratchPool, StringCountMerge, StringCountPartial},
@@ -789,28 +790,11 @@ impl SingleCountWorkers {
     ) -> Result<bool> {
         let started = Instant::now();
         let array = super::logical_field_from_native_array(chunk, &self.column)?;
-        let (numeric_rows, dict_scratch_bytes) = if !matches!(self.kind, KeyKind::Utf8)
-            && let Some(dict) = array.as_opt::<Dict>()
-        {
-            let values_len = dict.values().len();
-            (
-                values_len,
-                numeric_dict_scratch_bytes(self.kind, values_len)?,
-            )
-        } else if array.as_opt::<Constant>().is_some() {
-            (usize::from(!array.is_empty()), 0)
-        } else {
-            (array.len(), 0)
-        };
         let partial_bytes = match self.kind {
             KeyKind::Utf8 => string_count_partial::partial_bytes(&array)?,
-            KeyKind::I32 => numeric_count_partial::partial_bytes::<i32>(numeric_rows)?,
-            KeyKind::I64 | KeyKind::U64 => {
-                numeric_count_partial::partial_bytes::<u64>(numeric_rows)?
-            }
-        }
-        .checked_add(dict_scratch_bytes)
-        .ok_or_else(|| failed("task partial bytes overflowed"))?;
+            KeyKind::I32 => numeric_bytes::<i32>(&array)?,
+            KeyKind::I64 | KeyKind::U64 => numeric_bytes::<u64>(&array)?,
+        };
         let deferred_metadata = if self.partitions.is_some() {
             StringCountPartial::deferred_metadata_bytes()
         } else {
@@ -1704,16 +1688,16 @@ fn merge_numeric(
     Ok(())
 }
 
-fn numeric_dict_scratch_bytes(kind: KeyKind, values_len: usize) -> Result<u64> {
-    let key_pair_bytes = match kind {
-        KeyKind::I32 => size_of::<(i32, u64)>(),
-        KeyKind::I64 | KeyKind::U64 => size_of::<(u64, u64)>(),
-        KeyKind::Utf8 => return Ok(0),
+fn numeric_bytes<K: NumericCountKey>(array: &ArrayRef) -> Result<u64> {
+    if let Some(dict) = array.as_opt::<Dict>() {
+        return numeric_count_partial::dictionary_bytes::<K>(dict.values().len());
+    }
+    let rows = if array.is::<Constant>() {
+        usize::from(!array.is_empty())
+    } else {
+        array.len()
     };
-    values_len
-        .checked_mul(size_of::<u64>() + key_pair_bytes)
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .ok_or_else(|| failed("numeric dictionary scratch capacity overflowed"))
+    numeric_count_partial::partial_bytes::<K>(rows)
 }
 
 fn validate_non_null_primitive_validity(
@@ -1732,97 +1716,6 @@ fn validate_non_null_primitive_validity(
         )));
     }
     Ok(())
-}
-
-fn count_dict_code_slice<T: Copy>(
-    codes: &[T],
-    counts: &mut [u64],
-    worker: &ChunkWorkerContext,
-    to_index: impl Fn(T) -> Option<usize>,
-) -> Result<()> {
-    for (row, &code) in codes.iter().enumerate() {
-        if row.is_multiple_of(4096) {
-            worker.check_cancelled()?;
-        }
-        let index = to_index(code)
-            .filter(|&idx| idx < counts.len())
-            .ok_or_else(|| failed("numeric dictionary code exceeded values length"))?;
-        counts[index] = counts[index]
-            .checked_add(1)
-            .ok_or_else(|| failed("numeric dictionary code frequency overflowed u64"))?;
-    }
-    Ok(())
-}
-
-fn count_numeric_dict_codes(
-    codes: &PrimitiveArray,
-    values_len: usize,
-    worker: &ChunkWorkerContext,
-) -> Result<Vec<u64>> {
-    if !matches!(
-        vortex::array::arrays::primitive::PrimitiveArrayExt::validity(codes),
-        Validity::NonNullable | Validity::AllValid
-    ) {
-        return Err(failed(
-            "numeric dictionary codes lost their admitted nonnullable validity",
-        ));
-    }
-    let mut counts = Vec::new();
-    counts.try_reserve_exact(values_len).map_err(|error| {
-        failed(&format!(
-            "dictionary code histogram allocation failed: {error}"
-        ))
-    })?;
-    counts.resize(values_len, 0_u64);
-    match codes.ptype() {
-        PType::U8 => count_dict_code_slice(codes.as_slice::<u8>(), &mut counts, worker, |c| {
-            Some(usize::from(c))
-        })?,
-        PType::U16 => count_dict_code_slice(codes.as_slice::<u16>(), &mut counts, worker, |c| {
-            Some(usize::from(c))
-        })?,
-        PType::U32 => count_dict_code_slice(codes.as_slice::<u32>(), &mut counts, worker, |c| {
-            usize::try_from(c).ok()
-        })?,
-        PType::U64 => count_dict_code_slice(codes.as_slice::<u64>(), &mut counts, worker, |c| {
-            usize::try_from(c).ok()
-        })?,
-        PType::I8 => count_dict_code_slice(codes.as_slice::<i8>(), &mut counts, worker, |c| {
-            usize::try_from(c).ok()
-        })?,
-        PType::I16 => count_dict_code_slice(codes.as_slice::<i16>(), &mut counts, worker, |c| {
-            usize::try_from(c).ok()
-        })?,
-        PType::I32 => count_dict_code_slice(codes.as_slice::<i32>(), &mut counts, worker, |c| {
-            usize::try_from(c).ok()
-        })?,
-        PType::I64 => count_dict_code_slice(codes.as_slice::<i64>(), &mut counts, worker, |c| {
-            usize::try_from(c).ok()
-        })?,
-        _ => return Err(failed("numeric dictionary codes must have integer ptype")),
-    }
-    Ok(counts)
-}
-
-fn count_numeric_dict_values<K: NumericCountKey>(
-    values: &[K],
-    counts: &[u64],
-    rows: u64,
-    worker: &ChunkWorkerContext,
-    lease: &mut MemoryLease,
-) -> Result<OwnedNumericCounts<K>> {
-    let mut weighted = Vec::new();
-    weighted.try_reserve_exact(values.len()).map_err(|error| {
-        failed(&format!(
-            "dictionary weighted pair allocation failed: {error}"
-        ))
-    })?;
-    for (&key, &weight) in values.iter().zip(counts.iter()) {
-        if weight > 0 {
-            weighted.push((key, weight));
-        }
-    }
-    numeric_count_partial::count_numeric_weighted_pairs(&weighted, rows, worker, lease)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1866,7 +1759,14 @@ fn count_numeric_chunk(
         if codes.len() != array.len() {
             return Err(failed("numeric dictionary codes changed length"));
         }
-        let counts = count_numeric_dict_codes(&codes, values.len(), worker)?;
+        let codes = NativeNumericOwner::new(codes, &mut ctx)?;
+        let counts = numeric_count_partial::count_codes(
+            &codes,
+            0..codes.len(),
+            values.len(),
+            worker,
+            lease,
+        )?;
         let canonicalization_nanos = started.elapsed().as_nanos();
         let started = Instant::now();
         let mut work = NumericWork {
@@ -1878,7 +1778,7 @@ fn count_numeric_chunk(
         };
         return match kind {
             KeyKind::I32 => {
-                let counted = count_numeric_dict_values(
+                let counted = numeric_count_partial::count_labels(
                     values.as_slice::<i32>(),
                     &counts,
                     rows,
@@ -1889,7 +1789,7 @@ fn count_numeric_chunk(
                 Ok(Partial::Signed32(counted, work))
             }
             KeyKind::I64 => {
-                let counted = count_numeric_dict_values(
+                let counted = numeric_count_partial::count_labels(
                     values.as_slice::<i64>(),
                     &counts,
                     rows,
@@ -1900,7 +1800,7 @@ fn count_numeric_chunk(
                 Ok(Partial::Signed(counted, work))
             }
             KeyKind::U64 => {
-                let counted = count_numeric_dict_values(
+                let counted = numeric_count_partial::count_labels(
                     values.as_slice::<u64>(),
                     &counts,
                     rows,
