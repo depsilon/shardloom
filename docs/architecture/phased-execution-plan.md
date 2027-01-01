@@ -257,7 +257,7 @@ Current autonomous execution order:
 
 ### Current execution
 
-**Item 20 continues with Series 4A after the Series 3B checks.** The [December design review](native-execution-design-review-2026-12-11.md)
+**Item 20 continues with Series 4C after the Series 4A and 4B checks.** The [December design review](native-execution-design-review-2026-12-11.md)
 and RFC 0044 cover one source-to-result plan. SQL, DataFrames, the CLI and
 embedded requests share the same Rust operators. File adapters establish
 read and write capabilities. The engine owns demand, validation, scheduling,
@@ -265,7 +265,7 @@ memory and result semantics. A workload name cannot select an execution path.
 
 | Order | What to do next | What would close it |
 | --- | --- | --- |
-| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and execute [Series 4A–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
+| 1. Shared analytical work | Use the verified [Series 3B](architectural-performance-review-2026-12-30.md#series-3b) work and complete [Series 4C–4E](#series-4--universal-physical-execution-and-representation-parity) in order. | Require actual physical work, validation and ownership evidence. Reserve the isolated comparison for 4E. CPU studies stay paused and the 90% goal stays open. |
 | 2. Portable execution | [Run the existing worker on one approved host](#portable-execution-and-platform-integration). | Verify durable output after interrupted workers, selective remote reads and the host's usage record. Local leases and manifests cover only local behavior. |
 | 3. Foundry and rich data | Verify the installed package and transactions in the [target enrollment](native-foundry-integration-2026-10-25.md#three-working-deliverables). Revisit deeper payloads only after Foundry and a demonstrated user need. | Require independent readback, failed publication, recovery, resource and cancellation evidence. The public nesting limit stays at 24. Item 19 remains open. |
 | 4. AI data workflows | Complete [consumer and retrieval measurements](#ai-workflow-acceptance) after platform prerequisites. | Match the frozen population, quality, memory and ownership checks. Local loader and ranking tests establish correctness for their tested cases. |
@@ -301,30 +301,32 @@ the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledge
 
 ###### 4A — first demonstrated disparity (§§3–5, 12)
 
-- [ ] Extend completed physical observations with worker contributions and decline reasons.
+- [x] Extend completed physical observations with worker contributions and decline reasons.
 - [x] Verify asymmetric mixed inputs and detect source substitution through all applicable entry points ([3B controls](architectural-performance-review-2026-12-30.md#series-3b)).
-- [ ] Establish independent, untimed analytical controls for all 22 shapes and operator families.
-- [ ] Reproduce the carried temporal key difference in installed Python and native Rust.
-- [ ] Resolve bounded multi-segment coordinates with whole-domain preflight and cancellation.
-- [ ] Integrate with existing key ownership, validation and retained workspace.
-- [ ] Verify grouped join contributions, multiplicity, values and emitted groups across providers.
+- [x] Establish independent, untimed analytical controls for all 22 shapes and operator families.
+- [x] Reproduce the carried temporal key difference in installed Python and native Rust.
+- [x] Resolve bounded multi-segment coordinates with whole-domain preflight and cancellation.
+- [x] Integrate with existing key ownership, validation and retained workspace.
+- [x] Verify grouped join contributions, multiplicity, values and emitted groups across providers.
 - [x] Verify whole-group staged-read admission with retained and discarded keys, one and four workers ([3B controls](architectural-performance-review-2026-12-30.md#series-3b)).
-- [ ] Verify refusal, late failure, release and recovery without restarting committed reads.
+- [x] Verify refusal, late failure, release and recovery without restarting committed reads.
 
-Exit after resolving a measured representation gap on the production path.
+The [installed comparison](../benchmarks/evidence/physical-parity-2027-01-01/README.md)
+shows all four readers reached 25,298 direct contributions on the carried temporal key.
 
 ###### 4B — downstream kernel inheritance (§§6–9)
 
-- [ ] Bind consumer-specific access requirements and deterministic cost dominance.
-- [ ] Reuse compatible prepared representations within the operation.
-- [ ] Unify equivalent validation obligations and preserve diagnostic order.
-- [ ] Verify signed and segmented probe eligibility independently of index and hit-rate decisions.
-- [ ] Verify direct aggregate execution over matched positions and repeated coordinates.
-- [ ] Extend applicable encoded contribution sources with disjoint population proofs.
-- [ ] Verify grouping, decimal, dictionary, selection and NULL semantics.
-- [ ] Compare decisions on equivalent evidence and document all material declines.
+- [x] Bind consumer-specific access requirements and deterministic cost dominance.
+- [x] Reuse compatible prepared representations within the operation.
+- [x] Unify equivalent validation obligations and preserve diagnostic order.
+- [x] Verify signed and segmented probe eligibility independently of index and hit-rate decisions.
+- [x] Verify direct aggregate execution over matched positions and repeated coordinates.
+- [x] Extend applicable encoded contribution sources with disjoint population proofs.
+- [x] Verify grouping, decimal, dictionary, selection and NULL semantics.
+- [x] Compare decisions on equivalent evidence and document all material declines.
 
-Exit when each material join, grouping and aggregation difference has a tested explanation.
+The [completed work](../benchmarks/evidence/physical-parity-2027-01-01/README.md#remaining-differences)
+distinguishes access, validation, shape and selectivity across 22 analytical controls.
 
 ###### 4C — portable reader operations (§§10–11)
 
@@ -370,6 +372,18 @@ Exit when equivalent evidence reaches applicable read, prepare, execute, collect
 
 Keep additional timings and CPU profiling paused. Neither the four-input
 geometric mean nor an architectural gain changes the Parquet decision rule.
+
+**After the Series 4 review.** Revisit Vortex-specific opportunities from
+the [prior trials](architectural-performance-review-2026-12-30.md) and the
+[retired execution routes](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions).
+Check the old file operator and output producer against the surviving binder,
+key owners, source and sink before porting any technique. Compare G220's
+retained static filters with the removed single-child and aligned-probe
+trials (G221–G222). Review the dropped grouping, validation, join and replay
+trials against the newly demonstrated physical coverage. Preserve each
+historical decision and require a concrete change in mechanism or evidence
+before reopening an experiment. Keep the single native operator and the
+same ownership and validation contract. This follow-up authorizes no timing.
 
 **Series 3, universal physical execution.** The December 31
 implementation brief replaces the earlier order under item 20 and

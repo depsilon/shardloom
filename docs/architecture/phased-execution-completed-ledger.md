@@ -23,6 +23,17 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, physical execution parity 4A and 4B
+
+Integrated the [bounded segment and consumer changes](universal-physical-execution-parity-2027-01-01.md#4a-and-4b-execution-evidence).
+The [installed controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md)
+record 112 current observations and eight prior observations. The carried
+temporal grouping key now reaches the direct position plan on all four
+readers. The signed probe can distinguish a qualifying representation
+from a sparse initial population. Exact packed integer contributions
+keep the original validity domain. Worker observations are diagnostic
+only. These checks leave G223, G245 and the benchmark policy unchanged.
+
 #### January 1, 2027 — Harden inherited physical execution
 
 [Series 3B on #2021](https://github.com/depsilon/shardloom/pull/2021)

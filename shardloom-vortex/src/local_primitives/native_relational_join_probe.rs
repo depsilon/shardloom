@@ -256,11 +256,15 @@ impl Join<'_> {
         } else if !self.spec.unique_inner(&self.index) {
             decline!(shape)
         } else if let Some(index) = self.index.independent_probes() {
-            if let Some(keys) = SignedKeys::bind(left, self.spec.left_keys.len()) {
-                Some((index, keys))
-            } else {
-                decline!(representation)
+            let keys = SignedKeys::bind(left, self.spec.left_keys.len());
+            #[cfg(feature = "native-plan-observation")]
+            if keys.is_none() {
+                context.observe_physical(|work| {
+                    let count = &mut work.probes.representation;
+                    *count = count.saturating_add(1);
+                })?;
             }
+            keys.map(|keys| (index, keys))
         } else {
             decline!(index)
         };

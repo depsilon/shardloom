@@ -780,6 +780,35 @@ that same proof for finite floating values or legal decimal coefficients.
 Predicate pushdown, validation of derived values and permission to skip
 unmatched values are independent obligations.
 
+### 4A and 4B execution evidence
+
+The [installed comparison](../benchmarks/evidence/physical-parity-2027-01-01/README.md)
+records completed work for all four inputs. Each of the 22 analytical shapes
+and six operator controls ran on independent data. The observation build
+keeps plan and worker evidence separate. No new performance decision follows
+from this check.
+
+The Vortex temporal key crosses a filter, slice, chunked extension storage,
+frame and packed integers. Restoring its exact coordinate domain gave the
+same grouped operation on every input. All four produced 25,298 direct
+aggregate rows from 144,965 intermediate matches with 485,491 validated
+cells, 16 direct fact batches and ten final groups after ordering. The
+smaller RETAIL control reached 48 direct contributions. A late patched
+child, unsupported temporal unit, insufficient grant or excessive
+fragmentation declines before publication. Failed or cancelled committed
+work still returns its original error.
+
+The join uses the existing prepared source as its scope. Both the build
+and the fact side must prove any key reused through a match frame. A
+column needed as a selected expression operand must retain that access.
+Vortex decimal leaves expose buffers, declared precision and masks.
+`native_payload_validation_typed` checks resident bounds and mask shape.
+`native_relational_match_carry` validates coefficients against their
+declared precision, then publishes segments only after the entire
+domain qualifies. A bad unmatched coefficient declines the optional
+proof, preserving normal error order. This proof cannot certify other
+coordinates or an encoded decimal reconstruction.
+
 
 ## 22. Review standard
 
