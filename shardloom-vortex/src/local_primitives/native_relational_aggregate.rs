@@ -675,6 +675,12 @@ impl<'a> Aggregate<'a> {
                 "aggregate specification does not admit contiguous-range state merge",
             ));
         }
+        if let Some(groups) = &mut self.groups {
+            groups.release_short_groups();
+        }
+        if let Some(groups) = &mut other.groups {
+            groups.release_short_groups();
+        }
         self.complete_products(context)?;
         other.complete_products(context)?;
         // Capacity arriving at this merge, including moves. Excludes key owners,
@@ -1403,8 +1409,16 @@ impl<'a> Aggregate<'a> {
             return context.check_cancelled();
         }
         self.prepare_compact(array, context)?;
+        let mut slots;
         let all_ordinals = if let Some(groups) = &mut self.groups {
-            GroupOrdinals::Grouped(groups.intern_batch(array.clone(), context, batch_rows)?)
+            // Reuse the first allocation's worth of established positions on
+            // the stack. A miss still resolves the full span in source order.
+            slots = [0; 8];
+            if groups.known_short(array, context, batch_rows, &mut slots)? {
+                GroupOrdinals::Known(&slots[..array.len()])
+            } else {
+                GroupOrdinals::Grouped(groups.intern_batch(array.clone(), context, batch_rows)?)
+            }
         } else {
             GroupOrdinals::Scalar(array.len())
         };

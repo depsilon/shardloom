@@ -13,6 +13,7 @@ const MAX_SLOTS: usize = 16_384;
 
 #[path = "native_relational_key_cache_inline.rs"]
 mod inline;
+pub(in crate::local_primitives) use inline::ShortGroups;
 
 #[path = "native_relational_key_cache_groups.rs"]
 mod groups;

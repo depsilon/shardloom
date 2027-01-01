@@ -59,9 +59,9 @@ pub(super) trait Rows {
         rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef>;
-    /// Only fresh input owns a dictionary whose codes may recur in a later
-    /// batch. A merged partial already carries unique rows and retained hashes.
-    fn dictionary_input(&self) -> Option<&Batch> {
+    /// Fresh input can repeat individual values or an entire code domain.
+    /// A merged partial already carries unique rows and retained hashes.
+    fn fresh_input(&self) -> Option<&Batch> {
         None
     }
 }
@@ -112,7 +112,7 @@ impl Rows for Batch {
             context,
         )
     }
-    fn dictionary_input(&self) -> Option<&Batch> {
+    fn fresh_input(&self) -> Option<&Batch> {
         Some(self)
     }
 }

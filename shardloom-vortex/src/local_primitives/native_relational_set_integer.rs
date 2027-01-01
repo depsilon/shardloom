@@ -579,6 +579,10 @@ impl Index {
         }
     }
 
+    pub(super) fn can_reuse_ordinals(&self, groups: usize) -> bool {
+        matches!(self, Self::Hash { next_review, .. } if next_review.allowance(groups).is_none())
+    }
+
     pub(super) fn prepare<'a>(
         &mut self,
         table: &Table,

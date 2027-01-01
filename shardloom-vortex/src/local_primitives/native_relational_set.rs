@@ -5,7 +5,7 @@ use super::{
     native_local_selection::{LocalSelection, OrderedSelection},
     native_relational_batch::{Batch, Gather, Table, failed},
     native_relational_index::{JoinKeys, Ordinals, RowIndex},
-    native_relational_keys::{IntegerGroups, KeyLookupCache},
+    native_relational_keys::{IntegerGroups, KeyLookupCache, ShortGroups},
     native_relational_rows::Rows,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -34,6 +34,7 @@ enum Domain {
     Dictionary(EpochDomainMap),
     Mixed(Box<mixed::Directory>),
     Matched(IntegerGroups),
+    Short(ShortGroups),
     Contributions(Contributions),
 }
 
@@ -377,6 +378,54 @@ impl<'a> RowSet<'a> {
             .review_count_sample(&self.table, input_rows, range_rows, context)
     }
 
+    /// An ordinal is reusable only for original values under this exact
+    /// append-only index. Never bypass a pending directory review.
+    pub(super) fn known_short(
+        &mut self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        slots: &mut [usize],
+    ) -> Result<bool> {
+        let Some(Domain::Short(tile)) = &mut self.epoch_domain else {
+            return Ok(false);
+        };
+        if !tile.funded(context.memory())? {
+            self.epoch_domain = None;
+            return Ok(false);
+        }
+        let [(name, dtype)] = &self.fields[..] else {
+            return Ok(false);
+        };
+        if array.is_empty()
+            || array.len() > slots.len()
+            || batch_rows == 0
+            || !self.nulls_equal
+            || !self.index.can_reuse_ordinals(self.table.rows())
+        {
+            return Ok(false);
+        }
+        self.index.ensure_building()?;
+        context.check_cancelled()?;
+        if !tile.resolve(
+            array,
+            name,
+            dtype,
+            self.table.rows(),
+            &mut slots[..array.len()],
+        ) {
+            return Ok(false);
+        }
+        observe_computation!(also_debug; group_ordinal_rows += array.len() as u64, group_input_batches += 1);
+        Ok(true)
+    }
+
+    pub(super) fn release_short_groups(&mut self) {
+        if matches!(self.epoch_domain, Some(Domain::Short(_))) {
+            self.epoch_domain = None;
+        }
+    }
+
     pub(super) fn release_transient_caches(&mut self) {
         self.index.discard_count_sample();
         self.epoch_domain = None;
@@ -690,9 +739,8 @@ impl<'a> RowSet<'a> {
         if other.is_none()
             && self.fields.len() == 1
             && matches!(self.fields[0].1, DType::Utf8(_) | DType::Binary(_))
-            && let Some((domain, valid, codes, binary)) = batch
-                .dictionary_input()
-                .and_then(Batch::variable_dict_epoch)
+            && let Some((domain, valid, codes, binary)) =
+                batch.fresh_input().and_then(Batch::variable_dict_epoch)
             && let Some(mut slots) = EpochDomainMap::admit(
                 match self.epoch_domain.take() {
                     Some(Domain::Dictionary(domain)) => Some(domain),
@@ -722,7 +770,7 @@ impl<'a> RowSet<'a> {
         if other.is_none()
             && self.nulls_equal
             && self.fields.len() == 2
-            && let Some(pair) = batch.dictionary_input().and_then(mixed::Pair::bind)
+            && let Some(pair) = batch.fresh_input().and_then(mixed::Pair::bind)
             && let Some(mut directory) = pair.admit(self.epoch_domain.take(), context)?
         {
             pair.visit(
@@ -764,14 +812,26 @@ impl<'a> RowSet<'a> {
             && integer.is_none()
             && self.nulls_equal
             && matches!(&self.fields[..], [(_, a), (_, b)] if a.is_int() && b.is_int());
-        let previous = match self.epoch_domain.take() {
-            Some(Domain::Matched(groups)) if carry => Some(groups),
-            _ => None,
-        };
-        let mut cache = if integer.is_some() {
-            None
+        let previous = self.epoch_domain.take();
+        let (span_rows, mut cache) = if integer.is_some() {
+            (0, None)
+        } else if mapping.is_some()
+            && batch.len() < 64
+            && self.nulls_equal
+            && matches!(&self.fields[..], [(_,dtype)] if dtype.is_int())
+            && let Some(key) = batch.fresh_input().and_then(|b| b.key_column(0))
+        {
+            let prior = match previous {
+                Some(Domain::Short(domain)) => Some(domain),
+                _ => None,
+            };
+            ShortGroups::bind(prior, key, self.rows(), context.memory())?
         } else {
-            batch.key_cache(context, previous)?
+            let previous = match previous {
+                Some(Domain::Matched(groups)) if carry => Some(groups),
+                _ => None,
+            };
+            (0, batch.key_cache(context, previous)?)
         };
         let bound = integer
             .or_else(|| other.and_then(|(members, _)| members.direct_columns(batch)))
@@ -792,6 +852,10 @@ impl<'a> RowSet<'a> {
             if let Some(probe) = probe
                 && let Some(group) = probe.group()
             {
+                #[cfg(any(feature = "native-plan-observation", all(test, debug_assertions)))]
+                if span_rows != 0 {
+                    observe_computation!(also_debug; short_group_hits+=1);
+                }
                 if let Some(mapping) = &mut mapping {
                     mapping.values.push(group);
                 }
@@ -830,7 +894,9 @@ impl<'a> RowSet<'a> {
         }
         // A shifted distribution should sample its new bounds on the
         // next frame. Misses have already used the exact row index.
-        Ok(if carry && outside <= batch.len() / 2 {
+        Ok(if span_rows != 0 {
+            Some(Domain::Short(ShortGroups::complete(span_rows, cache)))
+        } else if carry && outside <= batch.len() / 2 {
             cache
                 .and_then(KeyLookupCache::into_integer_groups)
                 .map(Domain::Matched)
