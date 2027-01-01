@@ -256,8 +256,8 @@ still requires all 444 checks.
 
 | Whole-workflow measure | G223 | G246 | Supplementary objective |
 | --- | ---: | ---: | --- |
-| Ratio to DuckDB | 1.265× | 1.299× | ≤1.00× |
-| Ratio to DataFusion | 1.386× | 1.422× | ≤1.00× |
+| Ratio to DuckDB | 1.265× | 1.298× | ≤1.00× |
+| Ratio to DataFusion | 1.386× | 1.423× | ≤1.00× |
 | Ratio to Polars | 1.607× | 1.650× | Consistently competitive on comparable tasks |
 | TPC-H ratio to DuckDB | 1.954× | 2.033× | ≤1.00× |
 | Above twice DuckDB, all common | 37/109 | 38/109 | ≤5% |
@@ -443,7 +443,10 @@ the declared scope. No numeric rating follows automatically from a merge.
 
 ## Verification entry points
 
-Begin with these repository checks and extend them for each new mechanism.
+Run `python -B -m unittest discover -s python/tests -p test_engine_roadmap.py`
+to verify the review coverage, competitive gates, certification categories
+and historical scorecard against the saved records. Use the checks below
+for each implementation.
 Require actual test discovery, retain failures and record the exact artifact,
 configuration and feature set. Run the workspace checks from [AGENTS.md](../../AGENTS.md)
 and the [native procedure](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-verification)
