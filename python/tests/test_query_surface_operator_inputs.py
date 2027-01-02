@@ -33,7 +33,8 @@ class OperatorInputTests(unittest.TestCase):
         after = date(1995, 3, 16)
         start = date(1993, 10, 1)
         rows = {
-            "nation": [(9,), (9,), (None,)],
+            "region": [(7, "ASIA"), (7, "ASIA"), (8, "EUROPE"), (None, "ASIA")],
+            "nation": [(9, 7), (9, 7), (None, 7), (10, 7), (11, None)],
             "customer": [(3, "BUILDING", 9), (3, "AUTO", None), (None, "BUILDING", 9)],
             "orders": [(1, 3, start), (1, 3, start), (2, 3, date(1994, 1, 1)),
                        (3, None, start), (None, 3, start)],
@@ -51,7 +52,15 @@ class OperatorInputTests(unittest.TestCase):
             # lines once per matching order and customer, including the NULL.
             # Profit has two matching orders for line 1 and one without a
             # customer. Each matches two parts, supplies, suppliers and nations.
-            self.assertEqual(contribution_rows(rows), {"q03": 4, "q09": 48, "q10": 8, "q18": 12})
+            # The single qualifying order matches one customer, two suppliers,
+            # two nations and two regions. The customer's NULL cannot match.
+            expected = {"q03": 4, "q05": 8, "q09": 48, "q10": 8, "q18": 12}
+            self.assertEqual(contribution_rows(rows), expected)
+            rows["supplier"].extend([(5, 10), (5, 11)])
+            rows["orders"].append((2, 3, date(1995, 1, 1)))
+            self.assertEqual(contribution_rows(rows)["q05"], 8)
+            rows["orders"].append((2, 3, date(1994, 12, 31)))
+            self.assertEqual(contribution_rows(rows)["q05"], 16)
 
     def test_integrated_execution_records_match_the_observed_and_ordinary_builds(self):
         root = ROOT / "docs" / "benchmarks" / "evidence" / "physical-parity-2027-01-01"

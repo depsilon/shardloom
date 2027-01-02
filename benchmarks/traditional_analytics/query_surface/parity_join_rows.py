@@ -5,7 +5,7 @@ from collections import Counter
 from datetime import date
 
 
-DIRECT_CASES = frozenset(("q03", "q09", "q10", "q18"))
+DIRECT_CASES = frozenset(("q03", "q05", "q09", "q10", "q18"))
 
 
 def check_contributions(kind, name, work, expected):
@@ -41,25 +41,35 @@ def _rows(files, name, *columns):
 def contribution_rows(files):
     """Count the inputs to grouping before ordering, aggregation or LIMIT.
 
-    These four shapes use the independent eight-table corpus. An order
+    These five shapes use the independent eight-table corpus. An order
     contributes once per matching line and matching dimension combination.
     Membership in the quantity subquery contributes at most once per order.
     """
-    nations = Counter(key for (key,) in _rows(files, "nation", "n_nationkey") if key is not None)
+    regions = Counter(key for key, name in _rows(files, "region", "r_regionkey", "r_name")
+                      if key is not None and name == "ASIA")
+    nations, asia = Counter(), Counter()
+    for nation, region in _rows(files, "nation", "n_nationkey", "n_regionkey"):
+        if nation is not None:
+            nations[nation] += 1
+            if region in regions:
+                asia[nation] += regions[region]
     # Profit joins on both partsupp fields. Duplicate keys multiply,
     # while a NULL join field can never match a NULL on the other side.
     green = Counter(part for part, name in _rows(files, "part", "p_partkey", "p_name")
                     if part is not None and name is not None and "green" in name)
-    suppliers = Counter()
+    suppliers, local_suppliers = Counter(), Counter()
     for supplier, nation in _rows(files, "supplier", "s_suppkey", "s_nationkey"):
         if supplier is not None and nation in nations:
             suppliers[supplier] += nations[nation]
+            if nation in asia:
+                local_suppliers[supplier, nation] += asia[nation]
     supplies = Counter()
     for part, supplier in _rows(files, "partsupp", "ps_partkey", "ps_suppkey"):
         if part in green and supplier in suppliers:
             supplies[part, supplier] += green[part] * suppliers[supplier]
 
     customers, building, with_nation = Counter(), Counter(), Counter()
+    local_customers = {}
     for customer, market, nation in _rows(
             files, "customer", "c_custkey", "c_mktsegment", "c_nationkey"):
         if customer is not None:
@@ -67,10 +77,13 @@ def contribution_rows(files):
             if market == "BUILDING":
                 building[customer] += 1
             with_nation[customer] += nations[nation]
+            if nation in asia:
+                local_customers.setdefault(customer, Counter())[nation] += 1
 
     cutoff = date(1995, 3, 15)
     start, end = date(1993, 10, 1), date(1994, 1, 1)
     before, quarter, joined, orders = Counter(), Counter(), Counter(), Counter()
+    local_orders = {}
     for order, customer, placed in _rows(files, "orders", "o_orderkey", "o_custkey", "o_orderdate"):
         if order is None:
             continue
@@ -83,14 +96,21 @@ def contribution_rows(files):
             before[order] += building[customer]
         if placed is not None and start <= placed < end:
             quarter[order] += with_nation[customer]
+        if placed is not None and placed.year == 1994 and customer in local_customers:
+            local_orders.setdefault(order, Counter()).update(local_customers[customer])
 
-    shipped = profit = returned = 0
+    shipped = local = profit = returned = 0
     quantity, lines = Counter(), Counter()
     for order, sent, flag, amount, part, supplier in _rows(
             files, "lineitem", "l_orderkey", "l_shipdate", "l_returnflag", "l_quantity",
             "l_partkey", "l_suppkey"):
         if order is None:
             continue
+        # The customer and supplier must share the same nation. The
+        # region and nation multiplicities were counted on the supplier side.
+        if order in local_orders:
+            for nation, count in local_orders[order].items():
+                local += count * local_suppliers[supplier, nation]
         if part in green:
             profit += orders[order] * supplies[part, supplier]
         if sent is not None and sent > cutoff:
@@ -102,4 +122,4 @@ def contribution_rows(files):
             if amount is not None:
                 quantity[order] += amount
     large = sum(joined[order] * lines[order] for order, total in quantity.items() if total > 300)
-    return {"q03": shipped, "q09": profit, "q10": returned, "q18": large}
+    return {"q03": shipped, "q05": local, "q09": profit, "q10": returned, "q18": large}

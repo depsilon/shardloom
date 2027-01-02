@@ -86,6 +86,8 @@ impl Source {
     }
 }
 
+const MAX_CARRIED_ROWS: usize = 8 * vortex::encodings::fastlanes::FL_CHUNK_SIZE;
+
 fn prepare(
     array: &ArrayRef,
     context: &NativeExecutionContext<'_>,
@@ -97,6 +99,27 @@ fn prepare(
         )
     {
         return carry_selection(array, context);
+    }
+    // A small visible symbol or token domain can be its own selection.
+    // Prepare these labels once while carrying the group key, before a
+    // later match repeats its positions. Never visit an enclosing slice's
+    // omitted values or install a proof for an invalid visible label.
+    if matches!(array.dtype(), DType::Utf8(_))
+        && array.len() <= MAX_CARRIED_ROWS
+        && let Some((values, span)) = native_payload::resident_leaf(array)
+        && values.dtype() == array.dtype()
+        && span.len() == array.len()
+        && crate::native_provider_memory::selected_text::Prepared::supports(&values)
+    {
+        let Some(mut segments) = admit(0, 0, 0, 1, context)? else {
+            return Ok(None);
+        };
+        let positions = LocalSelection::run(values.len(), span);
+        let Some(key) = selected_text(&values, &positions, context)? else {
+            return Ok(None);
+        };
+        segments.push(0, key)?;
+        return Ok(Some(segments));
     }
     let width = match array.dtype() {
         DType::Primitive(ptype, _) if ptype.is_int() => Some(ptype.byte_width()),
@@ -193,7 +216,7 @@ fn carry_selection(
         || span.len() != dict.values().len()
         || span.end > values.len()
         || values.is_empty()
-        || array.len() > 8 * vortex::encodings::fastlanes::FL_CHUNK_SIZE
+        || array.len() > MAX_CARRIED_ROWS
     {
         return Ok(None);
     }
