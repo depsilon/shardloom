@@ -11,7 +11,7 @@ use super::{
 use crate::native_work_sizing::ReaderCost;
 use shardloom_exec::pulseweave::flow_inventory_capacity;
 
-/// Only these two transitions change the number of simultaneous owners.
+/// Only explicit ownership proofs can change the live batch inventory.
 /// Fixed work, including the single-producer pipeline, cannot switch depth.
 #[derive(Clone, Copy)]
 enum Inventory {
@@ -23,6 +23,10 @@ enum Inventory {
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     Direct {
         assisted: u64,
+    },
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Lending {
+        extra_batch: u64,
     },
 }
 
@@ -161,7 +165,7 @@ impl Budget {
         let owners = match self.inventory {
             Inventory::Direct { .. } => 1,
             Inventory::Ordered { .. } => self.pending as u64 + 2,
-            Inventory::Fixed => {
+            Inventory::Fixed | Inventory::Lending { .. } => {
                 super::ORDERED_BATCHES_PER_READER.max(super::ASSIST_BATCHES_PER_LANE)
             }
         };
@@ -229,18 +233,39 @@ impl Budget {
     }
 
     /// A lending reader releases the oldest task before advancing after
-    /// a full window. Each task can own one batch, with one physical cursor
-    /// for the entire window and no ordered output queue. Opaque batches
-    /// keep the ordinary conservative owner estimate.
+    /// a full window. Start with one batch per task and one physical cursor
+    /// for the window. The opaque estimate already prices a full portion.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(in crate::local_primitives) fn lending(cost: ReaderCost, summary: Option<u64>) -> Self {
         let state = summary.unwrap_or(0);
-        match cost {
-            ReaderCost::Separate { cursor, batch } => {
-                Self::new(batch, u64::MAX).with_state(cursor.saturating_add(state), state)
-            }
-            ReaderCost::Combined(_) => Self::ordered(cost, u64::MAX).with_state(state, state),
-        }
+        let (mut budget, extra_batch) = match cost {
+            ReaderCost::Separate { cursor, batch } => (
+                Self::new(batch, u64::MAX).with_state(cursor.saturating_add(state), state),
+                batch,
+            ),
+            ReaderCost::Combined(_) => (Self::ordered(cost, u64::MAX).with_state(state, state), 0),
+        };
+        budget.inventory = Inventory::Lending { extra_batch };
+        budget
+    }
+
+    /// Keep the original lane count. A portion needs one handle for every
+    /// batch, including the first, and credit for any additional owners.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn portion_depth(self, lanes: usize, context: &NativeExecutionContext<'_>) -> usize {
+        use crate::universal_format_io::demanded::OwnedSourceBatch;
+        let Inventory::Lending { extra_batch } = self.inventory else {
+            return 1;
+        };
+        let available = self
+            .available(context)
+            .saturating_sub(self.lane().saturating_mul(lanes as u64))
+            .min(crate::owned_buffers::optional_headroom(context.memory()));
+        let handle = size_of::<OwnedSourceBatch>() as u64;
+        let per_lane = available / lanes.max(1) as u64;
+        let extra = per_lane.saturating_sub(handle) / extra_batch.saturating_add(handle);
+        usize::try_from((1 + extra).min(super::ORDERED_BATCHES_PER_READER))
+            .expect("batch depth fits")
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -258,7 +283,7 @@ impl Budget {
         let Some(mut plan) = self.admit(session, rows, batches, 1, context)? else {
             return Ok(None);
         };
-        plan.schedule = Schedule::Batches;
+        plan.schedule = Schedule::Batches { depth: 1 };
         Ok(Some(plan))
     }
 

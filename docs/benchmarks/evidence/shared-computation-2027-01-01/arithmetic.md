@@ -163,6 +163,7 @@ Keep the shared bindings and kernels for the documented computational
 reductions and semantics. These checks establish neither an elapsed-time
 improvement nor general expression fusion. Multi-consumer output arrays,
 order-sensitive branches, unsupported operand shapes and multiple aggregate
-measures retain their existing execution. Continue grouped ownership work
-in 5D and validated multi-input arithmetic in 5E. The sole post-verification
+measures retain their existing execution. [5D](grouping.md) follows the
+same consumers across deliveries. Series 5E covers validated multi-input
+arithmetic. The sole post-verification
 timing observation carries no performance decision.

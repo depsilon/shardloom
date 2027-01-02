@@ -64,6 +64,17 @@ fn typed_state_bindings_follow_each_payload_width_through_page_growth() {
                                 }));
                             }
                             assert_aggregate(&actual, &expected);
+                            let table = actual.compact.as_ref().unwrap().typed.as_ref().unwrap();
+                            let typed = reserved(table);
+                            let ordinary = expected.states.values.capacity() * size_of::<State>();
+                            // Include slots, sparse page ends and page descriptors. At
+                            // one group the fixed overhead can outweigh narrower fields.
+                            if groups >= 512 {
+                                assert!(typed < ordinary as u64);
+                            }
+                            if !unsigned && !floating && policy == FloatPolicy::Strict {
+                                eprintln!("grouped_state_capacity groups={groups} typed={typed} ordinary={ordinary}");
+                            }
                             assert_eq!(results(&actual, context)?, results(&expected, context)?);
                         }
                         Ok(())

@@ -256,13 +256,16 @@ still requires all 444 checks.
 
 | Whole-workflow measure | G223 | G246 | Supplementary objective |
 | --- | ---: | ---: | --- |
-| Ratio to DuckDB | 1.265× | 1.299× | ≤1.00× |
-| Ratio to DataFusion | 1.386× | 1.422× | ≤1.00× |
+| Ratio to DuckDB | 1.265× | 1.298× | ≤1.00× |
+| Ratio to DataFusion | 1.386× | 1.423× | ≤1.00× |
 | Ratio to Polars | 1.607× | 1.650× | Consistently competitive on comparable tasks |
 | TPC-H ratio to DuckDB | 1.954× | 2.033× | ≤1.00× |
 | Above twice DuckDB, all common | 37/109 | 38/109 | ≤5% |
 | Above twice DuckDB, other cases | 24/88 | 24/88 | ≤5% |
 | Faster than DuckDB | 39/109 | 33/109 | Preserve individual advantages |
+| TPC-H net difference from DuckDB | +665 ms | +720 ms | Report the subset separately |
+| Other cases, net difference from DuckDB | +191 ms | +243 ms | Track both losses and gains |
+| All common cases, net difference from DuckDB | +856 ms | +964 ms | Reconcile with the subset sums before rounding |
 
 For G223, TPC-H accounts for 77.7% of the net difference and 50.7% of the
 sum of positive differences. Outside TPC-H the slower cases lose about
@@ -309,12 +312,23 @@ give `local_file_etl_v1_candidate` seven scoped passes. Fault tolerance,
 memory and backpressure, and benchmark evidence remain blocked. Operational
 and release approval are outstanding. Apply the [preview exit criteria](../release/production-certification-gate.md#local-engine-preview-exit-criteria)
 on one identified candidate. Freeze workload, formats, platforms, resource
-envelope and limits. Refresh all ten categories, including runtime, correctness,
-Native I/O, execution certificate, security and governance, release and API
-stability, and unsupported diagnostics. Verify independent results, resource
-pressure, recovery, operational performance when authorized, deployment,
-upgrade, rollback, support obligations and explicit approval. Do not inherit
-an older artifact's status without matching its scope and identity.
+envelope and limits. Refresh all ten categories on that candidate.
+
+| Declaration key | Intake | Evidence required for the same release candidate |
+| --- | --- | --- |
+| `runtime_execution` | Scoped pass | Complete declared workflow on each supported installation |
+| `correctness` | Scoped pass | Independently verify full results and errors |
+| `native_io_certificate` | Scoped pass | Verify inputs and read back real native output payloads |
+| `execution_certificate` | Scoped pass | Reconcile the native execution path and absence of delegation |
+| `fault_tolerance` | Blocked | Inject failures and verify cleanup, restart and recovery |
+| `memory_backpressure` | Blocked | Exercise pressure and slow consumers under the declared grants |
+| `benchmark` | Blocked | Collect authorized operational evidence within the workload envelope |
+| `security_governance` | Scoped pass | Match release, governance and security evidence to this scope |
+| `release_api_stability` | Scoped pass | Test installation, upgrade, rollback and supported interfaces |
+| `unsupported_diagnostics` | Scoped pass | Verify explicit diagnostic codes for out-of-scope operations |
+
+Document support obligations and require operational and release approval.
+Do not inherit an older artifact's status without matching its scope and identity.
 
 The [certification validator](../../scripts/check_production_certification_gate.py)
 separates declaration validity, individual readiness, existence of a
@@ -429,7 +443,10 @@ the declared scope. No numeric rating follows automatically from a merge.
 
 ## Verification entry points
 
-Begin with these repository checks and extend them for each new mechanism.
+Run `python -B -m unittest discover -s python/tests -p test_engine_roadmap.py`
+to verify the review coverage, competitive gates, certification categories
+and historical scorecard against the saved records. Use the checks below
+for each implementation.
 Require actual test discovery, retain failures and record the exact artifact,
 configuration and feature set. Run the workspace checks from [AGENTS.md](../../AGENTS.md)
 and the [native procedure](../benchmarks/evidence/physical-parity-2027-01-01/README.md#integrated-verification)

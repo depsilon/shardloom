@@ -5,13 +5,9 @@ use super::{
     NativeExecutionContext, Operator, PreparedVortexRelational, Read, Reader, Result, Schedule,
     WorkUnit, WorkerScan, columnar, failed, ranges,
 };
-use crate::{
-    local_primitives::native_capacity::{ReservedVec, bytes},
-    universal_format_io::demanded::OwnedSourceBatch,
-};
+use crate::local_primitives::native_capacity::{ReservedVec, bytes};
+use columnar::Payload;
 use shardloom_exec::live_memory::MemoryLease;
-
-type Portion = ReservedVec<OwnedSourceBatch>;
 
 /// Move the same table, heap and allocation owners between workers.
 /// Keep the header off the channel stack and account for it until returned.
@@ -48,26 +44,47 @@ impl<S> Partial<S> {
     }
 }
 
-/// Send the final portion before reporting a later decoder failure.
-/// Each handle replaces one of the batches priced at admission.
-fn portions<R>(
+/// Deliver whole batches with their original credits. Never allocate the
+/// next portion until the ordered owner has accepted this one. A short tail
+/// precedes a later decoder failure, but never follows a failed submission.
+pub(super) fn portions<T, R>(
     ctx: &NativeExecutionContext<'_>,
-    read: impl FnOnce(&mut dyn FnMut(OwnedSourceBatch) -> Result<()>) -> Result<R>,
-    send: &mut dyn FnMut(Portion) -> Result<()>,
+    depth: usize,
+    read: impl FnOnce(&mut dyn FnMut(T) -> Result<()>) -> Result<R>,
+    send: &mut dyn FnMut(Payload<T>) -> Result<()>,
 ) -> Result<R> {
-    let depth = usize::try_from(ranges::ASSIST_BATCHES_PER_LANE).expect("batch depth fits");
-    let mut portion = Portion::with_capacity(ctx.memory(), depth)?;
-    let result = read(&mut |batch| {
-        portion.push(batch)?;
-        if portion.values.len() == depth {
-            let full =
-                std::mem::replace(&mut portion, Portion::with_capacity(ctx.memory(), depth)?);
-            send(full)?;
+    if depth <= 1 {
+        return read(&mut |batch| send(Payload::One(batch)));
+    }
+    let mut pending: Option<ReservedVec<T>> = None;
+    let mut accept = |batch| {
+        ctx.check_cancelled()?;
+        let mut part = if let Some(part) = pending.take() {
+            part
+        } else if let Some(part) = ReservedVec::try_with_capacity(ctx.memory(), depth)? {
+            part
+        } else {
+            return send(Payload::One(batch));
+        };
+        part.push(batch)?;
+        if part.values.len() == depth {
+            send(Payload::Portion(part))
+        } else {
+            pending = Some(part);
+            Ok(())
         }
-        Ok(())
+    };
+    let mut status = Ok(());
+    let result = read(&mut |batch| {
+        if status.is_ok() {
+            status = accept(batch);
+        }
+        status.clone()
     });
-    if !portion.values.is_empty() {
-        send(portion)?;
+    status?;
+    if let Some(tail) = pending {
+        ctx.check_cancelled()?;
+        send(Payload::Portion(tail))?;
     }
     result
 }
@@ -94,14 +111,14 @@ impl WorkerScan {
             &prepared.session,
             context,
             move |range, ctx, _| {
-                let reduce = |prior: Option<Box<Partial<O::State>>>, batches: Portion| {
+                let reduce = |prior: Option<Box<Partial<O::State>>>, batches: Payload| {
                     let mut partial = match prior {
                         Some(current) => current,
                         None => Partial::start(ctx, || operator.begin(ctx))?,
                     };
                     let unit = WorkUnit {
                         range: 0..1,
-                        batch: Some(columnar::Payload::Portion(batches)),
+                        batch: Some(batches),
                     };
                     let read = self.read(&reader, unit, ctx, &mut |array| {
                         operator.consume(&mut partial.state, array, ctx, batch_rows, &mut |_| {
@@ -119,7 +136,15 @@ impl WorkerScan {
                 };
                 let (mut report, partial) = exchange.reader().run(
                     ownership,
-                    |send| portions(ctx, |deliver| cursor.read_range(range, ctx, deliver), send),
+                    |send| {
+                        portions(
+                            ctx,
+                            usize::try_from(ranges::ASSIST_BATCHES_PER_LANE)
+                                .expect("batch depth fits"),
+                            |deliver| cursor.read_range(range, ctx, deliver),
+                            send,
+                        )
+                    },
                     reduce,
                     |left, right| {
                         left.observe(right.read)?;
@@ -156,3 +181,7 @@ impl WorkerScan {
         Ok(helpers)
     }
 }
+
+#[cfg(test)]
+#[path = "local_primitive_relational_scan_assist_tests.rs"]
+mod tests;

@@ -674,13 +674,16 @@ impl Receipt {
     }
 }
 
-pub(in crate::local_primitives::prepared_relational) enum Payload {
-    One(OwnedSourceBatch),
-    Portion(super::ReservedVec<OwnedSourceBatch>),
+pub(in crate::local_primitives::prepared_relational) enum Payload<T = OwnedSourceBatch> {
+    One(T),
+    Portion(super::ReservedVec<T>),
 }
 
-impl Payload {
-    fn deliver(self, mut accept: impl FnMut(OwnedSourceBatch) -> Result<()>) -> Result<()> {
+impl<T> Payload<T> {
+    pub(in crate::local_primitives::prepared_relational) fn deliver(
+        self,
+        mut accept: impl FnMut(T) -> Result<()>,
+    ) -> Result<()> {
         match self {
             Self::One(batch) => accept(batch),
             Self::Portion(portion) => portion.values.into_iter().try_for_each(accept),

@@ -23,6 +23,16 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 2, 2027 — item 20, Series 5D grouped reductions across deliveries
+
+[Grouped ownership evidence](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md)
+covers `fb648f5de`. An exact grouped consumer can hold one partial across
+a bounded portion of batches from a single cursor. The same 220 controls
+passed on the diagnostic and ordinary installations. Twenty-one used fewer
+states and none used more. Q03 preserved direct contributions and reduced
+incoming mappings from 8,871 to 7,060 on Parquet and ORC. Q10 used more
+peak credit on both. The work and memory records carry no timing decision.
+
 ### January 1, 2027 — item 20, Series 5C arithmetic and shared expression lifetimes
 
 [5C verification](../benchmarks/evidence/shared-computation-2027-01-01/arithmetic.md)
