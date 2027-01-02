@@ -111,6 +111,16 @@ class ArchiveAdmissionTests(unittest.TestCase):
                      sealed_intervals=1, forwarded_probe=1, membership_inputs=8,
                      membership_selected=4)
         check_join_filters(valid)
+        checked = valid | dict(checked_build_inputs=8, checked_build_selected=4)
+        check_join_filters(checked)
+        for change in (
+            dict(checked_build_inputs=9), dict(checked_build_selected=5),
+            dict(checked_build_selected=3), dict(after_match=0, sealed_build_inputs=0,
+                sealed_build_selected=0, sealed_probe=0, sealed_intervals=0,
+                forwarded_probe=0, unproved_build_filter=0),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_join_filters(checked | change)
         for change in (
             dict(sealed_build_selected=5), dict(membership_selected=9), dict(sealed_intervals=2),
             dict(forwarded_probe=0), dict(forwarded_probe=2), dict(after_match=0, sealed_intervals=0),

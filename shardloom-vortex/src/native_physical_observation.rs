@@ -222,6 +222,8 @@ counters!(JoinFilters {
     dictionary_build_selected,
     dictionary_build_labels,
     dictionary_build_declined,
+    checked_build_inputs,
+    checked_build_selected,
     sealed_build_inputs,
     sealed_build_selected,
     sealed_probe,

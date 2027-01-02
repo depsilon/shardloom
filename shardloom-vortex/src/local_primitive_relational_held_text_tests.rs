@@ -381,6 +381,100 @@ fn held_text_equality_does_not_hide_invalid_matched_bytes_on_the_other_side() {
     }
 }
 
+fn restricted_build(
+    probe: &Fixture,
+    middle: &Fixture,
+    end: &Fixture,
+    kind: JoinKind,
+) -> VortexRelationalPlan {
+    let inner = join_scans(probe.scan(), middle.scan(), kind);
+    let VortexRelationalPlan::Join(mut outer) = join_scans(inner, end.scan(), JoinKind::Inner)
+    else {
+        unreachable!()
+    };
+    outer.keys[0].left = ColumnRef::new("right_other").unwrap();
+    for col in &mut outer.columns {
+        if col.side == Side::Left {
+            col.column = ColumnRef::new(format!("right_{}", col.column.as_str())).unwrap();
+        }
+    }
+    VortexRelationalPlan::Join(outer)
+}
+
+#[test]
+fn held_dimension_can_narrow_its_index_only_after_full_validation() {
+    let probe = join_validation_file(
+        false,
+        PrimitiveArray::from_iter([20_i64, 21, 22]).into_array(),
+    );
+    let middle = join_validation_file(
+        false,
+        VarBinArray::from(vec!["first", "discard", "last"]).into_array(),
+    );
+    let end = prepared_join_field_fixture(
+        &[70, 70],
+        PrimitiveArray::from_iter([1_i64, 2]).into_array(),
+    );
+    for kind in [JoinKind::Inner, JoinKind::Left] {
+        let plan = restricted_build(&probe, &middle, &end, kind);
+        let prepared = prepare(&[], &plan);
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [1, 2].map(|v| json!({
+                    "left_n":7,"left_other":70,"left_text":"first",
+                    "right_n":70,"right_other":170,"right_text":v
+                }))
+            );
+            let work = &result
+                .execution
+                .native_io_certificate
+                .join_work
+                .runtime_filter;
+            assert_eq!(
+                work.build_keys,
+                if kind == JoinKind::Inner { 2 } else { 4 },
+                "{kind:?}"
+            );
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+    // The final key excludes the only invalid text, but the first join
+    // still selects it. Preserve that earlier error even on retry.
+    let corrupt = invalid_middle();
+    let ordinary = join_scans(probe.scan(), corrupt.scan(), JoinKind::Inner);
+    let expected = prepare(&[], &ordinary)
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .expect("invalid selected text");
+    assert!(
+        expected.to_string().contains("invalid utf-8:"),
+        "{expected}"
+    );
+    let plan = restricted_build(&probe, &corrupt, &end, JoinKind::Inner);
+    let prepared = prepare(&[], &plan);
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    for _ in 0..2 {
+        let error = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .err()
+            .expect("the first join owes validation");
+        assert_eq!(error.to_string(), expected.to_string());
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
 fn paired_domains(probe: &Fixture, first: &Fixture, last: &Fixture) -> VortexRelationalPlan {
     let inner = join_scans(probe.scan(), first.scan(), JoinKind::Inner);
     let VortexRelationalPlan::Join(mut outer) = join_scans(inner, last.scan(), JoinKind::Inner)

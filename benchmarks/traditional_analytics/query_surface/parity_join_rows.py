@@ -19,6 +19,7 @@ DICTIONARY_FIELDS = (
 SEALED_FIELDS = (
     "sealed_build_inputs", "sealed_build_selected", "sealed_probe", "sealed_intervals",
     "forwarded_probe", "membership_inputs", "membership_selected",
+    "checked_build_inputs", "checked_build_selected",
 )
 
 
@@ -42,13 +43,15 @@ def check_join_filters(bindings, *, legacy=False):
     # inferred domains. Weak selections keep the original page intact.
     if kept > rows or labels > 4 * rows or ((rows or declined) and not bindings["unproved_build_filter"]):
         raise ValueError("inconsistent dictionary build coverage")
-    inputs, selected, mapped, intervals, forwarded, visited, accepted = (
-        bindings[name] for name in SEALED_FIELDS
-    )
+    (inputs, selected, mapped, intervals, forwarded, visited, accepted,
+     checked, retained) = (bindings[name] for name in SEALED_FIELDS)
     # Only selective, validated builds lend their selection. A newly mapped
     # restriction must reach a probe. Captured inputs can retain prior mappings
     # without forwarding them. Membership also runs on build-side batches.
     if (2 * selected > inputs or accepted > visited
+            or 2 * retained > checked or checked > visited or retained > accepted
+            or checked - retained > visited - accepted
+            or (checked and not bindings["unproved_build_filter"])
             or intervals > bindings["after_match"]
             or not mapped <= forwarded <= bindings["probe"] + mapped
             or (inputs and not bindings["after_match"])

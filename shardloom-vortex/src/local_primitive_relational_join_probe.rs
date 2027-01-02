@@ -4,7 +4,9 @@
 use super::{
     Metrics, Node, NodeKind, PreparedVortexRelational, ScanSource,
     native_relational_join::Spec,
-    native_relational_probe_filter::{ProbeRuntimeFilter, is_infallible_payload_dtype},
+    native_relational_probe_filter::{
+        ProbeRuntimeFilter, apply_membership_mask, is_infallible_payload_dtype,
+    },
     provider,
     source_path::{FactProbeFilterTarget, fact_probe_filter_target},
 };
@@ -304,10 +306,29 @@ impl Filters {
                 }
             }
         }
-        match &self.deferred {
-            Some(predicate) => super::scan::filter_checked_build(predicate, array, context),
-            None => Ok(array),
+        let Some(filter) = &self.deferred else {
+            return Ok(array);
+        };
+        if filter.membership.is_none() {
+            return super::scan::filter_checked_build(filter, array, context);
         }
+        // The complete page passed its text checks. The sealed membership
+        // can reject keys on this page before the index or its summary
+        // sees them. Keep every possible match and the downstream lookup.
+        let mask =
+            apply_membership_mask(&array, std::slice::from_ref(filter), None, context)?.into_mask();
+        if mask.true_count() > array.len() / 2 {
+            return Ok(array);
+        }
+        #[cfg(feature = "native-plan-observation")]
+        context.observe_physical(|work| {
+            let b = &mut work.join_filters;
+            b.checked_build_inputs = b.checked_build_inputs.saturating_add(array.len() as u64);
+            b.checked_build_selected = b
+                .checked_build_selected
+                .saturating_add(mask.true_count() as u64);
+        })?;
+        array.filter(mask).map_err(super::vortex_error)
     }
 }
 
@@ -410,8 +431,7 @@ pub(super) fn input_filters(
             } else if small
                 && can_probe
                 && filters.deferred.is_none()
-                && mapped.membership.is_none()
-                && mapped.key_predicate.is_some()
+                && (mapped.membership.is_some() || mapped.key_predicate.is_some())
             {
                 filters.deferred = Some(mapped);
             } else if filters.after_match.is_none() && mapped.membership.is_some() {
