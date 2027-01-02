@@ -274,14 +274,16 @@ identifiers and their scoped evidence.
 | 1. Shared computation | [5C–5H](#series-5--universal-execution-efficiency), with [8A and 9A](#resource-evidence-and-continuous-correctness) in parallel | Show the shared operator actually executed, preserved results and errors, and reduced the intended work. Keep the 90% CPU objective open. |
 | 2. Whole plans | [6A–6D](#planning-and-analytical-operators) | Verify legal, deterministic, bounded decisions against actual cardinalities, changing selectivity and skew. |
 | 3. Kernels and operations | [7A–7C](#planning-and-analytical-operators) and [8B–8D](#pressure-concurrency-and-recovery) | Prove efficient operator access, simpler ownership, composed spill, isolation, recovery and per-destination publication. |
-| 4. Independent gates | [9B–9C](#competitive-and-production-acceptance) | Require separate permission for measurements. Certify only the named local workload on one identified candidate with operational and release approval. |
-| 5. Usability and integrations | [10A–10C](#developer-experience-and-adoption) | Verify inspection, diagnostics, installed guides, compatibility and independent clients. |
-| 6. Deployments | [11A–11C](#deployment-sequence) | Verify an approved remote host, then the Foundry enrollment. Gate remote tables and AI measurements on their own evidence and permissions. |
+| 4. Pre-version optimization | [8E](#shared-engine-optimization-before-the-next-version-bump) | Surpass the best comparable previous execution on the integrated shared engine under fixed grants. |
+| 5. Independent gates | [9A–9C](#competitive-and-production-acceptance) | Require separate permission for measurements. Certify only the named local workload on one identified candidate with operational and release approval. |
+| 6. Usability and integrations | [10A–10C](#developer-experience-and-adoption) | Verify inspection, diagnostics, installed guides, compatibility and independent clients. |
+| 7. Deployments | [11A–11C](#deployment-sequence) | Verify an approved remote host, then the Foundry enrollment. Gate remote tables and AI measurements on their own evidence and permissions. |
 | Continuous | [12](#developer-experience-and-adoption) | Retain independent reproductions, published limitations and lifecycle costs for declared applications. |
 
-The maintainer authorized implementation and untimed controls throughout
-the measurement pause. Keep timing, CPU and worker profiling paused until
-separately authorized. Preserve G223, G246 and the [external 100M screens](#reconciled-e2e-queue-before-version-130)
+The maintainer authorized one isolated informational pass after installed
+verification of 5E, before 5F. Follow the [single-pass limits](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized).
+All other timing, CPU and worker profiling remain paused. Preserve
+G223, G246 and the [external 100M screens](#reconciled-e2e-queue-before-version-130)
 as separate records. Priorities apply once each dependency is met. Advancing
 general planning or kernel work does not reopen the region-dependent
 `PERF-10.ordered_candidates`, `PERF-09.design` or `PERF-12.topology`.
@@ -329,6 +331,7 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
       - [ ] Resolve Q09 projection rejection. Keep Q03, Q10 and Q18 direct. Verify the eligible and declined measure populations, computed keys, source multiplicity, NULLs, hidden validation and original errors.
       - [ ] Verify mixed-source independence and transfer required proofs through Q05, Q19 and Q21. Distinguish selection safety from a replay obligation.
       - [ ] Compare bounded legal build alternatives under asymmetric selectivity and test safe domain propagation on acyclic graphs. Carry general planning evidence into 6A–6C.
+      - [ ] After installed 5E verification, record the single authorized informational pass across all 111 queries and four inputs with 444 independent checks. No profiling, repeats or performance decision.
     - [ ] **5F.** Separate immutable computational work from input acquisition. Test ordered merge, pressure, failure, cancellation, useful work by lane and preservation of cheap serial execution.
     - [ ] **5G.** Bound repeated subplans, intermediate lifetimes and representation transitions. Reconcile Q12 and Q17 fragmented work. Cover dictionary text, ordering, Top-K, DISTINCT, sets, windows, statistics and final results.
     - [ ] **5H.** Close each retained mechanism in the [inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) with the production owner, eligibility, positive and negative controls, independent values, resource recovery and displaced work. Record architectural, computational and full-workflow decisions separately.
@@ -1365,11 +1368,7 @@ Use the same plan for SQL, DataFrame and CLI requests.
     - [ ] Trace the final lease across input, selection, scratch, state, queues, spill, writer and downstream aliases. Prove release after refusal, interruption and reuse.
   - **ShardLoom technique review:** Follow the existing memory pool and worker completion owners. A cumulative observation never authorizes work. Run the [8A controls](engine-to-production-roadmap-2027-01-01.md#8a-reservation-evidence) and keep CG-8, CG-14, CG-16 and CG-19 separate.
 
-- [ ] **9A · Continuous. Verify complete results, deterministic failures and recovery.**
-  - Execution checklist:
-    - [ ] Generate seeded relational combinations with independent answers and error expectations. Minimize every discovered defect.
-    - [ ] Run equivalent plans across surfaces, representation changes, worker counts, grants, partitions, order-preserving transformations and admitted spill. Record exact unsupported boundaries.
-  - **ShardLoom technique review:** Compare actual shared native routes and certificates under the [correctness protocol](engine-to-production-roadmap-2027-01-01.md#9a-correctness). CG-5 and CG-20 require independent verification. External engines may only be test references.
+[9A correctness checks](#competitive-and-production-acceptance) run with every change, including the work before 8E.
 
 ### Planning and analytical operators
 
@@ -1403,7 +1402,23 @@ Use the same plan for SQL, DataFrame and CLI requests.
     - [ ] **8D · P0.** Inject failures at each local publication boundary. Verify per-file status, uncertain outcomes, independent readback, generation and owned cleanup.
   - **ShardLoom technique review:** [Reliability controls](engine-to-production-roadmap-2027-01-01.md#8b-to-8d-reliability) share PulseWeave and capillary accounting. Preserve CG-3, CG-4, CG-8, CG-14 and CG-21. Multi-file atomicity requires a separate decision.
 
+### Shared engine optimization before the next version bump
+
+- [ ] **8E · P0. Make the integrated shared engine faster than the best comparable previous implementation.**
+  - Execution checklist:
+    - [ ] Pin the complete historical comparisons, candidate, grants and input generations. Rank gross losses across TPC-H and ordinary queries. Identify avoidable work shared by all inputs.
+    - [ ] Implement fresh optimizations in the shared planning, execution and delivery owners. Prove reduced computation, CPU and memory costs, and check for displaced work and regressions on the fastest input.
+    - [ ] Review all [31 trials with faster Vortex and slower Parquet engine totals](../benchmarks/evidence/shared-computation-2027-01-01/retrials.md) in 8E. Start with checked join positions, sparse gathers and grouped conditional arithmetic. For each, document what changed, what work should disappear, the decline control and the new result, or why the old decision stands. Preserve the original verdicts.
+    - [ ] Before the next version bump, demonstrate a strict improvement over the strongest comparable previous execution under unchanged conditions. Record every input, remaining regressions and the independent 9A checks. Keep the item open until separately authorized performance evidence is available.
+  - **ShardLoom technique review:** Use the [8E acceptance criteria](engine-to-production-roadmap-2027-01-01.md#8e-make-the-shared-engine-faster-before-the-next-version-bump) under PERF-01, PERF-02, PERF-03 and PERF-10. Keep CG-5 and CG-6 separate. No informational observation changes the accepted baseline, authorizes profiling or approves a release.
+
 ### Competitive and production acceptance
+
+- [ ] **9A · Continuous. Verify complete results, deterministic failures and recovery.**
+  - Execution checklist:
+    - [ ] Generate seeded relational combinations with independent answers and error expectations. Minimize every discovered defect.
+    - [ ] Run equivalent plans across surfaces, representation changes, worker counts, grants, partitions, order-preserving transformations and admitted spill. Record exact unsupported boundaries.
+  - **ShardLoom technique review:** Compare actual shared native routes and certificates under the [correctness protocol](engine-to-production-roadmap-2027-01-01.md#9a-correctness). CG-5 and CG-20 require independent verification. External engines may only be test references.
 
 - [ ] **9B–9C · P0. Verify competitiveness and the first production workload independently.**
   - Execution checklist:

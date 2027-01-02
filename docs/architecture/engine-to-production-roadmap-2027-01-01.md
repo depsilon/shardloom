@@ -204,6 +204,47 @@ multi-destination commit would require a separate transaction design and
 acceptance decision. Real Vortex payload readback and placeholder artifact
 evidence have different scopes under CG-3.
 
+## 8E Make the shared engine faster before the next version bump
+
+**P0, January 2 addition.** Beat the strongest comparable earlier ShardLoom
+execution with the integrated shared engine. Inheritance establishes what
+the engine can do. The goal here is to discover and eliminate work that even
+the fastest historical implementation still did. Collect candidates from
+5E onward. After the planner, kernel and reliability changes, optimize their
+combined behavior before advancing the version. Run 9A throughout.
+
+8E owns the [31 earlier Vortex gains with Parquet losses](../benchmarks/evidence/shared-computation-2027-01-01/retrials.md)
+and their [screening record](../benchmarks/evidence/shared-computation-2027-01-01/retrials.csv).
+Review each against the integrated engine. Some mechanisms already have a
+successor. Separate shared computation from reader changes and test each
+remaining hypothesis independently. Earlier phases can supply evidence
+without reopening the original decision. Continue to look beyond these
+trials for larger gains across all four inputs.
+
+| Investigation | Evidence and action |
+| --- | --- |
+| Establish the comparison | Pin the candidate revision, ordinary installed builds, corpus, input generations, query order, clock, correctness scope, worker and memory grants. Identify the strongest eligible historical *complete* run for each input under those conditions. Keep G223 as the official accepted performance reference and G246 as the architectural comparison. Preserve informational runs separately. Never construct a synthetic baseline from unrelated query minima. |
+| Find fresh opportunities | Rank whole-query losses, including queries outside TPC-H, before offsetting them with gains. Look for work common to all four inputs even when their timings agree. Trace cardinality errors, probes and fanout, repeated subplans, arithmetic passes, short deliveries, temporary bytes, state merges, ordering and final delivery to the responsible shared owner. Test several data shapes and deliberate declines. |
+| Improve the shared implementation | Try new strategies across operator boundaries. For example, avoid producing an intermediate by transferring its proven domain to the next consumer, or reduce useful work per result by combining compatible operations. Compare against the best eligible specialized kernel as well as ordinary execution. Keep whichever physical implementation serves the proven domain best. Share the decision across all eligible public surfaces. |
+| Reconsider past losses | Use the [historical inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) and [original decisions](../benchmarks/overall-workload-2026-12-22/README.md). Preserve the original verdict, costs and revision. Identify the specific new proof, binding, ownership, representation or cost change that removes the old limitation. Test that hypothesis independently and record a fresh result. A framework rename or the passage of time cannot reopen a trial. |
+| Check resource efficiency | Record useful work, cumulative construction, peak simultaneous leases, retained output, queue and spill pressure, and displaced work. Check cancellations, failed admission and recovery. With separate authorization measure CPU use, worker balance and elapsed time together. Increasing the grant or adding workers cannot establish an improvement under fixed resources. |
+
+**Exit evidence.** Record the previous comparable result, candidate result,
+delta, strongest prior input and remaining weaknesses by input and workload
+family. Require a strict complete-workflow improvement over the accepted
+reference and show that the shared engine surpasses the previous best
+comparable execution. Keep the fastest input visible and investigate every
+material regression. A tie, fewer counters alone, or convergence achieved by
+slowing the leader leaves the objective open. Missing comparable evidence
+also stays open. Do not widen eligibility using estimates as semantic proof.
+
+Use the [existing acceptance procedure](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized)
+when separately authorized. Reuse qualifying evidence for the identical
+candidate and scope. The 5E informational pass cannot close this item.
+Record departures from the established conditions and leave incomparable
+results separate. The official retention rule, independent 9B and 9C
+decisions, package versions and release authority remain unchanged.
+
 ## 9A Correctness
 
 Apply [RFC 0015](../rfcs/0015-correctness-semantics-differential-testing-fuzzing.md)
@@ -235,7 +276,11 @@ are recorded. No 9B performance decision was authorized. The 9C validator
 now distinguishes qualification of one workload from product readiness.
 The actual release candidate and its operational evidence remain open.
 
-**9B. Measurement is paused.** Retain the [official workflow](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized)
+The January 2 authorization covers one isolated informational pass after
+installed 5E verification and before 5F. Keep all 444 checks, with no
+repeats, profiling or performance decision. G247 remains informational.
+
+**9B. Performance acceptance is paused.** Retain the [official workflow](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized)
 and the [measurement policy](../skills/benchmarking.md). G223 is the accepted
 performance reference. G246 is the architectural comparison with a dropped
 performance result. Preserve hashes, grants, statement order, first calls,
@@ -456,6 +501,7 @@ for affected code. Keep diagnosis and release evidence separate.
 | --- | --- |
 | 5–8 | `cargo test -p shardloom-plan adaptive_optimizer_memory_foundation_is_report_only`, `cargo test -p shardloom-cli --test adaptive_optimizer_memory_snapshots --test cg14_memory_runtime_hardening_gate` and feature-enabled native operator tests. Report-only checks verify existing limits. Production selection needs additional completed evidence. |
 | 8A and 9A | `PYTHONPATH=python/src:python/tests:scripts python -B -m unittest test_query_surface_evidence test_native_retained_pressure_binding` with the intended native library required. Run the installed reservation, operator and independent analytical controls described in the [evidence directory](../benchmarks/evidence/shared-computation-2027-01-01/README.md). |
+| 8E | Review the [active pre-version checklist](phased-execution-plan.md#shared-engine-optimization-before-the-next-version-bump). Require comparable integrated evidence of a new best result before closing it. |
 | 9C | `python -B scripts/check_production_certification_gate.py`, `python -B scripts/check_release_architecture_tracker.py --allow-blocked` and `python -B -m unittest discover -s python/tests -p test_release_scripts.py -k production_certification`. The additional `--require-production-ready-workload` gate must fail on the all-blocked declarations. |
 | 10 | `python -B scripts/check_user_surface_graduation_matrix.py`, `python -B scripts/check_python_user_surface_completion.py` and `python -B scripts/check_v1_api_schema_stability.py`. Require installed-package and independent-client proof before changing public support. |
 | 11–12 | `cargo test -p shardloom-cli portable_worker` and the [platform checks](phased-execution-plan.md#portable-execution-and-platform-integration). Retain local-only labels until approved host, enrollment, consumer and external reproduction evidence exists. |

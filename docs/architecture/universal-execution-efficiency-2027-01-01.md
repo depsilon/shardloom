@@ -73,8 +73,8 @@ The [independent controls](../benchmarks/evidence/physical-parity-2027-01-01/int
 and [G246 measurements](../benchmarks/overall-workload-2026-12-22/shared-representation-parity/pairs.csv)
 come from separate executions. Use the first to locate physical differences
 and the second to prioritize questions. Neither assigns elapsed time to an
-individual operation. No new timing, CPU profiling or worker profiling is
-authorized.
+individual operation. The [5E observation](#performance-decision-when-authorized)
+is the only outstanding timing authorization. CPU and worker profiling remain paused.
 
 In the 22 analytical controls, Parquet and direct Vortex agree on eight
 populations for Q01, Q03, Q06, Q09, Q12, Q13, Q14, Q15, Q17 and Q22. Compare
@@ -668,6 +668,16 @@ verified outcomes in the [completion ledger](phased-execution-completed-ledger.m
 was authorized after installed verification. It recorded 444 answers and
 timings for information only. It carries no performance decision. Applying
 the rule below requires separate performance acceptance authorization.
+
+The January 2 instruction authorizes one more isolated informational
+pass on the verified ordinary 5E build before 5F. Run the same 111 cases
+once per input, check all 444 answers, and preserve every observation.
+Keep other task work, builds, agents and profiling idle during execution.
+Do not repeat the run or use it for a performance decision. The
+[8E pre-version objective](engine-to-production-roadmap-2027-01-01.md#8e-make-the-shared-engine-faster-before-the-next-version-bump)
+needs separate evidence. Record overlap with the [31 historical trials](../benchmarks/evidence/shared-computation-2027-01-01/retrials.md)
+as each shared owner changes. Review those trials in 8E before the next
+version bump. No earlier informational observation reopens a decision.
 
 Preserve [G223](../benchmarks/overall-workload-2026-12-22/shared-sealed-dimension-matches/README.md)
 as the accepted performance parent and

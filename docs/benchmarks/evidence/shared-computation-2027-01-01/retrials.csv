@@ -1,0 +1,110 @@
+trial,revision,parent,recorded_outcome,review,parquet_engine_delta_ns,vortex_engine_delta_ns
+bound-decimals,a915a38ecd57a22dfa6205a50338ba779ce820d0,selected-decimals,Drop,disturbed,,
+bound-decimals-isolated,a915a38ecd57a22dfa6205a50338ba779ce820d0,selected-decimals,Drop,Parquet only,,
+bounded-coefficients,44991bfdc336840e2b962570aba47cad701466b6,shared-range-consumers,Drop,other engine result,2003669,25305163
+bounded-inputs,5a80908d5cbd8a0407f2e8b14a163ef52728c3e5,direct-vortex,Drop,"incomplete, coverage later retained",,
+connected-products,092b92c5d061a78ec1ebcd990fd83083d39331aa,held-owners,Drop,different program hashes,,
+coordinated-providers,79c6e85d64003238553cd3e4c55120745fd3a5ef,shared-row-extents,Drop,8E,71127706,-461706460
+decimal-operand-batches,6889cbfec5660fce660b3fb7c03f44a25aa72703,decimal-precision,Drop,other engine result,25916419,200722249
+decimal-reduction-only,f440e5e91bc2f211988d776a5aedf53c2db44913,decimal-precision,Drop,other engine result,97450632,720903841
+flat-provider-intake,717cd4b6583c9e2c605c0dda79408fe600cfed8b,shared-index-admission,"Required update, timing loss preserved",separate disposition,8750531,-735896167
+grouped-integer-pairs,94b83a9a895bb5e4e18954a9e4cc6b45bd0d7afb,typed-decimal-arithmetic,Drop,8E,28131046,-25663201
+grouped-join-filters,3e5f3173e97894e8dc258fadced11f0818c54146,sparse-join-filters,Drop,other engine result,11093455,91166742
+grouped-source-partials,df880007288f1964fd16ff0a49535b4fc8b3ab6b,shared-witness-index,Drop,other engine result,358980833,349454918
+grouped-validation,63742dd703453765164ac1b7bbab73e2c0630308,oriented-witnesses,Vortex only drop,Vortex only,,
+indexed-record-fields,b3b61de443a57e5db3b239badd2ea079f55658e5,shared-row-extents,Drop,8E,25595823,-606079119
+join-demand,78aac345c1592f86bf0969d85ef1e2b21f71b4f9,relational,Drop,110 comparable,,
+joined-key-selection,2e0b0b89d8f63f98eb916e7909ec0731f7559802,shared-text-alternatives,Drop,8E,11600531,-746565711
+lazy-expression-owners,c2b4bbcd2884228ef8ce571f0cb8a58169f1adab,decimal-precision,Drop,other engine result,129888218,203819256
+ordered-probe-prefix,97599e8df567c7f96f231fc7161dfa88e17a478b,decimal-precision,Drop,other engine result,44113374,430785337
+packed-bindings,16a60cc58456ead438efbe7fa6e00a23cf7fd1ef,held-owners,Drop,different program hashes,,
+predicate-domains,14e69a3e20eb522a9008d50d04d60dc30f8c87ec,held-owners,Drop,different program hashes,,
+relational,678e8b0b39799c6342394d441c2585de6a43599b,.,Drop,89 comparable,,
+selected-decimal-reductions,5251eed7f10feccdc13dd8443ae1ad9527ef72d2,shared-witness-index,Drop,inconclusive,,
+selected-text,ecf43df7232f18979381706c7d225f59799ec856,held-owners,Drop,incomplete,,
+shared-aligned-file-probes,7897816f8b7c0ecdb248b9487e39b6d22dcd792a,shared-static-page-filters,Vortex only drop,Vortex only,,
+shared-balanced-claims,353fbf9aa64f2b64b69f803b75a73195b0dfc0fa,shared-short-page-cutoffs,Drop,other engine result,55359461,46153579
+shared-batch-builds,9b6171fc32fbcf4755102a6c33923fc010be6418,shared-window-ranges,Drop,8E,34669633,-40922040
+shared-borrowed-text-segments,597c18970bc2cd33779e119657248bb15fcbb2ba,shared-boolean-result-words,Drop,other engine result,120504669,233744002
+shared-bounded-ordered-index,f21511ff1b34f128138d0f625cd3c5d5d9429704,shared-complete-dimension-matches,Keep memory fix · Timing drop,separate disposition,28496121,115785132
+shared-bounded-vortex-leaves,072b949b50b13780202fd3095f33db7db83da0f8,shared-static-page-filters,Vortex only drop,Vortex only,,
+shared-bounded-winner-order,00b36b2aa3b6ba2c1819511530196d47bcefb3f5,shared-short-page-cutoffs,Drop,other engine result,21321952,75786833
+shared-build-assistance,e5a7f435a27efccb3297ce2b7378a9646c2d490c,shared-order-ranges,Drop,other engine result,88415208,207322469
+shared-carried-key-slices,033ae6b0d4ced54545843208f1912b985998f485,shared-carried-group-keys,Drop,8E,10701994,-13008920
+shared-compact-ordered-keys,035b8a1df55913916372f321ee02d0d782a449b2,shared-complete-dimension-matches,Drop,workflow only,16874296,2632171
+shared-completed-group-thresholds,50911e65cbdeff7bbaa877353b243d7890b7adc9,shared-sealed-dimension-matches,Drop,8E,47202039,-78975830
+shared-completed-sum-reuse,60fa30a1901cd00249081a2d0522477aaf94312f,shared-sealed-dimension-matches,Drop,other engine result,108019210,16107838
+shared-composed-decimal-arithmetic,85cecb5dc12b9dd5b1ddab2b86030a8d669da968,shared-carried-group-keys,Drop,other engine result,67631627,56505583
+shared-composed-sealed-dimensions,6a2ad2497f73393ae74c4cd244c262907fb23859,shared-sealed-dimension-matches,Drop,other engine result,213903298,503739582
+shared-composite-keys-and-masks,69cec1adff8028f9021073bf2d7948797fb6e740,shared-short-page-cutoffs,Drop,other engine result,95430212,125668624
+shared-conditional-group-measures,c9191775ad6cc6bf9931a8600dd4ecbccb677191,shared-sealed-dimension-matches,Drop,8E,31822581,-211682168
+shared-conditional-ranges,b058fb84d9af35ecf91c65d43fe477e77b642118,shared-adaptive-grants,"Retain CPU change, timing loss preserved",separate disposition,32799623,30667373
+shared-counted-inequality-witnesses,544485a279b8dac1119b28132f7b5cbe1c756101,shared-sealed-dimension-matches,Drop,other engine result,195693831,291396751
+shared-covered-filter-keys,8fc2e5fd62a33f228fd799de71ad89643db77f7a,shared-short-page-cutoffs,Drop,8E,2173000,-15378012
+shared-crossed-source-filters,481606e258002bc17d3869222dd1448e3713bb3a,shared-branch-join-domains,Drop,8E,6598500,-62377955
+shared-decimal-selection,f95301815fa54473f81c5dda50b5ea9bc893826e,shared-order-ranges,"Keep fix, timing loss preserved",separate disposition,330245629,444469503
+shared-decimal-totals,3041e23bfa46721f1b4376443d4081b715abc6b3,decimal-precision,Drop,other engine result,72418248,224149795
+shared-first-claim-publication,70a355bb037cbdaa6bbee88ee3642fce0990c6fd,shared-short-page-cutoffs,Drop,other engine result,29023370,38287831
+shared-group-delivery,eb348017212e45b3eb7f63cda49e84cfc27ab6f6,shared-batch-reductions,Drop,8E,40944840,-44818330
+shared-group-overlap,5706451cde8308441f8205f20912e9638d4cb7d5,shared-selected-build,Drop,other engine result,15947072,16227874
+shared-group-windows,eedc16e8b7cd1001d303837335f5b6f23f04c40d,shared-order-ranges,Drop,other engine result,141766001,71950502
+shared-grouped-keys-and-masks,4a705fda65930705acd3540cdf0f7f05cff67d55,shared-short-page-cutoffs,Drop,8E,18957458,-22700081
+shared-index-admission,22429d7f849dfc9b9b1f393b89badff8e7ff8323,shared-row-extents,"Keep fix, timing loss preserved",separate disposition,11490164,-28666165
+shared-integer-code-totals,dbeb1f6755a3689f1ccc4e1595fe4a6990521448,shared-sealed-dimension-matches,Drop,other engine result,64501254,317435073
+shared-integer-distinct,b70f8ff985a9bb3026454c78d5bc0386a200043a,shared-source-grants,"Retain CPU change, timing loss preserved",separate disposition,82129377,259780915
+shared-integrated-control,a938fcc037ca807d18a058e6a2d08ee5d389b7b9,shared-short-page-cutoffs,"Integrated control, loss preserved",separate disposition,66256872,81411364
+shared-join-directories,5d9e2e18ea4eeb040a8712e316dc2c6dc52e0d08,shared-prefilled-ranges,Drop,8E,13879162,-35473874
+shared-join-output-handoff,e05919d7959ce1471f8d9166aa00e19892c84cbc,shared-sealed-dimension-matches,Drop,8E,21808498,-135456046
+shared-joined-key-ownership,e5a0fa3232092ba14f0154127117432f44758e70,shared-joined-measure-pages,Drop,8E,75290706,-7410375
+shared-matched-calendar-groups,2bf386207ac722030af38acc233950640d641a90,shared-bounded-ordered-index,Drop,other engine result,103583714,96848246
+shared-matched-groups,082989377d805bd757264938e20eadc6acf3de2f,shared-probe-consumers,Drop,other engine result,16489956,131982048
+shared-membership-coordinates,7dde292724a581adc39be14f85b7a26432685457,shared-short-page-cutoffs,Drop,other engine result,68331328,86664199
+shared-mixed-column-coverage,5555aa9f9570eb5357fe7644725ccdb0c8b8731c,shared-sealed-dimension-matches,Drop,other engine result,550474002,493100375
+shared-mixed-field-validation,a495466558ca2b1626aad11965c57fcf9142c712,shared-sealed-dimension-matches,Drop,8E,51182249,-6098783
+shared-narrow-private-decimal-coefficients,2e4246f29d1ce6d364e74e3506559b66642abfad,shared-sealed-dimension-matches,Drop,8E,82658876,-71302418
+shared-nullable-integer-blocks,b075bedab82f6e06245903fb928e066a50bc61ae,shared-short-page-cutoffs,Drop,other engine result,10766238,68555954
+shared-ordered-decimal-filters,5fac3ba636c6afc209fada6a20c36def123e8b16,shared-sealed-dimension-matches,Drop,8E,29671250,-51310250
+shared-ordered-key-proofs,39702f4e9bf32afce5cd6209bb6d5c5904fa80c5,shared-row-extents,Drop,8E,41008037,-101165665
+shared-ordered-probe-masks,15fcc6d0e59a0579511ab4276ef1f71acbd8d204,shared-complete-dimension-matches,Drop,8E,6612499,-14009494
+shared-ordered-publication,a72e7e23c80a96440b03f87efb2f87b15d1170b2,shared-reduction-ownership,"Keep fix, timing loss preserved",separate disposition,31101123,-69362542
+shared-ordering-candidate-masks,2f959ae7ad78837a20bd88d2c37d38b29dd32143,shared-completed-total-ranking,Drop,other engine result,4696581,47765703
+shared-ownership,d1371148e9a534297495fe7f63249067f50b01c5,shared-witness-index,"Correctness control, generated loss preserved",separate disposition,575799661,535928958
+shared-parent-suffix-lookup,4db69b1c04adcad08b7c45bdff25bc4c3b00b2b5,shared-sealed-dimension-matches,Drop,8E,54998213,-7794541
+shared-physical-execution-decisions,aa01c9dd32e71e1d4bf2621948fb71c8a0df490b,shared-sealed-dimension-matches,"Review, recorded drop",separate disposition,65261376,132644830
+shared-physical-groups,a06fb6818fbf9d647ab348b90334ff721b9c1298,shared-filtered-pages,"Retain CPU change, timing loss preserved",separate disposition,30706632,-450878630
+shared-probe-batches,e4dbac1c09caada35336bdad9d2c0f74f13d97d3,shared-selected-build,Drop,8E,45219031,-146917916
+shared-probe-group-identity,d3a4f55829eb5457ffdecb7bef1e4cf72e7d80a2,shared-sealed-dimension-matches,Drop,8E,69825460,-39922662
+shared-projected-keys,760d6c2861fdb0dec373a71a0a68f8e996242d57,shared-order-ranges,Drop,other engine result,885518336,471330126
+shared-provider-inheritance,6898b02ed8b56f30091b80241a7cb6da323b7409,shared-sealed-dimension-matches,"Review, recorded drop",separate disposition,107039334,426295708
+shared-range-handoff,9818a40e7b70420ae9f82696a45c0ddf1aaffed3,shared-reduction-claims,Drop,8E,12999626,-71771419
+shared-range-pipeline,f71a427bf5e62a45a82487bf4a0d51c7c8a14699,shared-window-ranges,Drop,8E,29338833,-88020374
+shared-ranges,44939d55d6525cdbee7bca6fe6026cfcfac7cd70,direct-vortex,Drop,"incomplete, coverage exception",,
+shared-ranked-source-ordinals,cc9fa78b3cd8505682c6d7c954805f764e3a2f56,shared-carried-group-keys,Drop,other engine result,159603959,217345541
+shared-ranked-stripe-selection,a3a9c72e51281557e1a58dd54cbd15e90b475343,shared-checked-decimal-pages,Drop,8E,20408912,-1643958
+shared-ranking-cutoff,1556a0893bfa8f460200a3a0ce4e83753a0495cf,shared-reduction-claims,"Retain CPU change, timing loss preserved",separate disposition,17895293,-460644837
+shared-ready-ranges,bba1a81e7821c34b84223dc9a9c84c75c32cd180,shared-probe-partitions,Drop,other engine result,64267870,302104640
+shared-recording-workers,00fb14a192c57c4e47981aa07df8b2a21d433b27,shared-probe-partitions,"Retain CPU change, timing loss preserved",separate disposition,-149341,81849719
+shared-reduction-claims,fbe4a4eb6c90b96470c3bf68d15ecaeed7d32b4e,shared-conditional-ranges,"Retain CPU change, timing loss preserved",separate disposition,26500922,253844543
+shared-reduction-ownership,1b45840df1168c294587aa16beaac6b1ee2c8a85,shared-batch-progress,"Retain CPU change, timing loss preserved",separate disposition,53448283,36750375
+shared-repeated-probe-measures,22e5c572b6df5d425e2e8a6a990865e13401a6b0,shared-branch-join-domains,Drop,8E,33780002,-171591038
+shared-representation-parity,41bd2d2fe2cea4aae7b29279349a90f414f48e5e,shared-sealed-dimension-matches,"Review, recorded drop",separate disposition,66133290,217928171
+shared-restricted-replay-domain,0fbcb6657740275790db307d9f5f40568359bb25,shared-sealed-dimension-matches,Drop,other engine result,175189869,342906832
+shared-set-counts,1ff526c7a4f2211916e5c0c8f12dfc6e87720541,shared-witness-partials,Drop,other engine result,33094358,99105419
+shared-shared-filtered-region-reads,26b70b2505b43e1d714d222ef3bac389c8d74f21,shared-carried-group-keys,Drop,other engine result,17449502,174343842
+shared-shared-grouped-match-products,bb759654bc59a3c7dc785e14762c7e739c06d396,shared-inherited-match-checks,Drop,other engine result,78602126,28134415
+shared-shared-selected-value-validation,b239fd0003ede40d9cd8f93e14923fd797d00dd8,shared-joined-measure-pages,Drop,8E,46056629,-4457250
+shared-small-integer-groups,a86dd2b4b9698f755b57864c457e5af545f258d9,shared-sealed-dimension-matches,Drop,workflow only,-3853751,-61330248
+shared-touched-decimal-groups,29c3a6129a29b5c189ed9a21c56ce962fd918241,shared-sealed-dimension-matches,Drop,8E,51949580,-39486212
+shared-typed-group-merges,3ead171b9fb9adbe2bb2a270b4dc549ec1e62eee,shared-completed-total-ranking,Drop,other engine result,33055419,22579995
+shared-unique-marks,f38bafcd71e1791d600bab0c12df172a027ff3bc,shared-order-ranges,Drop,other engine result,13022834,6454712
+shared-universal-physical-execution,3651e9713faf4c71e2653e2a19b6dece73b26a2c,shared-sealed-dimension-matches,"Review, recorded drop",separate disposition,101035132,355543835
+shared-weighted-conditional-joins,bbded9aa0a3b18e0a97147db7ae2d159d848c26c,shared-sealed-dimension-matches,Drop,other engine result,83735786,26698918
+shared-window-boundaries,a8c93b28212bdd527a2492238f8679984136d61f,shared-short-page-cutoffs,Drop,other engine result,95160035,81303821
+shared-witness-build,d756e23dfdab757946a63d01a3267b767963b5a2,decimal-predicates,Drop,other engine result,45477422,205920330
+shared-witness-inputs,f2d556c2b0380991ea0a7f93ce90369cc4916fc0,shared-ranked-payloads,Drop,other engine result,14321214,9300530
+shared-worker-grants,bd8e1a045eeef8c2495a28262d26a247d141483f,shared-prefix-workers,"Keep fix, timing loss preserved",separate disposition,93037759,17334659
+signed-membership,0b900851021f16077ba76aa5335403f2ea61cf66,ordered-witness-index,Drop,promoted by exception,277552575,352232954
+signed-witness-runs,6a43c37145ab7714e141458e1cb0cce5e234d297,decimal-predicates,Drop,other engine result,14051892,159139459
+sliced-frames,754b23ae048cc137828f8f4a62ab1e4e59de5c40,encoded-demand,Drop,"incomplete parent, coverage recovered",,
+validated-build-domains,cce41e2e06d00423ec5e07a097b05a00de7611f7,sparse-join-filters,Drop,8E,150782665,-182090967
+validated-join-extrema,273cacce8ef292ab13fc0c51058aff5f691a8702,shared-ownership,Drop,8E,121417160,-408354707
