@@ -5,6 +5,25 @@ from collections import Counter
 from datetime import date
 
 
+DIRECT_CASES = frozenset(("q03", "q10", "q18"))
+
+
+def check_contributions(kind, name, work, expected):
+    """Require complete lending with no parallel assembled-join consumer."""
+    label = f"{kind} {name}"
+    prefix = "join_direct_aggregate_"
+    if type(expected) is not int or expected <= 0 or work[prefix + "aggregate_rows"] != expected:
+        raise ValueError(f"{label} incomplete direct aggregate population, expected {expected}")
+    if (work[prefix + "match_rows"] < expected or work[prefix + "source_batches_direct"] <= 0
+            or work[prefix + "source_batches_declined"] != 0):
+        raise ValueError(f"{label} did not lend all eligible match batches")
+    if "completed" in work:
+        if work["completed"]["counts"]["ordinary_join_rows"] != 0:
+            raise ValueError(f"{label} also assembled ordinary joined rows")
+        if any(stage["input_rows"] for stage in work["completed"]["ordinary_stages"]):
+            raise ValueError(f"{label} also probed an assembled chain")
+
+
 def _rows(files, name, *columns):
     from pyarrow.parquet import ParquetFile
 

@@ -436,6 +436,13 @@ update pattern. Require low- and high-cardinality evidence across worker
 counts, including rotated dictionaries, duplicate labels, NULLs, skew
 and overlapping distinct populations.
 
+The [5D comparison](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md) preserves
+the first partial and the existing exact merge. Funded portions of consecutive
+batches reduce Q03 to four states, three merges and 7,060 remaps on both
+Parquet and ORC. The Vortex and IPC cases keep their prior work. Retain
+the separate collection peaks and increased row-location work alongside
+the reductions. Recheck domain and state-width admission in 5H.
+
 ## 5.6 Shared joins and the aggregate handoff · P0
 
 Keep Series 4 direct contribution, exact matching and payload ownership.
@@ -686,8 +693,8 @@ Supplemental comparisons cannot change the official decision.
 ## 7 Development sequence
 
 Keep the historical review and executable controls active throughout.
-Retain the verified 5B and 5C work and first 5D transfers. Continue with
-5D partial-state ownership, 5E, 5F, 5G and integrated 5H. Use the 8A
+Retain the verified 5B, 5C and 5D transfers. Continue with Q09 in 5E,
+followed by 5F, 5G and integrated 5H. Use the 8A
 reservation evidence and apply 9A throughout.
 The [roadmap](engine-to-production-roadmap-2027-01-01.md)
 keeps subsequent planning and production decisions separate.

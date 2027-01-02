@@ -258,7 +258,9 @@ Current autonomous execution order:
 ### Current execution
 
 **Item 20 is active.** Implement the remaining shared computation in Series 5.
-Continue 5D with Q03 group-state ownership and remapping. Carry the 8A
+Continue 5E with Q09's computed grouping key and multi-input decimal
+measure over validated join positions. Preserve the [5D ownership
+checks](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md), carry the 8A
 reservation boundaries forward and run 9A throughout.
 The next major architecture change is cost-aware planning in the production
 binder. The [implementation roadmap](engine-to-production-roadmap-2027-01-01.md)
@@ -320,15 +322,19 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
       - [x] Retain compatible operands through last use with independent SUM and AVG state, including aliases and denied optional credit.
       - [x] Verify structural reuse, bounded decimal adjustments and direct scalar contributions on Q01, Q06, Q12, Q14 and independent arithmetic. Both release builds passed 148 controls apiece. Keep unsupported demands on the existing checked path.
       - [x] Record the separately authorized [G247 timing observation](../benchmarks/overall-workload-2026-12-22/shared-arithmetic-consumers/README.md) after installed verification. All 444 answers verified. This observation carries no performance decision or additional authorization.
-    - [ ] **5D.** Select group representations by complete domain, cardinality, state width, order, ownership and credit.
+    - [x] **5D.** Verify group representations and partial ownership on the measured exact, compact and general domains.
       - [x] [Combine compatible integer and count updates and merge typed partials](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md#combined-updates-and-partial-ownership).
-      - [ ] Reconcile Q03 concurrent states, remaps and merges. Verify compact and high-cardinality grouping, exact DISTINCT over overlapping domains and worker-count invariance.
-    - [ ] **5E.** Resolve Q09 projection rejection with validated position consumers. Preserve Q03, Q10 and Q18. Verify mixed-domain proof transfer and Q05, Q19 and Q21 restrictions, then compare legal build alternatives under asymmetric selectivity.
+      - [x] [Reconcile Q03 states, remaps and merges](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md). Test small and large domains, exact DISTINCT, worker-count invariance and the memory cost of holding several batches.
+    - [ ] **5E.** Reduce join construction and extend validated position consumers.
+      - [ ] Resolve Q09 projection rejection. Keep Q03, Q10 and Q18 direct. Verify the eligible and declined measure populations, computed keys, source multiplicity, NULLs, hidden validation and original errors.
+      - [ ] Verify mixed-source independence and transfer required proofs through Q05, Q19 and Q21. Distinguish selection safety from a replay obligation.
+      - [ ] Compare bounded legal build alternatives under asymmetric selectivity and test safe domain propagation on acyclic graphs. Carry general planning evidence into 6A–6C.
     - [ ] **5F.** Separate immutable computational work from input acquisition. Test ordered merge, pressure, failure, cancellation, useful work by lane and preservation of cheap serial execution.
     - [ ] **5G.** Bound repeated subplans, intermediate lifetimes and representation transitions. Reconcile Q12 and Q17 fragmented work. Cover dictionary text, ordering, Top-K, DISTINCT, sets, windows, statistics and final results.
     - [ ] **5H.** Close each retained mechanism in the [inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) with the production owner, eligibility, positive and negative controls, independent values, resource recovery and displaced work. Record architectural, computational and full-workflow decisions separately.
       - [ ] Carry the [remaining arithmetic consumers](universal-execution-efficiency-2027-01-01.md#5c15c3-typed-programs-intermediates-and-consumers) through integration. Prove activation or a precise refusal for comparisons, booleans, conditionals, grouped contributions and multiple results. Check demand, last use and first errors across chunks before changing any program limits.
-  - **Sequence.** Complete the remaining 5D work, then 5E through 5H.
+      - [ ] Revisit [5D eligibility and displaced work](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md#cost-and-limits) for other domains. Check complete-key identity, cardinality, order, state width, overlap and credit before expanding admission.
+  - **Sequence.** Complete 5E, then 5F through 5H.
     Verify each transfer through applicable public entry points and keep
     the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
     current. Timings never determine computational eligibility.

@@ -194,9 +194,10 @@ are unchanged. No rows are buffered between invocations.
 Both the 13-group constrained control and the 4,096-group control combine
 32,768 or 32,769 rows per provider. For 4,096 groups, 16,386–24,576 states
 use the typed merge and zero require the general merge. The group remap
-itself remains. Q03 still merges 15, 3, 15 and 1 partials across the four
-readers in table order. The 8,871, 7,060, 8,871 and 4,548 incoming group
-mappings need a separate range and worker lifetime decision. The
+itself remains. At this revision Q03 merged 15, 3, 15 and 1 partials
+across the four readers in table order. The 8,871, 7,060, 8,871 and 4,548
+incoming mappings are the baseline for the [5D ownership decision](grouping.md).
+The
 [exact DISTINCT controls](../../../../shardloom-vortex/src/local_primitives/native_relational_aggregate_distinct_merge_tests.rs)
 retain set union across overlapping partials, remapped ordinals, filters
 and NULLs, including pressure and cancellation. The new additive paths

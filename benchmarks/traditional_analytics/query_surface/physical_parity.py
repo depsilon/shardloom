@@ -21,6 +21,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_SCHEMA, no_fallback, validate_computation
+from query_surface.parity_join_rows import DIRECT_CASES, check_contributions, contribution_rows
 from query_surface.reservation_evidence import collect_memory, reservation_controls
 from query_surface.overall_workload.answers import compare, encode
 
@@ -228,22 +229,6 @@ def completed(fields, observed):
         validate_computation(counters["completed"]["computation"], int(fields["output_row_count"]),
                              counters["relational_output_batches"])
     return counters
-
-
-def check_contributions(kind, name, work, expected):
-    prefix = "join_direct_aggregate_"
-    label = f"{kind} {name}"
-    require(expected > 0 and work[prefix + "aggregate_rows"] == expected,
-            f"{label} incomplete direct aggregate population, expected {expected}")
-    require(work[prefix + "match_rows"] >= expected
-            and work[prefix + "source_batches_direct"] > 0
-            and work[prefix + "source_batches_declined"] == 0,
-            f"{label} did not lend all eligible match batches")
-    if "completed" in work:
-        require(work["completed"]["counts"]["ordinary_join_rows"] == 0,
-                f"{label} also assembled ordinary joined rows")
-        require(not any(stage["input_rows"] for stage in work["completed"]["ordinary_stages"]),
-                f"{label} also probed an assembled chain")
 
 
 def _collect(ctx, sql, sources, observed):
@@ -509,11 +494,9 @@ def main():
     require(len(queries) == len(opts.cases), "duplicate control")
     verify(files)
     contributions = {}
-    if {"q03", "q10", "q18"}.intersection(opts.cases):
-        from query_surface.parity_join_rows import contribution_rows
-
+    if DIRECT_CASES.intersection(opts.cases):
         counts = contribution_rows(files["parquet"])
-        contributions = {name: counts[name] for name in opts.cases if name in counts}
+        contributions = {name: counts[name] for name in opts.cases if name in DIRECT_CASES}
     proof = {}
     reference = {}
     populations = {}

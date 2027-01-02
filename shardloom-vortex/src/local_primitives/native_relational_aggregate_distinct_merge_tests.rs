@@ -381,6 +381,87 @@ fn count_distinct_range_merge_unions_overlaps_filters_and_canonical_measures() {
 }
 
 #[test]
+fn ordered_merge_tree_unions_rotated_dictionary_labels_across_skewed_partials() {
+    let session = ResidentVortexSession::new(16 << 20, 4).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let program = Program::new(specification(true));
+            let mut serial = program.start(context.memory())?;
+            let mut flat = program.start(context.memory())?;
+            let mut leaves = Vec::new();
+            let mut expected = [0_u64; 2];
+            let mut sums = [0_u32; 2];
+            // Codes 0 and 2 refer to equal labels. Every other batch moves
+            // them, reverses first-seen group order and changes the filter.
+            for part in 0..4 {
+                let reversed = part % 2 != 0;
+                let mut local = program.start(context.memory())?;
+                let mut direct = program.start(context.memory())?;
+                for tail in [false, true] {
+                    let n = if tail { 5 } else { 513 };
+                    let mut groups = vec![Some(7); n];
+                    groups[usize::from(!reversed)] = None;
+                    let mut labels = [Some("a"), Some("b"), Some("a"), None];
+                    labels.rotate_right((part + usize::from(tail)) % 4);
+                    let codes = (0..n).map(|i| (i % 13 != 12).then_some([0_u8, 1, 2, 3][i % 4]));
+                    let encoded = DictArray::try_new(
+                        PrimitiveArray::from_option_iter(codes.clone()).into_array(),
+                        VarBinViewArray::from_iter_nullable_str(labels).into_array(),
+                    )
+                    .unwrap()
+                    .into_array();
+                    let decoded = VarBinViewArray::from_iter_nullable_str(
+                        codes.map(|code| code.and_then(|code| labels[usize::from(code)])),
+                    )
+                    .into_array();
+                    let keep = (0..n)
+                        .map(|i| (i % 3 != 2).then_some(!tail))
+                        .collect::<Vec<_>>();
+                    let array = input(&groups, encoded, &keep);
+                    serial.consume(&input(&groups, decoded, &keep), context, 64)?;
+                    local.consume(&array, context, 64)?;
+                    direct.consume(&array, context, 64)?;
+                    for (row, key) in groups.iter().enumerate() {
+                        let i = usize::from(key.is_none());
+                        expected[i] += 1;
+                        sums[i] += u32::try_from(row + 1).unwrap();
+                    }
+                }
+                flat.merge_from(direct, context, 64)?;
+                leaves.push(local);
+            }
+            let [mut left, second, mut right, last]: [_; 4] =
+                leaves.try_into().unwrap_or_else(|_| unreachable!());
+            left.merge_from(second, context, 64)?;
+            right.merge_from(last, context, 64)?;
+            left.merge_from(right, context, 64)?;
+            let answer = [Cell::NonnegativeInteger(7), Cell::Null]
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| {
+                    let mut row = vec![key];
+                    // The sparse NULL group sees "a" only in filtered-out tails.
+                    row.extend(counts_and_totals(
+                        2,
+                        if index == 0 { 2 } else { 1 },
+                        expected[index],
+                        f64::from(sums[index]),
+                    ));
+                    row
+                })
+                .collect::<Vec<_>>();
+            for result in [serial, flat, left] {
+                assert_eq!(output(&result, context)?, answer);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn one_bound_aggregate_shares_key_layouts_and_slots_without_sharing_live_state() {
     let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
     let memory = session.memory().clone();

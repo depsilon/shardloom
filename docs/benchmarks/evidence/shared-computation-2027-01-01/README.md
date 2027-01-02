@@ -15,8 +15,8 @@ coefficient passes repeat and which intermediates survive only until the
 next consumer. Test the same decision on the conditional grouped control.
 This order keeps all of 5B–5H in scope. Give every compatible input the
 same computation. A different execution needs a documented semantic,
-physical, ownership or resource constraint. Q03 partition choice and Q17
-repeated ownership remain required work in their respective packages.
+physical, ownership or resource constraint. The [5D comparison](grouping.md)
+revisits Q03 partition choice. Q17 remains a repeated-ownership control.
 
 This is an untimed investigation. No retention decision changes. G223
 remains the performance reference and G246 the architectural comparison.
@@ -24,7 +24,8 @@ Each installed result has `fallback_attempted=false`,
 `external_engine_invoked=false` and `claim_gate_status=not_claim_grade`.
 
 [5B shared preparations](inputs.md), [8A memory evidence](memory.md) and
-[5C arithmetic through publication](arithmetic.md) extend this baseline.
+[5C arithmetic through publication](arithmetic.md) precede the
+[5D grouped execution checks](grouping.md).
 The [inheritance review](inheritance.md) records historical decisions,
 live owners and remaining limitations.
 
