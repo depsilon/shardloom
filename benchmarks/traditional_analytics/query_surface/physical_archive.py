@@ -16,7 +16,7 @@ sys.path[:0] = [str(HERE.parents[2] / "scripts"), str(HERE.parent)]
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_FIELDS, COMPUTATION_SCHEMA, validate_computation
 from query_surface.parity_join_rows import (
-    DIRECT_CASES, check_contributions, check_join_filters, check_positions, check_probes,
+    DIRECT_CASES, check_contributions, check_join_filters, check_positions, check_probes, check_product_search,
 )
 from query_surface.reservation_evidence import EXCLUSIONS, MEMORY_SCHEMA
 
@@ -202,6 +202,7 @@ def collect(files, ordinary):
                 if r["computation_schema"] != COMPUTATION_SCHEMA:
                     raise ValueError("unexpected computation schema")
                 completed = r["completed"]
+                check_product_search(completed.get("product_search"))
                 check_join_filters(completed["join_filters"])
                 check_positions(completed["counts"])
                 check_probes(completed["probes"], completed["counts"]["equality_probe_rows"])

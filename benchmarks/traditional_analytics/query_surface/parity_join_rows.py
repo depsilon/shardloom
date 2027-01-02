@@ -23,6 +23,27 @@ SEALED_FIELDS = (
 )
 
 
+PRODUCT_FIELDS = (
+    "graphs", "candidates", "changed", "greedy_build_rows", "estimated_build_rows",
+    "greedy_build_bytes", "estimated_build_bytes", "greedy_probes", "estimated_probes",
+)
+
+
+def check_product_search(search):
+    """Check the binder's estimates independently of actual join populations."""
+    if (not isinstance(search, dict) or search.keys() != set(PRODUCT_FIELDS)
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in search.values())):
+        raise ValueError("missing or invalid product search observations")
+    graphs, candidates, changed, rows, new_rows, size, new_size, probes, new_probes = (
+        search[k] for k in PRODUCT_FIELDS
+    )
+    if (not changed and (rows, size, probes) != (new_rows, new_size, new_probes)
+            or changed > graphs or not graphs <= candidates <= 720 * graphs
+            or new_size > size or (not graphs and any(search.values()))
+            or min(rows, new_rows, size, new_size, probes, new_probes) < 2 * graphs):
+        raise ValueError("inconsistent connected product decisions")
+
+
 PROBE_FIELDS = (
     "membership_rows", "directory_rows", "signed_summary_rows", "index_rows",
     "matched_rows", "pipeline_rows", "short_range", "unfinished", "summary",

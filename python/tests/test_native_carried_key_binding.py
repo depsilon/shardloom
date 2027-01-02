@@ -174,6 +174,49 @@ class NativeCarriedKeyBindingTests(NativeSourceCase):
             self.assertEqual(evidence["projected"]["admitted"], 0)
             self.assertEqual(evidence["counts"]["ordinary_join_rows"], survivor_rows)
 
+    def test_filtered_products_respect_held_bounds_and_comparison_orientation(self):
+        import pyarrow as pa
+        import shardloom as sl
+
+        counts = {"items": 256, "dim": 32, "links": 96}
+        tables = {name: pa.table({"k": range(n), "v": range(n)}) for name, n in counts.items()}
+        # Compare both orientations. The unfiltered shape still has two mandatory equalities.
+        prefix = ("SELECT COUNT(*) AS total FROM items i, dim d, links l "
+                  "WHERE i.k = l.k AND d.k = l.v")
+        with self._inputs(tables) as paths:
+            sets = [{name: reader for name in tables} for reader in paths]
+            sets.extend(dict(items="read_vortex", dim=reader, links="read_vortex")
+                        for reader in paths if reader != "read_vortex")
+            for readers in sets:
+                with self.subTest(readers=readers), sl.context(
+                    transport="native", memory_bytes=128 << 20, max_parallelism=2,
+                ) as context:
+                    relations = {name: getattr(context, reader)(paths[reader][name])
+                                 for name, reader in readers.items()}
+                    for tail, expected in ((" AND i.v < 4", 4), (" AND 4 > i.v", 4),
+                                           (" AND i.v < 212", 32), ("", 32)):
+                        result = context.sql(prefix + tail, relations=relations).collect(reuse=False, check=True)
+                        self.assertFalse(result.fallback_attempted or result.external_engine_invoked)
+                        self.assertEqual(result.native_io_certificate_status, "certified")
+                        self.assertEqual(result.to_arrow().to_pylist(), [{"total": expected}])
+                        completed = self._completed(result)
+                        if completed:
+                            search = completed["product_search"]
+                            work = completed["counts"]
+                            # Only the held Vortex filter column has exact bounds here.
+                            # The indexed IPC dimension lacks a comparable row count at bind.
+                            changed = (expected == 4 and readers["items"] == "read_vortex"
+                                       and readers["dim"] != "read_arrow_ipc")
+                            self.assertEqual(search["graphs"], int(changed))
+                            self.assertEqual(search["changed"], int(changed))
+                            self.assertEqual(work["retained_build_rows"], 36 if changed else 128)
+                            if changed:
+                                self.assertEqual(search["candidates"], 4)
+                                self.assertEqual(search["greedy_build_rows"], 128)
+                                self.assertEqual(search["estimated_build_rows"], 36)
+                                self.assertEqual(search["estimated_probes"], 100)
+                                self.assertEqual(work["equality_probe_rows"], 8)
+
     def test_projected_calendar_groups_preserve_duplicate_nullable_matches(self) -> None:
         import shardloom as sl
 

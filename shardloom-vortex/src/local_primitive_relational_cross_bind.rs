@@ -13,6 +13,9 @@ use shardloom_core::{BinaryOp, ComparisonOp};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+#[path = "local_primitive_relational_product_order.rs"]
+mod alternative;
+
 type Edge = (usize, usize);
 
 // A stable sort breaks ties by input ordinal. Only a sort that includes
@@ -349,34 +352,23 @@ impl Binder<'_> {
         if edges.is_empty() {
             return Ok(());
         }
-        let mut filtered = vec![false; inputs.len()];
-        for expr in conjuncts
-            .iter()
-            .filter(|e| e.is_infallible_for_join_pushdown(true))
-        {
-            let mut leaf = None;
-            let mut mixed = false;
-            expr.visit_columns(&mut |name| {
-                if let Some(i) = input.fields.iter().position(|(n, _)| n == name) {
-                    let id = origins[i].leaf;
-                    mixed |= leaf.is_some_and(|old| old != id);
-                    leaf = Some(id);
-                } else {
-                    mixed = true;
-                }
-                Ok(())
-            })?;
-            if !mixed && let Some(i) = leaf {
-                filtered[i] = true;
-            }
-        }
         let order = if can_nest
             && self.product_order.permits(&input.fields)
             && let Some(costs) = self.product_costs(&inputs)
         {
-            let Some(order) = connected_order(&origins, &edges, &costs, &filtered) else {
+            let filtered = filtered_leaves(&input.fields, &origins, inputs.len(), conjuncts)?;
+            let Some(mut order) = connected_order(&origins, &edges, &costs, &filtered) else {
                 return Ok(());
             };
+            alternative::refine(
+                self,
+                &inputs,
+                &input.fields,
+                &origins,
+                &edges,
+                conjuncts,
+                &mut order,
+            )?;
             order
         } else {
             (0..inputs.len()).collect()
@@ -531,6 +523,36 @@ fn connected_splits(
         }
     }
     (splits[0][order.len() - 1] != 0).then_some(splits)
+}
+
+fn filtered_leaves(
+    fields: &[(String, DType)],
+    origins: &[Origin],
+    len: usize,
+    conjuncts: &[Expression],
+) -> Result<Vec<bool>> {
+    let mut filtered = vec![false; len];
+    for expr in conjuncts
+        .iter()
+        .filter(|e| e.is_infallible_for_join_pushdown(true))
+    {
+        let mut leaf = None;
+        let mut mixed = false;
+        expr.visit_columns(&mut |name| {
+            if let Some(i) = fields.iter().position(|(n, _)| n == name) {
+                let id = origins[i].leaf;
+                mixed |= leaf.is_some_and(|old| old != id);
+                leaf = Some(id);
+            } else {
+                mixed = true;
+            }
+            Ok(())
+        })?;
+        if !mixed && let Some(i) = leaf {
+            filtered[i] = true;
+        }
+    }
+    Ok(filtered)
 }
 
 fn connected_order(

@@ -105,6 +105,24 @@ pub(super) enum Kind {
 }
 
 impl Expression {
+    /// Normalized operands for consumers that require a bare physical
+    /// column and a same-domain literal. Keep casts and the bound tree intact.
+    pub(super) fn column_comparison(&self) -> Option<(&str, &DType, ComparisonOp, &Scalar)> {
+        let Kind::Compare(left, op, right) = &self.kind else {
+            return None;
+        };
+        if left.dtype.as_nonnullable() != right.dtype.as_nonnullable() {
+            return None;
+        }
+        match (&left.kind, &right.kind) {
+            (Kind::Column(name), Kind::Literal(value)) => Some((name, &left.dtype, *op, value)),
+            (Kind::Literal(value), Kind::Column(name)) => {
+                Some((name, &right.dtype, predicate_block::reverse(*op), value))
+            }
+            _ => None,
+        }
+    }
+
     /// A strict integer widening preserves order, equality and NULLs for
     /// every input. Check the literal against the original physical domain
     /// before erasing the cast. Never move an expression that can fail.

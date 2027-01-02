@@ -22,7 +22,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_SCHEMA, no_fallback, validate_computation
 from query_surface.parity_join_rows import (
-    DIRECT_CASES, check_contributions, check_join_filters, check_positions, check_probes, contribution_rows,
+    DIRECT_CASES, check_contributions, check_join_filters, check_positions, check_probes, check_product_search, contribution_rows,
 )
 from query_surface.reservation_evidence import collect_memory, reservation_controls
 from query_surface.overall_workload.answers import compare, encode
@@ -137,6 +137,7 @@ def validate_completed(work, contracts):
         "admitted", "measure", "source", "origins", "frames", "shape", "restricted",
         "covered", "projection", "credit", "build", "carry"))
     require(projected["considered"] == accounted, "unaccounted direct aggregation attempt")
+    check_product_search(work.get("product_search"))
     check_probes(work["probes"], work["counts"]["equality_probe_rows"])
     require(work["counts"]["carried_credit"] <= work["counts"]["carried_unavailable"],
             "credit refusal reported on a published key")

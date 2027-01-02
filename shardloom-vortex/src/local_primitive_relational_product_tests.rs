@@ -132,6 +132,167 @@ fn nonadjacent_keys(
     }))
 }
 
+fn integer_product(rows: i64, bounds: bool) -> super::super::super::Fixture {
+    integer_keys(rows, rows, bounds)
+}
+
+fn integer_keys(rows: i64, domain: i64, bounds: bool) -> super::super::super::Fixture {
+    use vortex::array::{IntoArray as _, arrays::PrimitiveArray, stats::Stat};
+    let n = usize::try_from(rows).unwrap();
+    let array = StructArray::new(
+        FieldNames::from(["n", "other", "text"]),
+        vec![
+            PrimitiveArray::from_iter((0..rows).map(|i| i % domain)).into_array(),
+            PrimitiveArray::from_iter(0..rows).into_array(),
+            PrimitiveArray::from_iter(0..rows).into_array(),
+        ],
+        n,
+        Validity::NonNullable,
+    )
+    .into_array();
+    super::super::super::Fixture::with_strategy_statistics(
+        array,
+        n,
+        vec![],
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        if bounds {
+            vec![Stat::Min, Stat::Max, Stat::NullCount]
+        } else {
+            vec![]
+        },
+    )
+}
+
+fn product_leaf_rows(prepared: &PreparedVortexRelational) -> Vec<u64> {
+    fn visit(node: &Node, prepared: &PreparedVortexRelational, out: &mut Vec<u64>) {
+        match node.semantic_kind() {
+            NodeKind::Join { left, right, spec } => {
+                assert_eq!(spec.kind, JoinKind::Inner);
+                assert_eq!(spec.left_keys.len(), 1);
+                visit(left, prepared, out);
+                visit(right, prepared, out);
+            }
+            NodeKind::Scan {
+                source: ScanSource::File(index),
+                ..
+            } => out.push(prepared.sources[*index].file().row_count()),
+            NodeKind::Aggregate { input, .. }
+            | NodeKind::Filter { input, .. }
+            | NodeKind::Pipeline { input, .. } => visit(input, prepared, out),
+            _ => panic!("product lost its directly owned scan"),
+        }
+    }
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        panic!("expected bound product")
+    };
+    let mut out = Vec::new();
+    visit(root, prepared, &mut out);
+    out
+}
+
+#[test]
+fn selective_products_compare_connected_builds_only_with_exact_held_bounds() {
+    let b = integer_product(128, true);
+    let c = integer_product(512, true);
+    for (bounds, cap, change) in [(true, 4, true), (false, 4, false), (true, 3072, false)] {
+        let a = integer_product(4096, bounds);
+        let VortexRelationalPlan::Filter(mut f) = nonadjacent_keys(a.scan(), b.scan(), c.scan())
+        else {
+            unreachable!()
+        };
+        f.predicate = and_expr(f.predicate, cmp_i64("ai", ComparisonOp::Lt, cap));
+        let raw = VortexRelationalPlan::Filter(f);
+        let plan = aggregate(raw.clone(), false);
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let expected = if change {
+            [512, 4096, 128]
+        } else {
+            [4096, 512, 128]
+        };
+        assert_eq!(
+            product_leaf_rows(&prepared),
+            expected,
+            "bounds={bounds}, cap={cap}"
+        );
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        for _ in 0..2 {
+            let output = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let cert = &output.execution.native_io_certificate;
+            assert!(cert.is_certified() && !cert.fallback_attempted);
+            #[cfg(feature = "native-plan-observation")]
+            {
+                let work: serde_json::Value = serde_json::from_str(
+                    cert.source_pushdown_report
+                        .proof_basis
+                        .split_ascii_whitespace()
+                        .find_map(|token| token.strip_prefix("native_completed_v1="))
+                        .unwrap(),
+                )
+                .unwrap();
+                let search = &work["product_search"];
+                let counts = &work["counts"];
+                assert_eq!(search["changed"], u64::from(change));
+                assert_eq!(search["graphs"], u64::from(change));
+                assert_eq!(
+                    counts["retained_build_rows"],
+                    if change { 132 } else { 640 }
+                );
+                if change {
+                    assert_eq!(search["candidates"], 4);
+                    assert_eq!(search["greedy_build_rows"], 640);
+                    assert_eq!(search["estimated_build_rows"], 132);
+                    assert_eq!(search["greedy_probes"], 8);
+                    // The estimate precedes exact runtime restrictions.
+                    assert_eq!(search["estimated_probes"], 516);
+                    assert_eq!(counts["equality_probe_rows"], 8);
+                    assert_eq!(counts["ordinary_join_rows"], 0);
+                }
+            }
+            assert_eq!(json_rows(&output), [json!({"rows": cap.min(128)})]);
+            drop(output);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+        if change {
+            let ordered = prepare_relational(&raw, policy()).unwrap();
+            assert_eq!(product_leaf_rows(&ordered), [4096, 128, 512]);
+            let out = ordered
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let expected = (0..cap)
+                .map(|i| json!({"ak":i,"ai":i,"bk":i,"bi":i,"ck":i,"ci":i}))
+                .collect::<Vec<_>>();
+            assert_eq!(json_rows(&out), expected);
+        }
+    }
+}
+
+#[test]
+fn selective_products_preserve_known_duplicate_fanout_and_the_greedy_order() {
+    let items = integer_product(4096, true);
+    let links = integer_product(512, true);
+    let dimension = integer_keys(128, 4, true);
+    let VortexRelationalPlan::Filter(mut product) =
+        nonadjacent_keys(items.scan(), dimension.scan(), links.scan())
+    else {
+        unreachable!()
+    };
+    product.predicate = and_expr(product.predicate, cmp_i64("ai", ComparisonOp::Lt, 4));
+    let plan = aggregate(VortexRelationalPlan::Filter(product), false);
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    assert_eq!(product_leaf_rows(&prepared), [4096, 512, 128]);
+    #[cfg(feature = "native-plan-observation")]
+    assert_eq!(prepared.product_search.graphs, 0);
+    let output = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&output), [json!({"rows":128})]);
+}
+
 fn assert_ordered_product(prepared: &PreparedVortexRelational) {
     let PreparedRoot::Bound(root) = &prepared.root else {
         panic!("expected a bound product")

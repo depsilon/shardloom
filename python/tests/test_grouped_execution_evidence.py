@@ -15,8 +15,8 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 
 from query_surface.evidence import validate_computation
 from query_surface.parity_join_rows import (
-    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, LOOKUP_FIELDS, PROBE_FIELDS, SEALED_FIELDS,
-    check_contributions, check_join_filters, check_positions, check_probes,
+    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, LOOKUP_FIELDS, PROBE_FIELDS, PRODUCT_FIELDS, SEALED_FIELDS,
+    check_contributions, check_join_filters, check_positions, check_probes, check_product_search,
 )
 from query_surface.physical_archive import (
     BINDINGS, COHORTS, DEMAND, GROUPS, MEMORY, NATIVE_READS, PROVIDERS, ROUTING, WORK,
@@ -80,6 +80,27 @@ def archive(stage):
 
 
 class ArchiveAdmissionTests(unittest.TestCase):
+    def test_search_requires_both_cost_populations_and_bounded_candidates(self):
+        zero = dict.fromkeys(PRODUCT_FIELDS, 0)
+        changed = dict(graphs=1, candidates=4, changed=1, greedy_build_rows=640,
+                       estimated_build_rows=132, greedy_build_bytes=30720, estimated_build_bytes=6336,
+                       greedy_probes=8, estimated_probes=516)
+        check_product_search(zero)
+        check_product_search(changed)
+        check_product_search(changed | dict(changed=0, estimated_build_rows=640,
+                                             estimated_build_bytes=30720, estimated_probes=8))
+        for key in PRODUCT_FIELDS:
+            for bad in ({k: v for k, v in changed.items() if k != key}, changed | {key: False},
+                        changed | {key: -1}, changed | {key: 2**64}):
+                with self.assertRaises(ValueError):
+                    check_product_search(bad)
+        for bad in (None, zero | {"graphs": 1}, zero | {"unknown": 0},
+                    changed | {"changed": 0}, changed | {"candidates": 721},
+                    changed | {"estimated_build_bytes": 50000}, changed | {"changed": 2},
+                    changed | {"estimated_probes": 0}):
+            with self.assertRaises(ValueError):
+                check_product_search(bad)
+
     def test_dictionary_observations_require_complete_scope_and_real_counts(self):
         old = dict.fromkeys(FILTER_FIELDS, 0)
         old.update(considered=1, unproved_build_filter=1, unproved_build_text=1)

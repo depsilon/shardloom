@@ -177,6 +177,19 @@ counters!(Projected {
     build,
     carry,
 });
+// Connected orders actually compared by the binder. Row and byte estimates
+// are separate from the execution populations recorded below.
+counters!(ProductSearch {
+    graphs,
+    candidates,
+    changed,
+    greedy_build_rows,
+    estimated_build_rows,
+    greedy_build_bytes,
+    estimated_build_bytes,
+    greedy_probes,
+    estimated_probes,
+});
 // Probe rows follow their actual dispatch. Pipeline refusals are range
 // counts. A prefix contributes to ordinary index rows, never to lookahead.
 counters!(Probe {
@@ -379,6 +392,7 @@ pub(crate) struct Work {
     pub(crate) file_scan: FileScan,
     pub(crate) scan_output: Layout,
     pub(crate) projected: Projected,
+    pub(crate) product_search: ProductSearch,
     pub(crate) probes: Probe,
     pub(crate) join_filters: JoinFilters,
     pub(crate) ordinary_stages: [ProbeStage; 9],
@@ -411,6 +425,7 @@ impl Work {
         self.file_scan.merge(delta.file_scan);
         self.scan_output.merge(delta.scan_output);
         self.projected.merge(delta.projected);
+        self.product_search.merge(delta.product_search);
         self.probes.merge(delta.probes);
         self.join_filters.merge(delta.join_filters);
         for (stage, worker) in self.ordinary_stages.iter_mut().zip(delta.ordinary_stages) {
