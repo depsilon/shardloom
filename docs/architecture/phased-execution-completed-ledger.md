@@ -23,6 +23,21 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 2, 2027 — item 20, Series 5E joins and direct aggregation
+
+[5E verification](../benchmarks/evidence/shared-computation-2027-01-01/joins.md)
+covers `60506b4a8`. Both installations passed the same 220 controls.
+Q05 and Q09 reached aggregate state directly on all four inputs.
+Q19 reduced the Vortex build from 166,000 to 5,880 rows. Q21 reduced
+Vortex equality probes from 3,276,016 to 186,453. The binder also compared
+connected orders on selective integer products with existing evidence.
+Unproved shapes retain their checked paths.
+
+[G248](../benchmarks/overall-workload-2026-12-22/shared-validated-probe-positions/README.md)
+used the single authorized informational pass after verification. All
+444 results matched. It changes no disposition. G223 remains the accepted
+performance reference and G246 the architectural comparison.
+
 ### January 2, 2027 — item 20, Series 5D grouped reductions across deliveries
 
 [Grouped ownership evidence](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md)

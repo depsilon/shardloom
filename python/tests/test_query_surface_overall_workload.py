@@ -567,6 +567,7 @@ if loaded:
             ("shared-sealed-dimension-matches", "shared-physical-execution-decisions"),
             ("shared-sealed-dimension-matches", "shared-representation-parity"),
             ("shared-sealed-dimension-matches", "shared-arithmetic-consumers"),
+            ("shared-sealed-dimension-matches", "shared-validated-probe-positions"),
         ):
             with self.subTest(trial=trial):
                 self.check_paired_observations(tool, root / parent, root / trial)
@@ -609,7 +610,8 @@ if loaded:
 
     def test_integrated_scorecard_uses_complete_input_totals(self):
         root = ROOT / "docs" / "benchmarks" / "overall-workload-2026-12-22"
-        for trial in ("shared-representation-parity", "shared-arithmetic-consumers"):
+        for trial in ("shared-representation-parity", "shared-arithmetic-consumers",
+                      "shared-validated-probe-positions"):
             with self.subTest(trial=trial):
                 self.check_complete_totals(root / trial)
 
@@ -644,23 +646,35 @@ if loaded:
                               / sum(int(row["parent_" + clock]) for row in selected))
             self.assertIn(f"**{geometric_mean(ratios):.6f}**", report_text)
 
-    def test_informational_observation_preserves_the_original_four_inputs_without_a_verdict(self):
+    def test_informational_observations_preserve_the_original_four_inputs_without_a_verdict(self):
         import runpy
+
         root = ROOT / "docs/benchmarks/overall-workload-2026-12-22"
-        trial = root / "shared-arithmetic-consumers"
-        env = json.loads((trial / "environment.json").read_text())
-        self.assertEqual(set(env), {"observation", "comparison", "engines", "ipc", "orc", "vortex"})
-        self.assertEqual(env["observation"]["cases"], 111)
-        self.assertIn("Informational timing observation", (trial / "timings.md").read_text())
-        self.assertIn("Informational timing comparison", (trial / "comparison.md").read_text())
-        self.check_four_inputs(trial, None, {
+        arithmetic = root / "shared-arithmetic-consumers"
+        joins = root / "shared-validated-probe-positions"
+        compare = runpy.run_path(str(root / "compare_trials.py"))
+        baseline = root / "shared-representation-parity"
+        self.check_observation(compare, baseline, arithmetic, {
             "ShardLoom": (4_388_449_206, 5_096_210_671),
             "Vortex": (7_402_210_737, 8_068_339_084),
             "ORC": (5_379_274_877, 6_041_505_125),
             "IPC": (6_915_969_456, 7_547_479_292),
         })
-        compare = runpy.run_path(str(root / "compare_trials.py"))
-        baseline = root / "shared-representation-parity"
+        self.check_observation(compare, baseline, joins, {
+            "ShardLoom": (4_313_643_164, 4_860_611_625),
+            "Vortex": (7_092_588_044, 7_709_260_916),
+            "ORC": (5_408_897_415, 5_935_391_454),
+            "IPC": (6_964_579_247, 7_496_765_872),
+        })
+        self.assertEqual(len(compare["pair"](arithmetic, joins)), 444)
+
+    def check_observation(self, compare, baseline, trial, expected):
+        env = json.loads((trial / "environment.json").read_text())
+        self.assertEqual(set(env), {"observation", "comparison", "engines", "ipc", "orc", "vortex"})
+        self.assertEqual(env["observation"]["cases"], 111)
+        self.assertIn("Informational timing observation", (trial / "timings.md").read_text())
+        self.assertIn("Informational timing comparison", (trial / "comparison.md").read_text())
+        self.check_four_inputs(trial, None, expected)
         self.assertEqual(len(compare["pair"](baseline, trial)), 444)
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

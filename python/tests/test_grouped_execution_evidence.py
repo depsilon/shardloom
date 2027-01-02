@@ -51,8 +51,7 @@ def population(path, header):
     return result
 
 
-def archive(stage):
-    root = FOLDER / "grouping" / stage
+def archive(root):
     work = population(root / "computation.csv", WORK)
     groups = population(root / "groups.csv", GROUPS)
     if set(work) != set(groups) or set(work) != set(CASES):
@@ -78,6 +77,37 @@ def archive(stage):
             scan_fields(provider, cohort, case, {"input_regions": None} | control)
         control.update(row)
     return groups
+
+
+def check_reservations(case_test, root, data):
+    peaks = {}
+    pending = {(cohort, session_name(p, cohort, c), c): data[p, c]["output_rows"]
+               for (p, c), cohort in CASES.items()}
+    prior, isolated = {}, {}
+    for raw in records(root / "reservations.csv", MEMORY):
+        cohort, session, case, size = (raw.pop(key) for key in MEMORY[:4])
+        values = {k: int(v) if v else None for k, v in raw.items()}
+        m = reservation_counts(values, cohort == "isolation")
+        sequence, high = prior.get(session, (0, 0))
+        case_test.assertGreater(m["allocation_sequence"], sequence)
+        case_test.assertGreaterEqual(m["session_peak_bytes"], high)
+        prior[session] = m["allocation_sequence"], m["session_peak_bytes"]
+        if cohort == "isolation":
+            case_test.assertNotIn((session, case), isolated)
+            isolated[session, case] = (int(size), m["execution_peak_bytes"], m["session_peak_bytes"])
+        else:
+            case_test.assertEqual(int(size), pending.pop((cohort, session, case)))
+            peaks[session, case] = m["execution_peak_bytes"]
+    case_test.assertFalse(pending)
+    case_test.assertEqual(len(isolated), 6)
+    big, small = isolated["large", "1"], isolated["small", "1"]
+    case_test.assertEqual((big[0], small[0]), (196_609, 257))
+    case_test.assertLess(small[1], big[1])
+    for order, expected in (("large_small", (big, small)), ("small_large", (small, big))):
+        for i, control in enumerate(expected, 1):
+            case_test.assertEqual(isolated[order, str(i)][:2], control[:2])
+    case_test.assertGreaterEqual(isolated["large_small", "2"][2], big[1])
+    return peaks
 
 
 class ArchiveAdmissionTests(unittest.TestCase):
@@ -284,8 +314,8 @@ class ArchiveAdmissionTests(unittest.TestCase):
 class GroupedExecutionEvidenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.before = archive("before")
-        cls.after = archive("after")
+        cls.before = archive(FOLDER / "grouping/before")
+        cls.after = archive(FOLDER / "grouping/after")
 
     def test_complete_prior_population_and_unchanged_sources(self):
         previous = population(FOLDER / "computation-v3.csv", WORK)
@@ -405,32 +435,9 @@ class GroupedExecutionEvidenceTests(unittest.TestCase):
     def test_every_collection_has_a_verified_memory_boundary(self):
         peaks = {}
         for stage, data in (("before", self.before), ("after", self.after)):
-            pending = {(cohort, session_name(p, cohort, c), c): data[p, c]["output_rows"]
-                       for (p, c), cohort in CASES.items()}
-            prior, isolated = {}, {}
-            for raw in records(FOLDER / "grouping" / stage / "reservations.csv", MEMORY):
-                cohort, session, case, size = (raw.pop(key) for key in MEMORY[:4])
-                values = {k: int(v) if v else None for k, v in raw.items()}
-                m = reservation_counts(values, cohort == "isolation")
-                sequence, high = prior.get(session, (0, 0))
-                self.assertGreater(m["allocation_sequence"], sequence)
-                self.assertGreaterEqual(m["session_peak_bytes"], high)
-                prior[session] = m["allocation_sequence"], m["session_peak_bytes"]
-                if cohort == "isolation":
-                    self.assertNotIn((session, case), isolated)
-                    isolated[session, case] = (int(size), m["execution_peak_bytes"], m["session_peak_bytes"])
-                else:
-                    self.assertEqual(int(size), pending.pop((cohort, session, case)))
-                    peaks[stage, session, case] = m["execution_peak_bytes"]
-            self.assertFalse(pending)
-            self.assertEqual(len(isolated), 6)
-            big, small = isolated["large", "1"], isolated["small", "1"]
-            self.assertEqual((big[0], small[0]), (196_609, 257))
-            self.assertLess(small[1], big[1])
-            for order, expected in (("large_small", (big, small)), ("small_large", (small, big))):
-                for i, control in enumerate(expected, 1):
-                    self.assertEqual(isolated[order, str(i)][:2], control[:2])
-            self.assertGreaterEqual(isolated["large_small", "2"][2], big[1])
+            values = check_reservations(self, FOLDER / "grouping" / stage, data)
+            for (session, case), value in values.items():
+                peaks[stage, session, case] = value
 
         # Preserve higher execution peaks alongside the reductions in merge work.
         for provider, changes in (("parquet", (339_202, 13_722_542, 819_762)),

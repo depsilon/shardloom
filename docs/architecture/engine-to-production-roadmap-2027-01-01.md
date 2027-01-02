@@ -276,9 +276,10 @@ are recorded. No 9B performance decision was authorized. The 9C validator
 now distinguishes qualification of one workload from product readiness.
 The actual release candidate and its operational evidence remain open.
 
-The January 2 authorization covers one isolated informational pass after
-installed 5E verification and before 5F. Keep all 444 checks, with no
-repeats, profiling or performance decision. G247 remains informational.
+The January 2 authorization was used for [G248](../benchmarks/overall-workload-2026-12-22/shared-validated-probe-positions/README.md)
+after [5E verification](../benchmarks/evidence/shared-computation-2027-01-01/joins.md) and before 5F.
+All 444 answers verified. Both G247 and G248 are informational.
+Further timing and profiling require separate permission.
 
 **9B. Performance acceptance is paused.** Retain the [official workflow](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized)
 and the [measurement policy](../skills/benchmarking.md). G223 is the accepted
