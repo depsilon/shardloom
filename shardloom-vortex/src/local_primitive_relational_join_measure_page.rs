@@ -313,9 +313,16 @@ impl Page {
                     page.outputs.push((i, name.clone()))?;
                     continue;
                 }
-                // Never drop an unused computation or renumber a reference
-                // to an earlier projection output.
-                if !decimal(dtype) || expr.has_descendant_reuse() {
+                // An omitted grouping column cannot supply a completed
+                // array. Preserve the expression's original output index.
+                if !decimal(dtype)
+                    || expr.any_reuse(&|index| {
+                        page.outputs
+                            .values
+                            .binary_search_by_key(&index, |(at, _)| *at)
+                            .is_err()
+                    })
+                {
                     return Ok(None);
                 }
                 let mut supported = true;
@@ -378,7 +385,12 @@ impl Page {
                     projected = Some((group.slot, outputs.values.len()));
                     expression.evaluate_matched_date(keys.group(group.slot)?, context)?
                 }
-                _ => expression.evaluate(&input, context)?,
+                _ => expression.evaluate_matched(
+                    &input,
+                    context,
+                    &self.outputs.values,
+                    &outputs.values,
+                )?,
             };
             outputs.values.push(value);
         }

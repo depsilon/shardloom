@@ -217,6 +217,85 @@ class NativeCarriedKeyBindingTests(NativeSourceCase):
                                 self.assertEqual(search["estimated_probes"], 100)
                                 self.assertEqual(work["equality_probe_rows"], 8)
 
+    def test_discounted_price_reaches_both_measures_without_reassembling_joins(self):
+        import shardloom as sl
+
+        money = self.pa.decimal128(12, 2)
+
+        def amount(values):
+            return self.pa.array([Decimal(v) if v is not None else None for v in values], money)
+
+        sales = self.pa.table({
+            "id": [1, 1, 2, 3, 4, 5, 6],
+            "price": amount(["10", "30", "120", "5", None, "15", "1"]),
+            "discount": amount(["0.10", "0.20", "0.25", "0", "0.01", "0.10", None]),
+        })
+        rates = self.pa.table({
+            "id": [1, 2, 2, 3, 4, 6], "group_id": [101, 102, 102, 103, 104, 104],
+            "tax": amount(["0.01", "0.04", "0.06", "0", "0.12", "0"]),
+        })
+        labels = self.pa.table({"group_id": [101, 102, 103, 104], "bucket": ["a", "b", None, "n"]})
+        names = dict(zip(labels["group_id"].to_pylist(), labels["bucket"].to_pylist(), strict=True))
+        expected = {}
+        for sale in sales.to_pylist():
+            for rate in rates.to_pylist():
+                if sale["id"] != rate["id"]:
+                    continue
+                pair = expected.setdefault(names[rate["group_id"]], [None, None, 0])
+                pair[2] += 1
+                if sale["price"] is not None and sale["discount"] is not None:
+                    net = sale["price"] * (1 - sale["discount"])
+                    pair[0] = (pair[0] or 0) + net
+                    pair[1] = (pair[1] or 0) + net * (1 + rate["tax"])
+        sql = (
+            "SELECT bucket, SUM(net) AS total, SUM(charged) AS final_amount, COUNT(*) AS n "
+            "FROM (SELECT l.bucket AS bucket, s.price * (1 - s.discount) AS net, "
+            "s.price * (1 - s.discount) * (1 + r.tax) AS charged "
+            "FROM sales s JOIN rates r ON s.id = r.id JOIN labels l ON l.group_id = r.group_id) items GROUP BY bucket"
+        )
+        with self._inputs({"sales": sales, "rates": rates, "labels": labels}) as paths:
+            for reader, sources in paths.items():
+                with self.subTest(reader=reader), sl.context(
+                    transport="native", memory_bytes=128 << 20, max_parallelism=2,
+                ) as context:
+                    relations = {name: getattr(context, reader)(path) for name, path in sources.items()}
+                    result = context.sql(sql, relations=relations).collect(reuse=False, check=True)
+                    self.assertEqual(result.native_io_certificate_status, "certified")
+                    self.assertFalse(result.external_engine_invoked or result.fallback_attempted)
+                    actual = result.to_arrow().to_pylist()
+                    self.assertEqual(len(actual), len(expected))
+                    self.assertEqual({row["bucket"]: [row["total"], row["final_amount"], row["n"]]
+                                      for row in actual}, expected)
+                    self._assert_direct(result, 7)
+                    completed = self._completed(result)
+                    if completed:
+                        self.assertGreater(completed["computation"]["expression_output_reuses"], 0)
+
+                    # Zero tax must stay on the cast arm. Choosing division
+                    # instead must reproduce the ordinary arithmetic error.
+                    conditional_sql = (
+                        "SELECT bucket, SUM(chosen) AS amount, COUNT(*) AS n FROM ("
+                        "SELECT l.bucket AS bucket, CASE_WHEN(r.tax > 0, "
+                        "DECIMAL_DIVIDE(s.price, r.tax, 16, 2, 'half_even'), "
+                        "CAST(s.price AS DECIMAL(16,2))) AS chosen "
+                        "FROM sales s JOIN rates r ON s.id = r.id "
+                        "JOIN labels l ON l.group_id = r.group_id) items GROUP BY bucket"
+                    )
+                    chosen = context.sql(conditional_sql, relations=relations).collect(
+                        reuse=False, check=True,
+                    )
+                    rows = chosen.to_arrow().to_pylist()
+                    self.assertEqual(len(rows), 4)
+                    self.assertEqual(
+                        {row["bucket"]: (row["amount"], row["n"]) for row in rows},
+                        {"a": (Decimal(4000), 2), "b": (Decimal(5000), 2),
+                         None: (Decimal(5), 1), "n": (Decimal(1), 2)},
+                    )
+                    self._assert_direct(chosen, 7)
+                    with self.assertRaisesRegex(sl.ShardLoomCommandError, "division by zero"):
+                        context.sql(conditional_sql.replace("r.tax > 0", "r.tax >= 0"),
+                                    relations=relations).collect(reuse=False, check=True)
+
     def test_projected_calendar_groups_preserve_duplicate_nullable_matches(self) -> None:
         import shardloom as sl
 

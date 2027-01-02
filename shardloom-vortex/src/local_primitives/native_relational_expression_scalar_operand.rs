@@ -16,7 +16,7 @@ pub(in crate::local_primitives) fn evaluate(
     expression: &Expression,
     input: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-    completed: Option<&[ArrayRef]>,
+    completed: Option<&super::super::Completed<'_>>,
     left: &Expression,
     op: BinaryOp,
     right: &Expression,

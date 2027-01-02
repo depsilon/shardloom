@@ -67,6 +67,29 @@ const _: () = assert!(
         <= PREPARATION_BYTES
 );
 
+/// Completed values can cover the whole projection or just the ordered
+/// subset owned by a matched page. Every lookup uses the original bound
+/// index and only the prefix already evaluated for this exact row set.
+pub(super) enum Completed<'a> {
+    Dense(&'a [ArrayRef]),
+    Matched {
+        outputs: &'a [(usize, String)],
+        values: &'a [ArrayRef],
+    },
+}
+
+impl Completed<'_> {
+    fn get(&self, index: usize) -> Option<&ArrayRef> {
+        match self {
+            Self::Dense(values) => values.get(index),
+            Self::Matched { outputs, values } => {
+                let slot = outputs.binary_search_by_key(&index, |(at, _)| *at).ok()?;
+                values.get(slot)
+            }
+        }
+    }
+}
+
 pub(super) struct Expression {
     pub(super) dtype: DType,
     pub(super) kind: Kind,
@@ -318,27 +341,27 @@ impl Expression {
     }
 
     pub(super) fn has_descendant_reuse(&self) -> bool {
-        if self.reuse_output.is_some() {
-            return true;
+        self.any_reuse(&|_| true)
+    }
+
+    pub(super) fn any_reuse(&self, test: &impl Fn(usize) -> bool) -> bool {
+        if let Some(index) = self.reuse_output {
+            return test(index);
         }
         match &self.kind {
             Kind::Column(_) | Kind::Literal(_) => false,
-            Kind::Unary(_, child) | Kind::Cast { input: child, .. } => child.has_descendant_reuse(),
+            Kind::Unary(_, child) | Kind::Cast { input: child, .. } => child.any_reuse(test),
             Kind::Binary(left, _, right)
             | Kind::Compare(left, _, right)
-            | Kind::NullIf(left, right) => {
-                left.has_descendant_reuse() || right.has_descendant_reuse()
-            }
+            | Kind::NullIf(left, right) => left.any_reuse(test) || right.any_reuse(test),
             Kind::Conditional(condition, yes, no) => {
-                condition.has_descendant_reuse()
-                    || yes.has_descendant_reuse()
-                    || no.has_descendant_reuse()
+                condition.any_reuse(test) || yes.any_reuse(test) || no.any_reuse(test)
             }
             Kind::List(children)
             | Kind::Struct(children)
             | Kind::Coalesce(children)
             | Kind::Function { args: children, .. } => {
-                children.iter().any(Self::has_descendant_reuse)
+                children.iter().any(|child| child.any_reuse(test))
             }
         }
     }
@@ -478,14 +501,28 @@ impl Expression {
         context: &NativeExecutionContext<'_>,
         completed: &[ArrayRef],
     ) -> Result<ArrayRef> {
-        self.evaluate_in_scope(input, context, Some(completed))
+        self.evaluate_in_scope(input, context, Some(&Completed::Dense(completed)))
+    }
+
+    pub(super) fn evaluate_matched(
+        &self,
+        input: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        outputs: &[(usize, String)],
+        values: &[ArrayRef],
+    ) -> Result<ArrayRef> {
+        self.evaluate_in_scope(
+            input,
+            context,
+            Some(&Completed::Matched { outputs, values }),
+        )
     }
 
     fn evaluate_in_scope(
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
     ) -> Result<ArrayRef> {
         context.check_cancelled()?;
         if let Some((completed, index)) = completed.zip(self.reuse_output) {
@@ -509,7 +546,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
     ) -> Result<ArrayRef> {
         let result = match &self.kind {
             Kind::Column(name) => super::logical_field_from_native_array(input, name)?,
@@ -584,7 +621,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
         op: UnaryOp,
         expression: &Self,
     ) -> Result<ArrayRef> {
@@ -611,7 +648,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
         left: &Self,
         op: ComparisonOp,
         right: &Self,
@@ -648,7 +685,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
         left: &Self,
         op: BinaryOp,
         right: &Self,
@@ -715,7 +752,7 @@ impl Expression {
         context: &NativeExecutionContext<'_>,
         function: &scalar::Function,
         args: &[Self],
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
     ) -> Result<ArrayRef> {
         if matches!(function, scalar::Function::ListLength) {
             use vortex::expr::ArrayExprExt as _;
@@ -792,7 +829,7 @@ impl Expression {
 
     fn completed_result(
         &self,
-        completed: &[ArrayRef],
+        completed: &Completed<'_>,
         index: usize,
         rows: usize,
         context: &NativeExecutionContext<'_>,
