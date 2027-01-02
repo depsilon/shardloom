@@ -20,7 +20,8 @@ from query_surface.parity_join_rows import (
 )
 from query_surface.physical_archive import (
     BINDINGS, COHORTS, DEMAND, GROUPS, MEMORY, NATIVE_READS, PROVIDERS, ROUTING, WORK,
-    counts, load, reservation_counts, scan_fields, session_name,
+    GROUPING_DIRECT, GROUPING_LIBRARIES, JOINS, JOIN_COUNTS, counts, join_counts, load,
+    reservation_counts, scan_fields, session_name,
 )
 
 
@@ -211,6 +212,48 @@ class ArchiveAdmissionTests(unittest.TestCase):
         del report["providers"]["ipc"]["q03"]
         with self.assertRaises(ValueError):
             read(control)
+
+    def test_grouping_replay_requires_its_own_library_and_control_schema(self):
+        path = Mock(spec=Path)
+        metadata = dict(observed=True, external_engine_invoked=False, fallback_attempted=False,
+                        claim_gate_status="not_claim_grade", library="a" * 64, oracle="b" * 64,
+                        requests="c" * 64, providers={p: dict.fromkeys(COHORTS["all"]) for p in PROVIDERS},
+                        contributions=dict.fromkeys(GROUPING_DIRECT, 1))
+        path.read_text.return_value = json.dumps(metadata)
+        with self.assertRaisesRegex(ValueError, "historical grouping library"):
+            load(path, "all", True, prior_grouping=True)
+        metadata["library"] = min(GROUPING_LIBRARIES[True])
+        path.read_text.return_value = json.dumps(metadata)
+        with self.assertRaisesRegex(ValueError, "contribution controls"):
+            load(path, "all", True)
+        self.assertEqual(load(path, "all", True, prior_grouping=True), metadata)
+        metadata["contributions"] = dict.fromkeys(DIRECT_CASES, 1)
+        path.read_text.return_value = json.dumps(metadata)
+        with self.assertRaisesRegex(ValueError, "contribution controls"):
+            load(path, "all", True, prior_grouping=True)
+
+    def test_join_archive_preserves_missing_observations_and_all_nine_stages(self):
+        zero = dict.fromkeys
+        stage = zero(("input_rows", "output_rows"), 0)
+        record = dict(counts=zero((*JOIN_COUNTS[:-1], "equality_probe_rows"), 0),
+                      join_filters=zero(FILTER_FIELDS, 0), probes=zero(PROBE_FIELDS, 0),
+                      ordinary_stages=[stage] * 9)
+        prior = join_counts(record, prior_grouping=True)
+        self.assertEqual(prior["stage8.output_rows"], 0)
+        for absent in ("position_writes_avoided", "product_search.graphs", "probes.sealed_hash_lookups",
+                       "join_filters.dictionary_build_inputs", "join_filters.sealed_build_inputs"):
+            self.assertNotIn(absent, prior)
+        with self.assertRaises(ValueError):
+            join_counts(record)
+        record["counts"]["position_writes_avoided"] = 0
+        record["join_filters"].update(zero(DICTIONARY_FIELDS + SEALED_FIELDS, 0))
+        record["probes"].update(zero(LOOKUP_FIELDS, 0))
+        record["product_search"] = zero(PRODUCT_FIELDS, 0)
+        self.assertEqual(join_counts(record), zero(JOINS[2:], 0))
+        for stages in ([stage] * 8, [stage] * 10, [dict(input_rows=0)] * 9,
+                       [stage | {"output_rows": True}] * 9):
+            with self.subTest(stages=stages), self.assertRaises(ValueError):
+                join_counts(record | {"ordinary_stages": stages})
 
     def test_a_matching_total_alone_cannot_prove_activation(self):
         base = dict(join_direct_aggregate_aggregate_rows=3, join_direct_aggregate_match_rows=4,
