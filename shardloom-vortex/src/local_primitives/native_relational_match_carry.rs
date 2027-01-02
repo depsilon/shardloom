@@ -109,17 +109,9 @@ fn prepare(
         && let Some((values, span)) = native_payload::resident_leaf(array)
         && values.dtype() == array.dtype()
         && span.len() == array.len()
-        && crate::native_provider_memory::selected_text::Prepared::supports(&values)
+        && span.end <= values.len()
     {
-        let Some(mut segments) = admit(0, 0, 0, 1, context)? else {
-            return Ok(None);
-        };
-        let positions = LocalSelection::run(values.len(), span);
-        let Some(key) = selected_text(&values, &positions, context)? else {
-            return Ok(None);
-        };
-        segments.push(0, key)?;
-        return Ok(Some(segments));
+        return carry_text(&values, span, context);
     }
     let width = match array.dtype() {
         DType::Primitive(ptype, _) if ptype.is_int() => Some(ptype.byte_width()),
@@ -193,6 +185,80 @@ fn prepare(
         return Ok(None);
     };
     bind_children(array.dtype(), (0..count).map(part), segments, context)
+}
+
+/// Map a window of selected label ranks back to the symbol array. A
+/// slice above the filter counts selected rows, a slice below it counts
+/// source rows. Keep the temporary coordinates funded through preparation.
+fn carry_text(
+    values: &ArrayRef,
+    span: std::ops::Range<usize>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<SegmentedKeys>> {
+    use crate::native_provider_memory::selected_text::Prepared;
+    use vortex::{
+        array::arrays::{Filter, filter::FilterArraySlotsExt as _},
+        mask::AllOr,
+    };
+
+    let (labels, positions) = if let Some(filter) = values.as_opt::<Filter>() {
+        let child = filter.child();
+        let mask = filter.filter_mask();
+        let Some((labels, base)) = native_payload::resident_leaf(child) else {
+            return Ok(None);
+        };
+        if child.len() > MAX_CARRIED_ROWS
+            || mask.len() != child.len()
+            || mask.true_count() != values.len()
+            || base.len() != child.len()
+            || base.end > labels.len()
+            || labels.dtype() != values.dtype()
+            || !Prepared::supports(&labels)
+        {
+            return Ok(None);
+        }
+        let positions = match mask.bit_buffer() {
+            AllOr::None => return Ok(None),
+            AllOr::All => {
+                LocalSelection::run(labels.len(), base.start + span.start..base.start + span.end)
+            }
+            AllOr::Some(bits) => {
+                let Some(mut positions) =
+                    LocalSelection::try_gather(labels.len(), span.len(), context)?
+                else {
+                    return Ok(None);
+                };
+                for (i, row) in bits
+                    .set_indices()
+                    .skip(span.start)
+                    .take(span.len())
+                    .enumerate()
+                {
+                    if i.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    positions.push(base.start + row)?;
+                }
+                if positions.len() != span.len() {
+                    return Ok(None);
+                }
+                positions
+            }
+        };
+        (labels, positions)
+    } else if Prepared::supports(values) {
+        (values.clone(), LocalSelection::run(values.len(), span))
+    } else {
+        return Ok(None);
+    };
+    let Some(mut segments) = admit(0, 0, 0, 1, context)? else {
+        return Ok(None);
+    };
+    let Some(key) = selected_text(&labels, &positions, context)? else {
+        return Ok(None);
+    };
+    segments.push(0, key)?;
+    Ok(Some(segments))
 }
 
 /// A take can select values from an already resident, larger dictionary.

@@ -288,6 +288,49 @@ fn carried_domains_bind_only_selected_token_or_symbol_strings() {
 }
 
 #[test]
+fn carried_domains_follow_masked_and_sliced_symbol_keys() {
+    use crate::local_primitives::native_relational_keys::Cell;
+    use vortex::{array::arrays::FilterArray, mask::Mask};
+
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let values = encoded(ctx);
+            let base = values.slice(3..128).unwrap();
+            let filtered =
+                FilterArray::new(base, Mask::from_iter((0..125).map(|i| i % 9 == 0))).into_array();
+            let window = filtered.slice(1..12).unwrap();
+            let mut build = source(&[record(window)], ctx)?;
+            let before = ctx.memory().snapshot();
+            let pressure = ctx
+                .memory()
+                .reserve(before.limit_bytes - before.reserved_bytes - 128)?;
+            assert!(!build.carry_key(0, 11, ctx)?);
+            drop(pressure);
+            assert!(build.validated(0, 11).is_none());
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            assert!(build.carry_key(0, 11, ctx)?);
+            let keys = build.validated(0, 11).unwrap();
+            for index in [10, 0, 7, 7] {
+                let (key, row) = keys.locate(index)?;
+                let Cell::Utf8(bytes) = key.cell(row)? else {
+                    panic!("symbol key changed type")
+                };
+                assert_eq!(
+                    bytes.as_slice(),
+                    format!("dimension label {:06}", 3 + 9 * (index + 1)).as_bytes()
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn carried_domains_bind_complete_symbol_keys_once_without_a_take() {
     use crate::local_primitives::native_relational_keys::Cell;
 
@@ -356,6 +399,16 @@ fn carried_domains_decline_invalid_referenced_token_without_losing_the_source() 
                 assert!(build.validated(0, 3).is_none());
                 assert!(build.column(0)?.selected().is_some());
                 assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+            }
+            for selected in [false, true] {
+                let labels = vortex::array::arrays::FilterArray::new(
+                    tokens.clone(),
+                    vortex::mask::Mask::from_iter([true, selected, !selected]),
+                )
+                .into_array();
+                let mut build = source(&[record(labels)], ctx)?;
+                assert_eq!(build.carry_key(0, 2, ctx)?, !selected);
+                assert_eq!(build.validated(0, 2).is_some(), !selected);
             }
             for last in [1, 2] {
                 let indices = PrimitiveArray::from_iter([0_u16, 2, 0, last]).into_array();
