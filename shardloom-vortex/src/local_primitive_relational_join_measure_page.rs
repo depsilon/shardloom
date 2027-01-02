@@ -11,6 +11,7 @@ use super::super::{
 };
 use super::{Execution, Reduction};
 use crate::local_primitives::{
+    native_relational_aggregate::Aggregate, native_relational_expression,
     native_relational_matches::BoundKeys, native_relational_rows::Rows, vortex_error,
 };
 use crate::relational_query::VortexRelationalJoinKind as Kind;
@@ -18,7 +19,16 @@ use vortex::array::{
     ArrayRef, IntoArray, arrays::StructArray, dtype::FieldNames, validity::Validity,
 };
 
+/// The group slot describes input coordinates. The projection index
+/// describes when the bound function must run.
+#[derive(Clone, Copy)]
+struct DateGroup {
+    slot: usize,
+    projection: usize,
+}
+
 pub(in super::super) struct Page {
+    date_group: Option<DateGroup>,
     columns: ReservedVec<(Origin, String)>,
     outputs: ReservedVec<(usize, String)>,
     expressions: Option<BoundExpressions>,
@@ -230,26 +240,37 @@ impl Page {
             return Ok(None);
         }
         let mut groups = ReservedVec::with_capacity(context.memory(), spec.group_names.len())?;
-        for name in spec.group_names.iter() {
+        let mut date_group = None;
+        for (slot, name) in spec.group_names.iter().enumerate() {
             let Some(index) = position(node, name) else {
                 return Ok(None);
             };
             let dtype = &node.fields[index].1;
-            let column = if let Some(exprs) = expressions {
-                let ExpressionKind::Column(column) = &exprs[index].kind else {
-                    return Ok(None);
-                };
-                column
-            } else {
-                name
+            let (column, input_type): (&str, &DType) = match expressions.map(|exprs| &exprs[index])
+            {
+                None => (name, dtype),
+                Some(expr) => match &expr.kind {
+                    ExpressionKind::Column(column) => (column, dtype),
+                    _ if slot < 2 && date_group.is_none() && &expr.dtype == dtype => {
+                        let Some(operand) = expr.matched_date_operand() else {
+                            return Ok(None);
+                        };
+                        date_group = Some(DateGroup {
+                            slot,
+                            projection: index,
+                        });
+                        operand
+                    }
+                    _ => return Ok(None),
+                },
             };
             let Some(pos) = position(source, column) else {
                 return Ok(None);
             };
-            if *dtype != source.fields[pos].1
-                || !(position_dtype(dtype)
-                    || decimal(dtype)
-                    || crate::native_temporal::accepts_all_storage_values(dtype))
+            if *input_type != source.fields[pos].1
+                || !(position_dtype(input_type)
+                    || decimal(input_type)
+                    || crate::native_temporal::accepts_all_storage_values(input_type))
             {
                 return Ok(None);
             }
@@ -257,6 +278,7 @@ impl Page {
         }
         let mut measures = Measures::new(context)?;
         let mut page = Page {
+            date_group,
             columns: ReservedVec::new(context.memory())?,
             outputs: ReservedVec::new(context.memory())?,
             expressions: expressions.cloned(),
@@ -269,6 +291,10 @@ impl Page {
             if let Some(exprs) = expressions {
                 let expr = &exprs[i];
                 if !used && matches!(expr.kind, ExpressionKind::Column(_)) {
+                    continue;
+                }
+                if date_group.is_some_and(|key| key.projection == i) {
+                    page.outputs.push((i, name.clone()))?;
                     continue;
                 }
                 // Never drop an unused computation or renumber a reference
@@ -311,26 +337,48 @@ impl Page {
         Ok(true)
     }
 
-    pub(super) fn evaluate(
+    pub(super) fn consume(
         &self,
         keys: &BoundKeys<'_>,
+        aggregate: &mut Aggregate<'_>,
+        dtype: &DType,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
+        batch_rows: usize,
+    ) -> Result<()> {
         let mut columns = ReservedVec::with_capacity(context.memory(), self.columns.values.len())?;
         for (origin, _) in &self.columns.values {
             columns.values.push(keys.matched_decimal(*origin)?);
         }
         let input = assemble(&self.columns.values, columns, keys.len())?;
         let Some(expressions) = &self.expressions else {
-            return Ok(input);
+            return aggregate.consume_projected_matches(keys, &input, dtype, context, batch_rows);
         };
         let mut outputs = ReservedVec::with_capacity(context.memory(), self.outputs.values.len())?;
+        let mut projected = None;
         for (i, _) in &self.outputs.values {
-            outputs
-                .values
-                .push(expressions[*i].evaluate(&input, context)?);
+            let expression = &expressions[*i];
+            let value = match self.date_group {
+                Some(group) if group.projection == *i => {
+                    projected = Some((group.slot, outputs.values.len()));
+                    expression.evaluate_matched_date(keys.group(group.slot)?, context)?
+                }
+                _ => expression.evaluate(&input, context)?,
+            };
+            outputs.values.push(value);
         }
-        assemble(&self.outputs.values, outputs, keys.len())
+        // All projection errors precede group preparation. Bind the key
+        // straight from its result owner before publishing the measures.
+        let column;
+        let replaced;
+        let groups = if let Some((slot, output)) = projected {
+            column = native_relational_expression::keys(&outputs.values[output], context)?;
+            replaced = keys.with_projected_group(slot, &column)?;
+            &replaced
+        } else {
+            keys
+        };
+        let values = assemble(&self.outputs.values, outputs, keys.len())?;
+        aggregate.consume_projected_matches(groups, &values, dtype, context, batch_rows)
     }
 }
 
@@ -439,6 +487,95 @@ mod tests {
             })
             .unwrap();
         assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn matched_date_extraction_uses_only_validated_positions_and_releases_owners() {
+        use crate::local_primitives::{
+            native_relational_expression::{Expression, Kind, scalar},
+            native_relational_keys::{Cell, KeyColumn},
+            native_relational_matches::{Frame, Input},
+        };
+        use shardloom_core::temporal::operations::{Kernel, Operation, Part};
+        use vortex::array::dtype::PType;
+
+        let days = ExtensionArray::new(
+            Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+            PrimitiveArray::from_option_iter([Some(-1_i32), None, Some(0), Some(11_016)])
+                .into_array(),
+        )
+        .into_array();
+        let dtype = days.dtype().clone();
+        let input = StructArray::from_fields(&[("day", days)])
+            .unwrap()
+            .into_array();
+        let calendar = crate::native_temporal::temporal_dtype(&dtype).unwrap();
+        let kernel = Kernel::bind(Operation::Extract(Part::Year), calendar, None).unwrap();
+        let mut expression = Expression::new(
+            DType::Primitive(PType::I64, Nullability::Nullable),
+            Kind::Function {
+                function: scalar::Function::Temporal {
+                    kernel: Box::new(kernel),
+                    second: scalar::TemporalArgument::None,
+                },
+                args: vec![Expression::new(dtype.clone(), Kind::Column("day".into()))],
+            },
+        );
+        assert_eq!(expression.matched_date_operand(), Some(("day", &dtype)));
+        expression.reuse_output = Some(0);
+        assert!(expression.matched_date_operand().is_none());
+        expression.reuse_output = None;
+        let token = CancellationToken::default();
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        let memory = session.shared_memory_pool();
+        let test = session.with_native_execution_context(&token, |ctx| {
+            let origins = [Origin {
+                source: 0,
+                column: 0,
+            }];
+            let fields = [("day".to_owned(), dtype)];
+            let source =
+                Source::try_new(&fields, &std::iter::once(&input), ctx, |_| false)?.unwrap();
+            let bad = Frame::extend(None, &[0, 4], None, ctx)?;
+            let mut invalid = Input::new(&source, &[], &bad, &origins, ctx)?;
+            assert!(invalid.validate(&origins, &[], None, ctx).is_err());
+            let frame = Frame::extend(None, &[3, 2, 3, 1, 0], None, ctx)?;
+            let mut matched = Input::new(&source, &[], &frame, &origins, ctx)?;
+            matched.validate(&origins, &[], None, ctx)?;
+            let keys = matched.bind_keys()?;
+            let date = keys.group(0)?;
+            let before = memory.snapshot();
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+            assert!(expression.evaluate_matched_date(date, ctx).is_err());
+            drop(pressure);
+            {
+                let output = expression.evaluate_matched_date(date, ctx)?;
+                let years = native_relational_expression::keys(&output, ctx)?;
+                assert!(keys.with_projected_group(0, &KeyColumn::Null(4)).is_err());
+                assert!(keys.with_projected_group(1, &years).is_err());
+                let projected = keys.with_projected_group(0, &years)?;
+                let view = projected.group(0)?;
+                for (row, year) in [Some(2000), Some(1970), Some(2000), None, Some(1969)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (column, pos) = view.at(row)?;
+                    assert_eq!(
+                        column.raw_cell(pos)?,
+                        year.map_or(Cell::Null, Cell::NonnegativeInteger)
+                    );
+                }
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            token.cancel();
+            expression.evaluate_matched_date(date, ctx)
+        });
+        assert!(matches!(
+            test,
+            Err(shardloom_core::ShardLoomError::Cancelled(_))
+        ));
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]

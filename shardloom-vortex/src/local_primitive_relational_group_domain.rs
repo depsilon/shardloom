@@ -10,6 +10,7 @@
 use super::{
     ArrayRef, DType, LocalSelection, NativeExecutionContext, Node, NodeKind,
     PreparedVortexRelational, Result, ScanSource,
+    bind::SourceIndex as Source,
     native_relational_aggregate::{Function, Program},
     native_relational_join::Spec,
     native_relational_probe_filter::{ProbeRuntimeFilter, apply_membership_mask},
@@ -29,10 +30,19 @@ pub(super) fn plain(join: &Spec, kind: Kind) -> bool {
         && join.right_keys.len() == 1
 }
 
-#[derive(PartialEq, Eq)]
-enum Source {
-    File(usize),
-    Batch(usize),
+// The binder gives each local input its own cursor. Indices compare
+// within their owner table only. Files retain a checked generation and
+// local batches retain an admitted descriptor. A callback cannot move.
+fn local_source(prepared: &PreparedVortexRelational, scan: &ScanSource) -> Option<Source> {
+    match scan {
+        ScanSource::File(index) if prepared.sources.get(*index)?.has_file_generation() => {
+            Some(Source::File(*index))
+        }
+        ScanSource::Batch { index, .. } if !prepared.batch_sources.get(*index)?.external() => {
+            Some(Source::Batch(*index))
+        }
+        _ => None,
+    }
 }
 
 fn source(prepared: &PreparedVortexRelational, node: &Node, filtered: bool) -> Option<Source> {
@@ -55,13 +65,7 @@ fn source(prepared: &PreparedVortexRelational, node: &Node, filtered: bool) -> O
     {
         return None;
     }
-    match source {
-        ScanSource::File(index) => Some(Source::File(*index)),
-        ScanSource::Batch { index, .. } if !prepared.batch_sources.get(*index)?.external() => {
-            Some(Source::Batch(*index))
-        }
-        _ => None,
-    }
+    local_source(prepared, source)
 }
 
 pub(super) fn column<'a>(node: &'a Node, name: &str) -> Option<&'a DType> {
@@ -190,29 +194,23 @@ fn independent_sources(
     fact: &ScanSource,
     second: &ScanSource,
 ) -> Option<bool> {
-    let independent = match (first, fact, second) {
-        (ScanSource::File(a), ScanSource::File(b), ScanSource::File(c)) => {
-            a != b && b != c && a != c
+    let independent = |scan| {
+        let owner = local_source(prepared, scan)?;
+        if let Source::Batch(i) = owner
+            && !prepared.batch_sources[i].usage.admits_independent_read()
+        {
+            return None;
         }
-        (
-            ScanSource::Batch { index: a, .. },
-            ScanSource::Batch { index: b, .. },
-            ScanSource::Batch { index: c, .. },
-        ) => {
-            a != b
-                && b != c
-                && a != c
-                && [a, b, c].into_iter().all(|i| {
-                    prepared
-                        .batch_sources
-                        .get(*i)
-                        .is_some_and(|s| !s.external() && !s.usage.requires_replay())
-                })
-        }
-        _ => false,
+        Some(owner)
     };
-
-    independent.then_some(matches!(second, ScanSource::File(_)))
+    let first = independent(first)?;
+    let fact = independent(fact)?;
+    let second = independent(second)?;
+    // Only the restricted build determines whether discarded decimal
+    // coefficients still require validation. The other inputs cannot
+    // discharge that obligation, even if they have the same schema.
+    (first != fact && first != second && fact != second)
+        .then_some(matches!(second, Source::File(_)))
 }
 
 // Both join keys must borrow the same signed representation. Resolve

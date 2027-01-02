@@ -355,6 +355,69 @@ impl Expression {
             }
         }
     }
+
+    /// A unary temporal extraction over Date32 can read a validated key
+    /// view in match order. The original scalar still owns NULL and calendar
+    /// semantics. Reuse links require the complete projection environment.
+    pub(super) fn matched_date_operand(&self) -> Option<(&str, &DType)> {
+        let Kind::Function {
+            function:
+                scalar::Function::Temporal {
+                    second: scalar::TemporalArgument::None,
+                    ..
+                },
+            args,
+        } = &self.kind
+        else {
+            return None;
+        };
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        let Kind::Column(name) = &arg.kind else {
+            return None;
+        };
+        if self.dtype != DType::Primitive(PType::I64, arg.dtype.nullability())
+            || self.has_descendant_reuse()
+            || !matches!(
+                crate::native_temporal::temporal_dtype(&arg.dtype)?.kind(),
+                shardloom_core::temporal::TemporalKind::Date32
+            )
+        {
+            return None;
+        }
+        Some((name, &arg.dtype))
+    }
+
+    pub(super) fn evaluate_matched_date(
+        &self,
+        view: super::native_relational_keys::KeyView<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let Kind::Function {
+            function:
+                function @ scalar::Function::Temporal {
+                    second: scalar::TemporalArgument::None,
+                    ..
+                },
+            ..
+        } = &self.kind
+        else {
+            return Err(failed("matched temporal function is absent"));
+        };
+        let mut scratch = context.memory().reserve(0)?;
+        let result = self.build(view.len(), context, |row| {
+            let (column, position) = view.at(row)?;
+            function.evaluate(
+                std::slice::from_ref(column),
+                position,
+                &self.dtype,
+                &mut scratch,
+            )
+        })?;
+        self.checked_result(result, view.len(), context)
+    }
+
     pub(super) fn evaluate(
         &self,
         input: &ArrayRef,

@@ -460,14 +460,7 @@ impl Reduction {
             record_matches(work, 1, rows, validation.len(), terminal)?;
             let input = input.bind_keys()?;
             if let Some(page) = self.page.as_ref().filter(|_| terminal) {
-                let values = page.evaluate(&input, context)?;
-                aggregate.consume_projected_matches(
-                    &input,
-                    &values,
-                    &self.dtype,
-                    context,
-                    batch_rows,
-                )
+                page.consume(&input, aggregate, &self.dtype, context, batch_rows)
             } else if terminal {
                 if let Some(domain) = &self.products
                     && aggregate.try_group_products(
