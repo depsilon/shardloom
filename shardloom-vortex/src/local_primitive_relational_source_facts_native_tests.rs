@@ -239,7 +239,7 @@ fn source_facts_composite_filter_uses_the_proven_decimal_build_only() {
             if statistics {
                 // Two distinct matches produce three rows. The final build
                 // contains the same pair twice. A Bloom positive may still miss.
-                assert!((2..32).contains(&probes), "probes={probes}");
+                assert!((2..32).contains(&probes));
             } else {
                 assert_eq!(probes, 32);
             }
