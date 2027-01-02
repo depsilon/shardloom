@@ -20,17 +20,71 @@ phase checklist as controls pass. Move completed evidence to the
 A new implementation must identify the decision it extends or replaces, its
 owner, invariants, diagnostics and a removal criterion for any temporary path.
 
-| Review sections | Accountable work and dependencies | What advances the decision |
+### Review coverage and verification
+
+Each numbered section has a starting point and a control to carry into its
+owning series. Use the [active checklist](phased-execution-plan.md#current-execution)
+for completion status. A link to source establishes where to start looking.
+Only execution evidence establishes which consumers benefit.
+
+- Item 20 carries the [Series 4 contracts](universal-physical-execution-parity-2027-01-01.md)
+  through [5C–5H](universal-execution-efficiency-2027-01-01.md#7-development-sequence)
+  under PERF-01 through PERF-05 and PERF-10. Series 6 follows 5H under PERF-02
+  and PERF-10. Series 7A covers CPU kernels and locality across these operators.
+- Run resource accounting (8A) and differential correctness (9A) throughout.
+  Reliability uses PERF-03, PERF-06, PERF-07 and PERF-09. The later
+  [8E addition](#8e-make-the-shared-engine-faster-before-the-next-version-bump)
+  precedes the next version bump. It has its own evidence requirements and
+  leaves the original 43 section numbers intact.
+- Keep PERF-01, PERF-11 and PERF-12 visible in independent acceptance.
+  Follow the [platform queue](phased-execution-plan.md#portable-execution-and-platform-integration)
+  and existing table contracts separately from local certification.
+
+| Review sections | Series and starting point | Control to carry forward |
 | --- | --- | --- |
-| 1–4 | Item 20 and the [Series 4 contracts](universal-physical-execution-parity-2027-01-01.md) | Retain existing production reach. Prioritize actual shared work and review the distribution as well as totals. |
-| 5–11 | [Series 5C–5H](universal-execution-efficiency-2027-01-01.md#7-development-sequence), PERF-01 through PERF-05 and PERF-10 | Carry 5A and 5B forward. Complete the historical review alongside changes to the common operators. |
-| 12 | 6A–6D after 5H, PERF-02 and PERF-10 | Move justified decisions into production binding and execution. |
-| 13–16, 23–24 | 7A–7C and every implementation review | Cover the remaining analytical semantics and retire duplication with replacement evidence. |
-| 17–21 | 8A now, then 8B–8D under PERF-03, PERF-06, PERF-07 and PERF-09 | Establish reliable measurement before pressure, concurrency and recovery claims. |
-| 22, 25–28, 33 | Continuous 9A, separately authorized 9B and scoped 9C, PERF-01, PERF-11 and PERF-12 | Keep correctness, measured performance and production readiness independently decidable. |
-| 29–32, 34–36 | 10A–10C and the [public status matrix](../release/public-status-matrix.md) | Prove installed application workflows, support boundaries and migration behavior. |
-| 37–40 | 11A–11C, the [platform queue](phased-execution-plan.md#portable-execution-and-platform-integration) and existing table contracts | Require independent evidence for each deployment. Keep platform work separate from the local release decision. |
-| 41–43 | Continuous Series 12 | Document adoption, external validation and costs under the project's contribution policy. |
+| 1 | **Item 20 · Review baseline.** [Public boundaries](../release/public-status-matrix.md) | Tie each rating to a dated workload and evidence. Keep subjective scores separate from shipped capabilities. |
+| 2 | **5A–5B · Retained work.** [Typed controls](../benchmarks/evidence/shared-computation-2027-01-01/typed.md) | Carry ordered grouping, weighted dictionaries, decimal blocks and source ownership into changed paths with an ineligible control. |
+| 3 | **9B · Loss distribution.** [Saved comparisons](../../python/tests/test_engine_roadmap.py) | Recompute losses and recoveries separately on the 109 comparable answers. Preserve ordinary and TPC-H tails, excluded cases and the 111-query decision. |
+| 4 | **Series 4 · Unified execution.** [Provider binding](../../python/tests/test_native_shared_provider_binding.py) | Trace equivalent public requests to the same admitted physical decision. Verify native output, resource ownership and explicit refusal. |
+| 5 | **5C–5H · Historical inheritance.** [Mechanism inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) | Record original decision, shared owner, physical eligibility, activation, decline, correctness, pressure and displaced work per mechanism. |
+| 6 | **5C → 5H · Arithmetic.** [Expression reuse](../../shardloom-vortex/src/local_primitives/native_relational_expression_reuse.rs) | Check conditional demand, ordered errors, decimal width and last use across projections and aggregates on Q01, Q06, Q12, Q14 and independent expressions. |
+| 7 | **5D → 5H · Grouping.** [Typed updates](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_typed_updates.rs) | Vary order, cardinality, overlap, grants and dictionary generations. Compare exact unions, remaps and independent measure state against one worker. |
+| 8 | **5E → 6C · Join execution.** [Join contributions](../../shardloom-vortex/src/local_primitive_relational_join_aggregate_probe.rs) | Check Q09 and ordinary joins for complete position use. Trace Q05, Q18, Q19 and Q21 restrictions through duplicates, residuals and late errors. |
+| 9 | **5F → 7A · Useful CPU work.** [Range dispatch](../../shardloom-vortex/src/local_primitive_relational_ranges.rs) | Separate acquisition, useful contributions and merge work at fixed grants. Keep small work serial. The 90% CPU objective needs an authorized observation. |
+| 10 | **5G · Reuse.** [Retained relations](../../shardloom-vortex/src/local_primitive_relational_retained_bind.rs) | Reconcile Q12 and Q17 short deliveries. Test repeated subplans, changing owners, last use, denied credit and temporary bytes through publication. |
+| 11 | **5H · Integration.** [Operator evidence](../benchmarks/evidence/shared-computation-2027-01-01/README.md) | Reconcile all eligible surfaces, different representations, first errors, pressure and cancellation. Decide architecture, computation and performance independently. |
+| 12 | **6A–6D · Cost-aware planning.** [Production order](../../shardloom-vortex/src/local_primitive_relational_join_order.rs) | After 5H compare estimates to actuals under skew and asymmetric selectivity. Bound legal alternatives and adapt only at safe boundaries. |
+| 13 | **7B · Ordering.** [Candidate cutoff](../../shardloom-vortex/src/local_primitives/native_relational_sort_cutoff.rs) | Compare stable global ties, NULLs and offsets against full sorting. Include omitted payload errors, spill and later group contributions. |
+| 14 | **7B · Text.** [Dictionary expressions](../../shardloom-vortex/src/local_primitives/native_relational_dictionary_expression.rs) | Count touched labels and owned bytes with sliced and rotated codes, repeated logical labels, invalid UTF-8 and Unicode operations. |
+| 15 | **7B · Windows.** [Sharing predicate](../../shardloom-vortex/src/local_primitives/native_relational_window_shared_identity.rs) | Pair compatible and incompatible frames. Cover ranks, running and moving values, offsets, RANGE, ROWS, large partitions, skew and pressure. |
+| 16 | **7B · Analytical semantics.** [Quantiles](../../shardloom-vortex/src/local_primitives/native_relational_quantiles.rs) | Compare temporal, nested, statistical, conditional, as-of, recursive and set tasks within declared support. Record deterministic unsupported cases. |
+| 17 | **8A · Measurement.** [Reservation checks](../../benchmarks/traditional_analytics/query_surface/reservation_evidence.py) | Verify large then small, reverse and isolated controls. Separate session and allocation peaks, exclusive execution, retained output and unavailable observations. |
+| 18 | **8A → 8B · Ownership.** [Retained pressure](../../python/tests/test_native_retained_pressure_binding.py) | Follow credits through producers, queues, scratch, spill, writers and final downstream aliases. Test a small slice of a large backing owner. |
+| 19 | **8B · Composed spill.** [Operator recovery](../../shardloom-vortex/src/local_primitive_operator_recovery_tests.rs) | Under one grant and quota combine filter, join, grouping, window, ordering and output. Inject skew, quota exhaustion, merge cancellation and late failure, then retry. |
+| 20 | **8C · Concurrency.** [Resident sessions](../../shardloom-vortex/src/resident_concurrent_serving_tests.rs) | Test retained results, queue cancellation, deadlines, shutdown and isolation. Reserve equal-resource 1×4, 2×2 and 4×1 comparisons for authorized measurement. |
+| 21 | **8D · Durable output.** [Local publication](../../shardloom-vortex/src/local_primitive_output_publication.rs) | Inject failures around each destination. Verify uncertain outcomes, owned cleanup, source generation, independent readback and restart. |
+| 22 | **9A continuous · Differential testing.** [Case generation](../../benchmarks/traditional_analytics/query_surface/corpus.py) | Record seeds, expected complete values or first errors, proof of the path and a minimized failure. Vary surface, representation, partitioning, grants and spill. |
+| 23 | **7C and every change · Simplification.** [Provider binding](../../shardloom-vortex/src/local_primitive_relational_provider_plan.rs) | Name the decision being replaced. Retire repeated orchestration only with replacement coverage and preserved specialist controls. |
+| 24 | **7C and every change · Maintainability.** [CI coverage](../release/ci-gate-matrix.md) | Keep contract tests for operator invariants, schema versions, supported builds and deprecation. Check targeted CI against full integration coverage. |
+| 25 | **9B · Retention procedure.** [Protocol](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md) | Keep G223 as reference, G246 as architectural comparison, original grants and order, SQL through Arrow and all 444 answers. An observation alone changes no verdict. |
+| 26 | **9B · Supplementary goals.** [Scorecard checks](../../python/tests/test_engine_roadmap.py) | Recompute ratios and tails against each comparable cohort. Report unexplained regressions and verify zero external execution independently. |
+| 27 | **9B · Benchmark breadth.** [Measurement policy](../skills/benchmarking.md) | After authorization freeze separate tracks by workload, hardware, scale and distribution. Keep repeated studies separate from engineering retention. |
+| 28 | **9B and 12 · Differentiation.** [Adoption review](adoption-commercial-readiness-friction-reduction.md) | Demonstrate at least three user-relevant advantages across preparation, repeated use and delivery. Publish conditions and break-even points. |
+| 29 | **10A · Inspection.** [Plan inspection](../../python/src/shardloom/_frame_inspection.py) | Test logical, optimized and physical plans where available. Keep estimates explicit about uncertainty and prove inspection preserves the declared inspection boundary without executing the query or external effects. |
+| 30 | **10A · SQL and DataFrames.** [Public context tests](../../python/tests/test_public_context.py) | Exercise typed parameters, lazy plans, prepared and streaming requests, materialization and closure through installed examples. |
+| 31 | **10A · Diagnostics.** [Human errors](../../python/tests/test_human_errors.py) | Check code stability alongside operation, input, observed constraint, alternatives, retained validity, cleanup and retry advice. |
+| 32 | **10B · Documentation.** [Quickstart tests](../../python/tests/test_public_quickstart.py) | Run release-specific examples for onboarding, migration, Arrow, pressure, troubleshooting, deployment and extension workflows. |
+| 33 | **9C · Local certification.** [Workload matrix](../release/production-certification-workloads.json) | Pin one candidate and refresh all ten categories. Close fault tolerance, memory and benchmark gaps, verify rollback and obtain explicit approval without widening claims. |
+| 34 | **10B · Packaging.** [Version sources](../../scripts/check_workspace_version_sources.py) | Compare installed native, CLI and package identity with revision, features, compatibility and capabilities. Exercise the supported Windows subprocess distribution. |
+| 35 | **10B · Upgrade and rollback.** [Schema stability](../../scripts/check_v1_api_schema_stability.py) | Use prior plans, datasets, receipts, checkpoints, fitted state, indexes and manifests. Verify migration, explicit rejection or rebuild in each direction. |
+| 36 | **10C · Standard integrations.** [Client contracts](../reference/connected-programming.md) | Use independent clients to verify types, NULLs, streaming, cancellation and close. Certify only tested combinations. |
+| 37 | **11A · Portable workers.** [Publication](../../shardloom-cli/src/portable_worker_publication.rs) | On an approved host interrupt work, race retries, verify selective reads and durable output, and reconcile independent readback and host accounting. |
+| 38 | **11A · Foundry.** [Proof of use](../../scripts/foundry_proof_of_use.py) | In an approved enrollment test incremental replacement, interrupted transactions, checkpoint recovery, quota and managed Iceberg readback against full recomputation. |
+| 39 | **11B · Lakehouse.** [Snapshot tests](../../shardloom-vortex/src/universal_format_io/demanded/table_iceberg_manifest_tests.rs) | Check snapshot identity, generation changes, pruning, schema evolution, throttling and publication under each deployment contract. |
+| 40 | **11C · AI workflows.** [Consumer tests](../../python/tests/test_ai_data_workflows.py) | Verify point-in-time features, splits, search quality, early termination and cleanup. Measure consumer delivery and scale only when authorized. |
+| 41 | **12 continuous · Independent validation.** [Evidence criteria](#12-adoption-and-sustainability) | Obtain external reproduction, correctness and deployment experience with the environment, exclusions, limitations and migration records. |
+| 42 | **12 continuous · Contributors.** [Maintainer guidance](../legal/contributor-policy.md) | Record ownership, backup review, onboarding, triage, compatibility and regression response under maintainer-directed governance. |
+| 43 | **12 continuous · Economic value.** [Adoption and costs](#12-adoption-and-sustainability) | Account for preparation, repeated compute, memory, storage, delivery, recovery and operator effort on a declared workload. Identify assumptions behind cost comparisons. |
 
 Treat the local candidate's existing required guarantees as `required_for_v1`
 within its declared envelope. Use `v1_candidate_pending_feasibility` for new
@@ -220,6 +274,12 @@ successor. Separate shared computation from reader changes and test each
 remaining hypothesis independently. Earlier phases can supply evidence
 without reopening the original decision. Continue to look beyond these
 trials for larger gains across all four inputs.
+
+Use the [Vortex capability review](vortex-compute-review-2027-01-02.md)
+to separate trials feasible on the pinned provider from those that need
+a coordinated upgrade. A version change alone cannot establish a new
+optimization. Compare the shared operation with and without the proposed
+mechanism on one provider revision, then check every applicable input.
 
 | Investigation | Evidence and action |
 | --- | --- |

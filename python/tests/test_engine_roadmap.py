@@ -5,12 +5,14 @@ from collections import Counter
 import csv
 import json
 from pathlib import Path
+import re
 import unittest
 
 
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 ARCHITECTURE = DOCS / "architecture"
 ROADMAP = ARCHITECTURE / "engine-to-production-roadmap-2027-01-01.md"
+VORTEX_REVIEW = ARCHITECTURE / "vortex-compute-review-2027-01-02.md"
 ARCHIVE = DOCS / "benchmarks/overall-workload-2026-12-22"
 
 
@@ -26,17 +28,28 @@ def table(text, heading):
 
 
 class EngineRoadmapTests(unittest.TestCase):
+    def check_local_references(self, text, source):
+        targets = re.findall(r"\[[^\]]+\]\(([^)]+)\)", text)
+        local = [target for target in targets if not target.startswith("https://")]
+        self.assertTrue(local, text)
+        for target in local:
+            with self.subTest(reference=target):
+                path, _, fragment = target.partition("#")
+                resolved = ((source.parent / path) if path else source).resolve(strict=True)
+                self.assertTrue(resolved.is_relative_to(DOCS.parent))
+                self.assertTrue(resolved.is_file())
+                if fragment:
+                    headings = re.findall(r"^#+ (.+)$", resolved.read_text(encoding="utf-8"), re.M)
+                    self.assertIn(fragment, [title.lower().replace(" ", "-") for title in headings])
+
     def test_every_review_section_has_one_owner_and_competitive_gates_are_distinct(self):
         roadmap = ROADMAP.read_text(encoding="utf-8")
-        sections = []
-        for numbers, owner, decision in table(roadmap, "Review sections"):
-            self.assertTrue(owner and decision)
-            for item in numbers.split(", "):
-                endpoints = [int(n) for n in item.split("–")]
-                self.assertIn(len(endpoints), (1, 2))
-                self.assertLessEqual(endpoints[0], endpoints[-1])
-                sections.extend(range(endpoints[0], endpoints[-1] + 1))
-        self.assertCountEqual(sections, range(1, 44))
+        sections = list(table(roadmap, "Review sections"))
+        self.assertEqual([row[0] for row in sections], [str(i) for i in range(1, 44)])
+        for number, owner, control in sections:
+            with self.subTest(section=number):
+                self.assertTrue(control)
+                self.check_local_references(owner, ROADMAP)
         plan = (ARCHITECTURE / "phased-execution-plan.md").read_text(encoding="utf-8")
         current = plan.split("### Current execution\n", 1)[1]
         self.assertIn(ROADMAP.name, current.split("### Remaining work", 1)[0])
@@ -65,8 +78,20 @@ class EngineRoadmapTests(unittest.TestCase):
             self.assertIn("P0", gate)
             self.assertIn("strongest comparable", gate)
             self.assertIn("shared-computation-2027-01-01/retrials.md)", gate)
+            self.assertIn(f"]({VORTEX_REVIEW.name})", gate)
             self.assertIn("9A", gate)
             self.assertIn("separately authorized", gate)
+
+    def test_vortex_review_points_to_real_owners_and_upstream_evidence(self):
+        review = VORTEX_REVIEW.read_text(encoding="utf-8")
+        self.check_local_references(review, VORTEX_REVIEW)
+        inventory = (ARCHITECTURE / "vortex-public-api-inventory.md").read_text(encoding="utf-8")
+        self.assertIn(f"]({VORTEX_REVIEW.name})", inventory)
+        self.assertIn("shared-computation-2027-01-01/retrials.md)", review)
+        self.assertIn("github.com/depsilon/shardloom/pull/2003)", review)
+        for tag in ("blob/0.7.0/", "releases/tag/0.97.0", "releases/tag/0.98.0",
+                    "releases/tag/0.99.0"):
+            self.assertIn(f"github.com/vortex-data/vortex/{tag}", review)
 
     def test_all_required_categories_have_explicit_candidate_evidence(self):
         declarations = json.loads((DOCS / "release/production-certification-workloads.json")
