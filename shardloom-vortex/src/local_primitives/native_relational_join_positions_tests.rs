@@ -199,7 +199,7 @@ fn unique_positions_with_gaps_use_physical_row_numbers() {
             ];
             let probe = Batch::new(signed_input(&left, 0, 1), &binding.left_keys, context)?;
             let mut actual = Vec::new();
-            shared.match_positions(&probe, context, 2, &mut |parents, build| {
+            shared.match_positions(&probe, None, context, 2, &mut |parents, build| {
                 for (i, &parent) in parents.iter().enumerate() {
                     let pos = match build {
                         BuildRows::Borrowed(Some(rows)) => Some(rows[i]),

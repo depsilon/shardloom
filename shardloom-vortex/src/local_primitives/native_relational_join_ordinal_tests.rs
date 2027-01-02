@@ -310,7 +310,7 @@ fn consecutive_entries_reuse_the_original_probe_positions_and_duplicate_lists() 
             // The ordinal identifies a chain, never a physical build row.
             assert!(shared.index.consecutive().is_none());
             let mut actual = Vec::new();
-            shared.match_positions(&probes, context, 2, &mut |rows, build| {
+            shared.match_positions(&probes, None, context, 2, &mut |rows, build| {
                 let BuildRows::Nullable(build) = build else {
                     panic!("expected optional matches")
                 };
@@ -466,7 +466,7 @@ fn unique_build_positions_preserve_null_gaps_and_unmatched_rows() {
                     let shared = join.into_shared(&probe_schema(), context)?;
                     let probe = Batch::new(signed_input(&left, 0, 1), &binding.left_keys, context)?;
                     let mut actual = Vec::new();
-                    shared.match_positions(&probe, context, 2, &mut |rows, build| {
+                    shared.match_positions(&probe, None, context, 2, &mut |rows, build| {
                         for (i, &row) in rows.iter().enumerate() {
                             let ordinal = match build {
                                 BuildRows::Borrowed(Some(rows)) => Some(rows[i]),

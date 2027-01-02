@@ -73,6 +73,41 @@ macro_rules! decision {
 }
 
 impl Execution {
+    fn accepts_stages(
+        &self,
+        stages: &[super::Stage<'_>],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        for (index, (stage, active)) in stages.iter().zip(&self.stages.values).enumerate() {
+            context.check_cancelled()?;
+            // A sealed membership stage emits only a probe coordinate.
+            // Its witness must never appear as a group key or measure.
+            if !matches!(
+                stage.spec.kind,
+                Kind::Inner | Kind::LeftSemi | Kind::LeftAnti
+            ) || stage.spec.condition.is_some()
+            {
+                decision!(context, shape);
+                return Ok(false);
+            }
+            if !active.join.supplies_positions() {
+                decision!(context, restricted);
+                return Ok(false);
+            }
+            if index != 0
+                && !active.join.accepts_parent(
+                    &stages[index - 1].validation.values,
+                    &stage.validation.values,
+                )
+            {
+                decision!(context, covered);
+                return Ok(false);
+            }
+        }
+
+        Ok(true)
+    }
+
     pub(in super::super::super) fn bind_projected(
         &mut self,
         node: &Node,
@@ -108,27 +143,8 @@ impl Execution {
             decision!(context, frames);
             return Ok(());
         }
-        for (index, (stage, active)) in stages.values.iter().zip(&self.stages.values).enumerate() {
-            // A sealed membership stage emits only a probe coordinate.
-            // Its witness must never appear as a group key or measure.
-            if !matches!(
-                stage.spec.kind,
-                Kind::Inner | Kind::LeftSemi | Kind::LeftAnti
-            ) || stage.spec.condition.is_some()
-            {
-                decision!(context, shape);
-                return Ok(());
-            }
-            if !active.join.supplies_positions() {
-                decision!(context, restricted);
-                return Ok(());
-            }
-            // Only the original probe batch can discharge the selection's
-            // validation obligations before the next frame borrows positions.
-            if index != 0 && !active.join.lends_unrestricted_positions() {
-                decision!(context, covered);
-                return Ok(());
-            }
+        if !self.accepts_stages(&stages.values, context)? {
+            return Ok(());
         }
 
         let Some((page, Inputs { groups, measures })) =

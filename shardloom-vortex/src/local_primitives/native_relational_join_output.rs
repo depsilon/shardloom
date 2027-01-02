@@ -24,6 +24,15 @@ pub(super) enum Coverage {
     Paired(Box<paired::Keys>),
 }
 
+/// The position consumer establishes complete validation for a parent
+/// match before lending its probe selection. Original batches still owe
+/// the entire selected-value barrier before a pair can be removed.
+#[derive(Clone, Copy)]
+pub(super) enum ProbeCheck<'a> {
+    Batch(&'a ArrayRef),
+    Validated,
+}
+
 fn safe(dtype: &DType) -> bool {
     is_infallible_payload_dtype(dtype) || crate::native_temporal::accepts_all_storage_values(dtype)
 }
@@ -114,7 +123,7 @@ impl Join<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         self.select_positions(
-            left,
+            ProbeCheck::Batch(left),
             &mut pairs.left.values,
             &mut pairs.right.values,
             super::SourceRow::get,
@@ -126,7 +135,7 @@ impl Join<'_> {
     /// on the complete page, including pairs the downstream join can skip.
     pub(super) fn select_positions<T: Copy>(
         &self,
-        left: &ArrayRef,
+        check: ProbeCheck<'_>,
         probe: &mut Vec<T>,
         build: &mut Vec<T>,
         position: impl Fn(T) -> Option<usize>,
@@ -146,9 +155,12 @@ impl Join<'_> {
         // The signed and unrestricted temporal domains have no failing
         // values. Build fields were checked before publication. Validate
         // all other fields before changing positions.
-        let mut indices = None;
-        for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
-            if *side == Side::Left && !safe(dtype) {
+        if let ProbeCheck::Batch(left) = check {
+            let mut indices = None;
+            for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
+                if *side != Side::Left || safe(dtype) {
+                    continue;
+                }
                 if indices.is_none() {
                     indices = Some(super::take_indices(
                         left.len(),

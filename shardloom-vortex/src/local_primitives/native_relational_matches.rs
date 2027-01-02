@@ -109,6 +109,12 @@ pub(super) trait ProbeRows: Rows {
 
     /// Only cached, fully bound views may supply independent hash loads.
     fn probe_pair(&self) -> Option<(KeyView<'_>, Option<KeyView<'_>>)>;
+
+    /// A physical batch has its own validation barrier. A later probe can
+    /// borrow only the exact frame and source owners that produced its keys.
+    fn checked_input(&self, _proof: Checked<'_>) -> Result<&Input<'_>> {
+        Err(failed("a physical probe cannot borrow a match proof"))
+    }
 }
 
 /// Validated signed values share the same logical coordinates through the
@@ -190,6 +196,10 @@ pub(super) struct Checked<'a> {
 impl<'a> Checked<'a> {
     pub(super) fn frame(self) -> &'a Frame<'a> {
         self.frame
+    }
+
+    pub(super) fn columns(self) -> &'a [Origin] {
+        self.columns
     }
 
     pub(super) fn covers(self, field: &Origin) -> bool {

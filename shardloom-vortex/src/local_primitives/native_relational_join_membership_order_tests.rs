@@ -166,7 +166,7 @@ fn membership_order_preserves_position_output_and_rechecks_each_physical_batch()
             let mut frames = Vec::new();
             {
                 let _scope = node.scope(Phase::ProbeMatch);
-                join.match_positions(&probe, context, 2, &mut |rows,build|{
+                join.match_positions(&probe, None, context, 2, &mut |rows,build|{
                     assert!(matches!(build, BuildRows::Borrowed(None)));
                     frames.push(rows.to_vec());
                     Ok(())
@@ -244,7 +244,7 @@ fn signed_membership_uses_the_sealed_index_for_both_matches_and_misses() {
                         assert_eq!(pairs_out, expected);
                         let batch = Batch::new(input, &spec.left_keys, context)?;
                         let mut matched = Vec::new();
-                        join.match_positions(&batch, context, 2, &mut |parents, build| {
+                        join.match_positions(&batch, None, context, 2, &mut |parents, build| {
                             assert!(matches!(build, BuildRows::Borrowed(None)));
                             matched.extend(parents.iter().map(|&row| (Some(row as u64), None)));
                             Ok(())

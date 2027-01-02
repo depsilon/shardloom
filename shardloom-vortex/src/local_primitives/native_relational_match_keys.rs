@@ -89,6 +89,18 @@ impl<'a> BoundKeys<'a> {
 }
 
 impl ProbeRows for BoundKeys<'_> {
+    fn checked_input(&self, proof: super::Checked<'_>) -> Result<&Input<'_>> {
+        if !std::ptr::eq(self.input.frame, proof.frame)
+            || !std::ptr::eq(self.input.fact, proof.fact)
+            || !std::ptr::eq(self.input.dimensions, proof.dimensions)
+        {
+            return Err(failed(
+                "probe validation belongs to a different match or source",
+            ));
+        }
+        Ok(self.input)
+    }
+
     fn first_key(&self) -> Result<KeyView<'_>> {
         self.first.ok_or_else(|| failed("probe key is absent"))
     }
