@@ -4,7 +4,7 @@
 from posixpath import normpath
 
 PREFIX = "benchmarks/traditional_analytics/query_surface/overall_workload/"
-# Only input admission, registration, post-clock proof capture and replay changed.
+# Only input admission, registration, unscored diagnostic validation and replay changed.
 # The clock in arrow_comparison/worker.py and all other hashes must still match.
 ORIGINAL = {
     "run.py": "47002080132f23d40f6742750da6b23b7348b6c81a6a40bce37d108ebc8de843",
@@ -26,12 +26,23 @@ COLUMNAR = {
 }
 
 
-def reviewed_versions():
-    return [{normpath(PREFIX + k): v for k, v in version.items()}
-            for version in (ORIGINAL, MULTI_INPUT, COLUMNAR)]
+# The only change from the original columnar set to the 5C set is the
+# addition of computation schemas and validate_computation in evidence.py.
+# The isolated worker does not import that module. Keep the two raw hashes
+# distinct and reject the new hash combined with either older registration.
+_EVIDENCE = "../evidence.py"
+_PREVIOUS = "bc0216b9d4bcfb88742d719cb0712b69927d4726d5567824918aa47eafcca36f"
+_COMPUTATION_V3 = "386033295dfc6d6038a79d6f9b81b30bd3abeded0110dce10ac734f55af3a6b1"
 
 
-def same_measurement(left, right):
+def reviewed_versions(*, columnar_only=False):
+    versions = (COLUMNAR,) if columnar_only else (ORIGINAL, MULTI_INPUT, COLUMNAR)
+    sets = [{**version, _EVIDENCE: _PREVIOUS} for version in versions]
+    sets.append({**COLUMNAR, _EVIDENCE: _COMPUTATION_V3})
+    return [{normpath(PREFIX + k): v for k, v in version.items()} for version in sets]
+
+
+def same_measurement(left, right, *, columnar_only=False):
     if left == right:
         return True
     if left.keys() != right.keys() or "programs" not in left:
@@ -39,7 +50,7 @@ def same_measurement(left, right):
     if any(left[k] != right[k] for k in left if k != "programs"):
         return False
     a, b = left["programs"], right["programs"]
-    reviewed = reviewed_versions()
+    reviewed = reviewed_versions(columnar_only=columnar_only)
     changed = set().union(*reviewed)
     if ({k: v for k, v in a.items() if k not in changed}
             != {k: v for k, v in b.items() if k not in changed}):

@@ -272,6 +272,24 @@ impl WorkerSteps {
         Ok(steps)
     }
 
+    /// Transfer the terminal projection to an exact reduction without
+    /// changing the scan, validation or page sizing chosen for this path.
+    pub(super) fn take_decimal_projection(
+        &mut self,
+        spec: &super::native_relational_aggregate::Program,
+    ) -> Option<BoundExpressions> {
+        let last = self.local.last()?;
+        let PipelineKind::Project(expressions) = &last.kind else {
+            return None;
+        };
+        if !spec.admits_decimal_projection(&last.fields, expressions) {
+            return None;
+        }
+        let values = Arc::clone(expressions);
+        self.local.pop();
+        Some(values)
+    }
+
     pub(super) fn prepend_membership(
         &mut self,
         before: Self,

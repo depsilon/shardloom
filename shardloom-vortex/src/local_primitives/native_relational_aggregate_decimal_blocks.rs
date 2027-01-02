@@ -1,12 +1,16 @@
 //! Short, exact decimal partials for the same ordered aggregate. A bound
 //! on every possible prefix protects both narrow arithmetic and the point
 //! at which the ordinary total would first widen.
-use super::{DecimalDType, GroupOrdinals, KeyColumn, NativeExecutionContext, Result, failed};
+use super::{
+    Aggregate, ArrayRef, DType, DecimalDType, Function, GroupOrdinals, KeyColumn,
+    NativeExecutionContext, Result, failed,
+};
 use crate::local_primitives::{
     native_decimal_reduce::Total,
+    native_relational_expression::Expression,
     native_relational_keys::{Cell, DecimalColumn},
 };
-use vortex::array::scalar::DecimalValue;
+use vortex::array::{dtype::NativeDecimalType, scalar::DecimalValue};
 
 const ROWS: usize = 1024;
 const GROUPS: usize = 8;
@@ -19,6 +23,76 @@ const COEFFICIENT_LIMIT: u128 = (1 << 126) / ROWS as u128;
 struct Partial {
     sums: [i128; LANES],
     count: u64,
+}
+
+impl super::Program {
+    /// The only downstream consumer is a scalar SUM or AVG. A sibling
+    /// projection, filter or DISTINCT retains its original materialization
+    /// and validation boundary, even when the output would be identical.
+    pub(in crate::local_primitives) fn admits_decimal_projection(
+        &self,
+        fields: &[(String, DType)],
+        expressions: &[Expression],
+    ) -> bool {
+        let ([(name, dtype)], [expression], [measure]) =
+            (fields, expressions, self.measures.as_slice())
+        else {
+            return false;
+        };
+        self.plain_measures().is_some()
+            && self.prefix.is_none()
+            && self.group_names.is_empty()
+            && self.admits_exact_totals()
+            && matches!(measure.function, Function::Sum | Function::Avg)
+            && measure.filter_column.is_none()
+            && measure.column.as_ref() == Some(name)
+            && dtype == &expression.dtype
+            && matches!(dtype, DType::Decimal(d, _) if Some(*d) == measure.decimal_source && crate::native_payload_schema::admitted_decimal(*d))
+            && expression.admits_decimal_pair()
+    }
+}
+
+impl Aggregate<'_> {
+    /// Finish one checked projection into a private subtotal. With at most
+    /// `u64::MAX` rows, all Decimal128 partial sums fit i256. Merge only once
+    /// every expression row (including the suffix after a NULL) succeeded.
+    pub(in crate::local_primitives) fn consume_decimal_projection(
+        &mut self,
+        expression: &Expression,
+        input: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let DType::Decimal(source, _) = expression.dtype else {
+            return Err(failed("direct decimal expression lost its declared domain"));
+        };
+        let mut partial = Total::default();
+        let rows = input.len();
+        expression.with_decimal_pair(input, context, |pair| {
+            Output {
+                totals: std::slice::from_mut(&mut partial),
+                width: 1,
+                index: 0,
+            }
+            .reduce(
+                &GroupOrdinals::Scalar(rows),
+                source,
+                i128::MAX_BY_PRECISION[usize::from(source.precision())].unsigned_abs(),
+                context,
+                |row| pair.coefficient(row),
+            )
+        })?;
+        let Some([target]) = self
+            .decimal_totals
+            .as_mut()
+            .map(|v| v.values.as_mut_slice())
+        else {
+            return Err(failed("direct decimal expression lost its scalar total"));
+        };
+        target.merge(&partial)?;
+        #[cfg(feature = "native-plan-observation")]
+        Self::record_delivery(rows, context)?;
+        Ok(())
+    }
 }
 
 pub(super) fn accumulate(

@@ -88,6 +88,94 @@ fn prepared_inputs_survive_interleaving_but_never_cross_deliveries() {
 }
 
 #[test]
+fn projected_decimal_total_retains_error_order_and_releases_private_partials() {
+    use crate::local_primitives::native_relational_expression::{Expression, Kind};
+    use shardloom_core::BinaryOp;
+    const N: usize = 4099;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let source = DecimalDType::new(10, 1);
+    let input = |bad: bool| {
+        let mut right = vec![7_i64; N];
+        if bad {
+            right[N - 1] = 10_000_000_000;
+        }
+        // A NULL on the left does not excuse a bad coefficient on the right.
+        batch(
+            decimal::fixture(
+                Buffer::from(vec![-6_i64; N]),
+                source,
+                Validity::from_iter((0..N).map(|i| i < N - 1)),
+            ),
+            decimal::fixture(Buffer::from(right), source, Validity::AllValid),
+        )
+    };
+    let next = |name: &str| {
+        Box::new(Expression::new(
+            DType::Decimal(source, Nullability::Nullable),
+            Kind::Column(name.into()),
+        ))
+    };
+    let dtype = DType::Decimal(DecimalDType::new(20, 2), Nullability::Nullable);
+    let expression = Expression::new(
+        dtype.clone(),
+        Kind::Binary(next("x"), BinaryOp::Multiply, next("y")),
+    );
+    let fields = [("d".to_owned(), dtype)];
+    let admits =
+        |spec: Program| spec.admits_decimal_projection(&fields, std::slice::from_ref(&expression));
+    for op in [Function::Sum, Function::Avg] {
+        assert!(admits(decimal_program(false, &[op])));
+        assert!(!admits(decimal_program(true, &[op])));
+        assert!(!admits(decimal_program(false, &[op, Function::Count])));
+        assert!(!admits(program(&[("d", op, Some("keep"))])));
+        assert!(!admits(program(&[("other", op, None)])));
+    }
+    assert!(!admits(decimal_program(false, &[Function::SumDistinct])));
+    let good = input(false);
+    let bad = input(true);
+    let spec = decimal_program(false, &[Function::Sum]);
+    let result = session.with_native_execution_context(&token, |ctx| {
+        let mut state = spec.start(ctx.memory())?;
+        let before = memory.snapshot();
+        let expected = expression.evaluate(&bad, ctx).unwrap_err();
+        let actual = state
+            .consume_decimal_projection(&expression, &bad, ctx)
+            .unwrap_err();
+        assert_eq!(actual.to_string(), expected.to_string());
+        assert!(actual.to_string().contains("declared precision"));
+        assert_eq!(state.decimal_totals.as_ref().unwrap().values[0].count(), 0);
+        assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+        let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes - 32_768)?;
+        assert!(expression.evaluate(&good, ctx).is_err());
+        state.consume_decimal_projection(&expression, &good, ctx)?;
+        drop(pressure);
+        assert_eq!(
+            decimal_results(&state, ctx, 0),
+            [Some(-42 * (N as i128 - 1))]
+        );
+        assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+        token.cancel();
+        state.consume_decimal_projection(&expression, &good, ctx)
+    });
+    assert!(matches!(
+        result,
+        Err(shardloom_core::ShardLoomError::Cancelled(_))
+    ));
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut state = decimal_program(false, &[Function::Avg]).start(ctx.memory())?;
+            state.consume_decimal_projection(&expression, &good, ctx)?;
+            assert_eq!(decimal_results(&state, ctx, 0), [Some(-420_000_000_000)]);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn only_proven_aliases_survive_an_intervening_measure() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();

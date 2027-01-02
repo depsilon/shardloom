@@ -87,6 +87,15 @@ The [timed function](../arrow_comparison/worker.py) and other hashes must
 match. The reports retain the observed program identities. The separate
 Q19 correction remains restricted to its original receipts.
 
+The Series 5C revision of [evidence.py](../evidence.py) adds the diagnostic
+computation schemas and their validator. The isolated worker never imports
+the module. The supervisor still uses the same input identities and
+post-clock certificate checks. Only the exact columnar set with that
+addition is admitted alongside the earlier sets. Four-input trial pairing
+requires the same columnar programs on both sides except for these two
+reviewed evidence digests. Keep raw digest sets intact. A future diagnostic
+change requires its own review before comparison.
+
 Use `--check` to check admission without executing a query. The initial
 local rival receipts already exist. A separately authorized new comparison
 would use the same command with the reference interpreter, the engine name
@@ -111,6 +120,13 @@ needs its own authorization and output directory.
 "$REFERENCE_PYTHON" -IB "$tools/report.py" "$ARCHIVE" "$RESULTS" "$PROFILE" "$TRIAL_OUTPUT" \
   --shardloom "$TRIAL" --parent "$RETAINED"
 ```
+
+For an informational run, replace `--parent "$RETAINED"` with
+`--observation` and supply the same saved worker receipts. These flags
+are mutually exclusive. The observation report requires all verified
+native answers including the truncating cast. It preserves raw measurements
+and emits an `observation` record without a parent or a performance decision.
+Use the offline pairing tool to compare with existing references.
 
 Reports revalidate the saved results without executing queries. The local
 clock starts at SQL construction and ends at Arrow return. After coverage

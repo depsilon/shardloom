@@ -229,6 +229,12 @@ expectations only. Require `fallback_attempted=false` and
 
 ## 9B and 9C Independent acceptance
 
+[5C verification](../benchmarks/evidence/shared-computation-2027-01-01/arithmetic.md)
+and the separately authorized [single timing observation](../benchmarks/overall-workload-2026-12-22/shared-arithmetic-consumers/README.md)
+are recorded. No 9B performance decision was authorized. The 9C validator
+now distinguishes qualification of one workload from product readiness.
+The actual release candidate and its operational evidence remain open.
+
 **9B. Measurement is paused.** Retain the [official workflow](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized)
 and the [measurement policy](../skills/benchmarking.md). G223 is the accepted
 performance reference. G246 is the architectural comparison with a dropped
@@ -311,7 +317,7 @@ upgrade, rollback, support obligations and explicit approval. Do not inherit
 an older artifact's status without matching its scope and identity.
 
 The [certification validator](../../scripts/check_production_certification_gate.py)
-must separate declaration validity, individual readiness, existence of a
+separates declaration validity, individual readiness, existence of a
 ready workload, whole-product readiness, scoped performance evidence and
 global claims. Test one qualified local workload with all other profiles
 explicitly blocked, all blocked, malformed declarations and a missing

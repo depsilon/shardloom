@@ -72,12 +72,35 @@ class QueryEvidenceTests(unittest.TestCase):
                            ("aggregate_batches", "unavailable")):
             with self.subTest(field=key, value=value), self.assertRaises(ValueError):
                 validate_computation(values | {key: value}, 0, 1)
-        for version in ("computation-v1", "unknown"):
+        for version in ("computation-v1", "computation-v2", "unknown"):
             with self.assertRaises(ValueError):
                 validate_computation(values, 0, 1, schema=version)
         for rows, batches in ((False, 1), (0, True), (0, 1.0)):
             with self.assertRaises(ValueError):
                 validate_computation(values, rows, batches)
+
+    def test_decimal_tiles_have_two_operations_and_one_literal_per_row(self):
+        values = dict.fromkeys(COMPUTATION_FIELDS, 0) | dict(
+            publication_batches=1, expression_decimal_rows=514, expression_decimal_passes=1,
+            expression_decimal_literal_rows=257, expression_decimal_tile_rows=257,
+        )
+        validate_computation(values, 0, 1)
+        for key, value in (("expression_decimal_rows", 513),
+                           ("expression_decimal_literal_rows", 256),
+                           ("expression_decimal_tile_rows", 258)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_computation(values | {key: value}, 0, 1)
+        direct = values | dict(expression_decimal_rows=515, expression_decimal_direct_rows=1)
+        validate_computation(direct, 0, 1)
+        with self.assertRaises(ValueError):
+            validate_computation(values | {"expression_decimal_direct_rows": 1}, 0, 1)
+        del values["expression_decimal_direct_rows"]
+        del values["expression_decimal_tile_rows"]
+        with self.assertRaises(ValueError):
+            validate_computation(values, 0, 1)
+        validate_computation(values, 0, 1, schema="computation-v2")
+        with self.assertRaises(ValueError):
+            validate_computation(values | {"short_group_hits": 1}, 0, 1, schema="computation-v2")
 
     def test_native_memory_evidence_requires_one_exclusive_collection(self):
         before = dict(native_owner_initialized=True, memory_limit_bytes=4096,
@@ -119,30 +142,134 @@ class QueryEvidenceTests(unittest.TestCase):
             with self.subTest(fields=bad), self.assertRaises(ValueError):
                 collect_memory(fields | bad, before, after)
 
+    def test_arithmetic_archive_reconciles_every_prepared_and_elided_value(self):
+        evidence = ROOT / "docs/benchmarks/evidence/shared-computation-2027-01-01"
+
+        def archive(version, *files):
+            work = {}
+            for filename in files:
+                with (evidence / filename).open(newline="") as source:
+                    reader = csv.DictReader(source)
+                    self.assertEqual(len(reader.fieldnames), len(set(reader.fieldnames)))
+                    for raw in reader:
+                        key = raw.pop("provider"), raw.pop("control")
+                        self.assertNotIn(key, work)
+                        rows = int(raw.pop("output_rows"))
+                        batches = int(raw.pop("relational_output_batches"))
+                        counters = {k: int(v) for k, v in raw.items()}
+                        validate_computation(counters, rows, batches, schema=version)
+                        work[key] = counters
+            return work
+
+        before = archive("computation-v2", "computation-v2.csv", "arithmetic-before.csv")
+        after = archive("computation-v3", "computation-v3.csv")
+        self.assertEqual(len(after), 148)
+        self.assertEqual(set(after), set(before))
+        for key, current in after.items():
+            with self.subTest(key=key):
+                old = before[key]
+                for name in ("expression_decimal_rows", "expression_output_reuses",
+                             "decimal_block_rows", "aggregate_states_created", "group_ordinal_rows",
+                             "aggregate_output_rows", "match_frame_rows", "publication_rows"):
+                    self.assertEqual(old[name], current[name], name)
+                tiled = current["expression_decimal_tile_rows"]
+                direct = current["expression_decimal_direct_rows"]
+                batches = current["aggregate_batches"]
+                passes = old["expression_decimal_passes"] - current["expression_decimal_passes"]
+                self.assertEqual(passes > 0, bool(tiled))
+                self.assertGreaterEqual(passes, 0)
+                self.assertEqual(old["expression_result_rows"] - current["expression_result_rows"],
+                                 tiled + direct)
+                self.assertEqual(old["aggregate_value_preparations"] - current["aggregate_value_preparations"],
+                                 batches if direct else 0)
+                self.assertEqual(old["numeric_arrays_built"] - current["numeric_arrays_built"],
+                                 passes + (batches if direct else 0))
+                if tiled or direct:
+                    self.assertEqual(old["numeric_value_bytes_built"] - current["numeric_value_bytes_built"],
+                                     16 * (tiled + direct))
+        for provider in ("parquet", "vortex", "orc", "ipc"):
+            work = {name: row for (kind, name), row in after.items() if kind == provider}
+            q01 = work["q01"]
+            self.assertEqual(q01["aggregate_output_rows"], 4)
+            self.assertEqual(q01["expression_decimal_tile_rows"], 2 * 4_812_139)
+            self.assertEqual(q01["expression_decimal_passes"], 2 * q01["aggregate_batches"])
+            self.assertEqual(q01["aggregate_column_reuses"], 2 * q01["aggregate_batches"])
+            self.assertEqual(q01["expression_output_reuses"], 3 * q01["aggregate_batches"])
+            self.assertEqual(q01["numeric_value_bytes_built"], 153_988_520)
+            self.assertEqual(work["q06"]["expression_decimal_direct_rows"], 92_903)
+            self.assertEqual(work["q12"]["expression_decimal_rows"], 0)
+            self.assertEqual(work["q14"]["expression_decimal_tile_rows"], 72_324)
+            self.assertEqual(work["product"]["expression_decimal_direct_rows"], 21_858)
+            self.assertEqual(work["product"]["numeric_arrays_built"], 0)
+            self.assertEqual(work["repeated_product"]["expression_decimal_direct_rows"], 0)
+            self.assertEqual(work["repeated_product"]["expression_output_reuses"],
+                             work["repeated_product"]["aggregate_batches"])
+            self.assertEqual(work["conditional"]["expression_decimal_tile_rows"], 32_787)
+            self.assertEqual(work["groups"]["expression_decimal_tile_rows"], 43_716)
+            for prefix in ("", "reverse_"):
+                self.assertEqual(work[prefix + "entry"]["expression_decimal_tile_rows"], 3279)
+                self.assertEqual(work[prefix + "entry_empty"]["expression_decimal_tile_rows"], 0)
+
+    def test_held_arithmetic_stages_preserve_arithmetic_and_publication(self):
+        path = ROOT / "docs/benchmarks/evidence/shared-computation-2027-01-01/arithmetic-stages.csv"
+        with path.open(newline="") as source:
+            entries = list(csv.DictReader(source))
+        self.assertEqual([(r["revision"], int(r["stage"])) for r in entries],
+                         [(v, i) for v in ("before", "after") for i in range(1, 8)])
+        for first, second in zip(entries[:7], entries[7:], strict=True):
+            self.assertEqual(first["expression_decimal_tile_rows"], "")
+            stage = int(first["stage"])
+            a = {k: int(v) for k, v in first.items() if k not in {"revision", "expression_decimal_tile_rows"}}
+            b = {k: int(second[k]) for k in a}
+            tiles = int(second["expression_decimal_tile_rows"])
+            self.assertEqual(tiles, max(0, stage - 5) * 23_846)
+            self.assertEqual((a["aggregate_value_rows"], a["aggregate_output_rows"]), (23_846, 12))
+            self.assertEqual(a["expression_decimal_rows"], 2 * tiles)
+            self.assertEqual(a["expression_decimal_passes"], 2 * b["expression_decimal_passes"])
+            expected = dict(a)
+            expected["expression_decimal_passes"] //= 2
+            expected["numeric_arrays_built"] -= expected["expression_decimal_passes"]
+            expected["expression_result_rows"] -= tiles
+            expected["numeric_value_bytes_built"] -= 16 * tiles
+            self.assertEqual(b, expected)
+        self.assertEqual((b["expression_output_reuses"], b["numeric_arrays_built"],
+                          b["numeric_value_bytes_built"]), (85, 52, 953_864))
+
     def test_installed_reservation_boundaries_and_complete_computation_archive(self):
         evidence = ROOT / "docs/benchmarks/evidence/shared-computation-2027-01-01"
-        with (evidence / "computation-v2.csv").open(newline="") as source:
+        for version, count, records in (("computation-v2", 72, "reservations.csv"),
+                                        ("computation-v3", 74, "arithmetic-reservations.csv")):
+            with self.subTest(schema=version):
+                self.check_installed_archive(evidence, version, count, records)
+
+    def check_installed_archive(self, evidence, version, count, records):
+        with (evidence / f"{version}.csv").open(newline="") as source:
             archive = csv.DictReader(source)
             fields = set(archive.fieldnames) - {
                 "control", "provider", "output_rows", "relational_output_batches",
             }
-            self.assertEqual(len(archive.fieldnames), 76)
-            self.assertEqual(len(fields), 72)
+            self.assertEqual(len(archive.fieldnames), 4 + count)
+            self.assertEqual(len(fields), count)
             expected = {}
             for row in archive:
                 key = row["provider"], row["control"]
                 self.assertNotIn(key, expected)
                 expected[key] = int(row["output_rows"])
                 validate_computation({k: int(row[k]) for k in fields}, expected[key],
-                                     int(row["relational_output_batches"]), schema="computation-v2")
+                                     int(row["relational_output_batches"]), schema=version)
         operators = {"constrained", "duplicates", "high_groups", "lookup", "volume_by_day",
                      "wide_sum", "wide_top"}
         analytical = {f"q{i:02}" for i in range(1, 23)}
+        generated = {}
+        if version == "computation-v3":
+            generated = {name: "arithmetic" for name in ("groups", "conditional", "product", "repeated_product")}
+            generated.update({name: "shuffled_amounts" for name in (
+                "entry", "entry_empty", "reverse_entry", "reverse_entry_empty")})
         self.assertEqual(set(expected), {(p, c) for p in ("parquet", "vortex", "orc", "ipc")
-                                          for c in operators | analytical})
+                                          for c in operators | analytical | set(generated)})
         prior = {}
         isolated = {}
-        with (evidence / "reservations.csv").open(newline="") as source:
+        with (evidence / records).open(newline="") as source:
             for row in csv.DictReader(source):
                 name, session = row["request"], row["session"]
                 start = int(row["retained_start_bytes"])
@@ -168,8 +295,12 @@ class QueryEvidenceTests(unittest.TestCase):
                     self.assertNotIn((session, name), isolated)
                     isolated[session, name] = int(row["output_rows"]), execution, lifetime
                 else:
-                    self.assertEqual(row["cohort"], "all" if name in analytical else "ops")
-                    provider = session.removesuffix("_" + name)
+                    if name in generated:
+                        self.assertEqual(row["cohort"], "inputs")
+                        provider = session.removesuffix("_" + generated[name])
+                    else:
+                        self.assertEqual(row["cohort"], "all" if name in analytical else "ops")
+                        provider = session.removesuffix("_" + name)
                     self.assertEqual(int(row["output_rows"]), expected.pop((provider, name)))
                     self.assertEqual(row["output_retained_bytes"], "")
         self.assertFalse(expected)

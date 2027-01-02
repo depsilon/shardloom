@@ -57,11 +57,21 @@ pub(super) use predicate_block::Recipe as FilterRecipe;
 
 pub(super) const PREPARATION_BYTES: usize = 4096;
 
+enum BoundProgram {
+    Numeric(Box<chunk::NumericChunkProgram>),
+    Decimal(Box<decimal::Program>),
+}
+
+const _: () = assert!(
+    std::mem::size_of::<Expression>() + std::mem::size_of::<decimal::Program>() + 256
+        <= PREPARATION_BYTES
+);
+
 pub(super) struct Expression {
     pub(super) dtype: DType,
     pub(super) kind: Kind,
     recipe: Option<Box<FilterRecipe>>,
-    chunk_program: Option<Box<chunk::NumericChunkProgram>>,
+    program: Option<BoundProgram>,
     pub(super) reuse_output: Option<usize>,
 }
 
@@ -176,7 +186,7 @@ impl Expression {
             dtype,
             kind,
             recipe: None,
-            chunk_program: None,
+            program: None,
             reuse_output: None,
         };
         expression.recompile();
@@ -185,11 +195,20 @@ impl Expression {
 
     fn recompile(&mut self) {
         self.recipe = FilterRecipe::compile(self).map(Box::new);
-        self.chunk_program = if self.recipe.is_none() {
-            chunk::NumericChunkProgram::compile(self).map(Box::new)
-        } else {
+        self.program = if self.recipe.is_some() {
             None
+        } else if matches!(self.dtype, DType::Decimal(..)) {
+            decimal::Program::compile(self).map(|p| BoundProgram::Decimal(Box::new(p)))
+        } else {
+            chunk::NumericChunkProgram::compile(self).map(|p| BoundProgram::Numeric(Box::new(p)))
         };
+    }
+
+    fn decimal_program(&self) -> Option<&decimal::Program> {
+        match &self.program {
+            Some(BoundProgram::Decimal(program)) => Some(program),
+            _ => None,
+        }
     }
 
     pub(in crate::local_primitives) fn split_conjuncts(self, out: &mut Vec<Self>) {
@@ -369,7 +388,7 @@ impl Expression {
             let result = recipe.evaluate(self, input, context)?;
             return self.checked_result(result, input.len(), context);
         }
-        if let Some(program) = &self.chunk_program
+        if let Some(BoundProgram::Numeric(program)) = &self.program
             && (completed.is_none() || !self.has_descendant_reuse())
         {
             let result = program.evaluate(self, input, context)?;
@@ -532,6 +551,13 @@ impl Expression {
         {
             return Ok(output);
         }
+        if op == BinaryOp::Multiply
+            && matches!(self.program, Some(BoundProgram::Decimal(_)))
+            && let Some(output) =
+                decimal::adjusted_product((left, right), self, input, context, completed)?
+        {
+            return Ok(output);
+        }
         if let Some(output) =
             numeric::scalar_operand(self, input, context, completed, left, op, right)?
         {
@@ -547,10 +573,10 @@ impl Expression {
         {
             return Ok(output);
         }
-        if matches!(self.dtype, DType::Decimal(..))
+        if let Some(program) = self.decimal_program()
             && let Some(output) = decimal::binary(
                 (&left_values, &left.dtype),
-                op,
+                program,
                 (&right_values, &right.dtype),
                 &self.dtype,
                 context,

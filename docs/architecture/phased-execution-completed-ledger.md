@@ -23,6 +23,22 @@ and controls named in each entry. Earlier instructions to retain or repeat an
 experiment describe that experiment's original decision. No archived checklist
 starts a new run or changes the public support boundary.
 
+### January 1, 2027 — item 20, Series 5C arithmetic and shared expression lifetimes
+
+[5C verification](../benchmarks/evidence/shared-computation-2027-01-01/arithmetic.md)
+records the prior work at `35fb523cb`, checked decimal tiles and repeated
+numeric children at `cb2da167a`, direct terminal scalar totals at
+`bcd4152d4` and the two installed builds at `68f0fb9c1`. Q01 retains
+independent accumulators and builds 153,988,448 fewer numeric value bytes
+per input. Q06 feeds 92,903 products into the existing reduction.
+The same 148 independent controls passed on each installation.
+
+[G247](../benchmarks/overall-workload-2026-12-22/shared-arithmetic-consumers/README.md)
+records one informational timing pass after verification. All 444 answers
+verified. The offline report preserves the changed diagnostic file digest
+and all regressions without a performance decision. Further timing and
+profiling remain paused. G223 and G246 keep their existing roles.
+
 ### January 1, 2027 — item 20, native reservation boundaries and evidence
 
 [Admission and collection evidence](../benchmarks/evidence/shared-computation-2027-01-01/memory.md)
