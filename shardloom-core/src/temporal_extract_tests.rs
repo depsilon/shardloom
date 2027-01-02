@@ -49,6 +49,25 @@ fn agrees(name: &str, values: &[i64]) {
 }
 
 #[test]
+fn prepared_date32_extract_matches_civil_across_eras_and_storage_boundaries() {
+    let mut days = vec![i64::from(i32::MIN) - 1, i64::from(i32::MAX) + 1];
+    for year in [
+        -5_000_000, -400, -100, -1, 0, 1, 400, 1582, 1900, 2000, 2100, 5_000_000,
+    ] {
+        for (month, day) in [(1, 1), (3, 1), (12, 31)] {
+            let date = i64::try_from(civil::days_from_civil(year, month, day)).unwrap();
+            days.extend([date - 1, date, date + 1]);
+        }
+    }
+    let mut state = 0x29fe_ba71_u32;
+    for _ in 0..2_048 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        days.push(i64::from(state.cast_signed()));
+    }
+    agrees("date32", &days);
+}
+
+#[test]
 fn prepared_temporal_extract_matches_full_civil_over_endpoints_and_negative_fractions() {
     for unit in [
         Unit::Seconds,

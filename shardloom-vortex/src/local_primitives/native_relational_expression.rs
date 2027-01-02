@@ -3,7 +3,7 @@
 use super::{
     native_capacity::ReservedVec,
     native_relational_batch::{failed, index_array, take_indices},
-    native_relational_keys::{Cell, KeyColumn},
+    native_relational_keys::{Cell, KeyColumn, KeyView},
     result_batch::{self, Value},
     vortex_error,
 };
@@ -357,8 +357,8 @@ impl Expression {
     }
 
     /// A unary temporal extraction over Date32 can read a validated key
-    /// view in match order. The original scalar still owns NULL and calendar
-    /// semantics. Reuse links require the complete projection environment.
+    /// view in match order. The bound kernel still owns calendar semantics.
+    /// Reuse links require the complete projection environment.
     pub(super) fn matched_date_operand(&self) -> Option<(&str, &DType)> {
         let Kind::Function {
             function:
@@ -391,31 +391,57 @@ impl Expression {
 
     pub(super) fn evaluate_matched_date(
         &self,
-        view: super::native_relational_keys::KeyView<'_>,
+        view: KeyView<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         let Kind::Function {
             function:
-                function @ scalar::Function::Temporal {
+                scalar::Function::Temporal {
+                    kernel,
                     second: scalar::TemporalArgument::None,
-                    ..
                 },
             ..
         } = &self.kind
         else {
             return Err(failed("matched temporal function is absent"));
         };
-        let mut scratch = context.memory().reserve(0)?;
-        let result = self.build(view.len(), context, |row| {
-            let (column, position) = view.at(row)?;
-            function.evaluate(
-                std::slice::from_ref(column),
-                position,
-                &self.dtype,
-                &mut scratch,
-            )
-        })?;
+        let result = self.date_parts(view, kernel, context)?;
         self.checked_result(result, view.len(), context)
+    }
+
+    /// Both projections own an I64 output in consumer order. Keep Date32
+    /// days in their original storage and let the bound calendar kernel
+    /// apply the same domain checks as scalar evaluation.
+    fn date_parts(
+        &self,
+        view: KeyView<'_>,
+        kernel: &shardloom_core::temporal::operations::Kernel,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        result_batch::build_numeric_column::<i64>(
+            &self.dtype,
+            view.len(),
+            &context.native_session().host_allocator(),
+            |row| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                let (column, at) = view.at(row)?;
+                if column.is_null(at)? {
+                    return Ok(None);
+                }
+                let KeyColumn::Date(days) = column else {
+                    return Err(failed(
+                        "temporal function requires its declared logical domain",
+                    ));
+                };
+                if days.ptype() != PType::I32 {
+                    return Err(failed("Date32 requires signed 32-bit storage"));
+                }
+                let value = days.primitive().as_slice::<i32>()[at];
+                kernel.apply(i64::from(value), None).map(Some)
+            },
+        )
     }
 
     pub(super) fn evaluate(
@@ -723,6 +749,17 @@ impl Expression {
                 &arg.evaluate_in_scope(input, context, completed)?,
                 context,
             )?);
+        }
+        if let scalar::Function::Temporal {
+            kernel,
+            second: scalar::TemporalArgument::None,
+        } = function
+            && matches!(self.dtype, DType::Primitive(PType::I64, _))
+            && let [date @ KeyColumn::Date(days)] = values.values.as_slice()
+            && days.ptype() == PType::I32
+            && date.len() == input.len()
+        {
+            return self.date_parts(KeyView::Direct(date), kernel, context);
         }
         if let Some(output) =
             function.evaluate_prepared(self, &values.values, input.len(), context)?

@@ -505,6 +505,16 @@ mod tests {
         assert_eq!(session.memory().snapshot().reserved_bytes, 0);
     }
 
+    fn date_record<const N: usize>(days: [Option<i32>; N]) -> ArrayRef {
+        let dates = ExtensionArray::new(
+            Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+            PrimitiveArray::from_option_iter(days).into_array(),
+        );
+        StructArray::from_fields(&[("day", dates.into_array())])
+            .unwrap()
+            .into_array()
+    }
+
     #[test]
     fn matched_date_extraction_uses_only_validated_positions_and_releases_owners() {
         use crate::local_primitives::{
@@ -515,16 +525,8 @@ mod tests {
         use shardloom_core::temporal::operations::{Kernel, Operation, Part};
         use vortex::array::dtype::PType;
 
-        let days = ExtensionArray::new(
-            Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
-            PrimitiveArray::from_option_iter([Some(-1_i32), None, Some(0), Some(11_016)])
-                .into_array(),
-        )
-        .into_array();
-        let dtype = days.dtype().clone();
-        let input = StructArray::from_fields(&[("day", days)])
-            .unwrap()
-            .into_array();
+        let input = date_record([Some(-1), None, Some(0), Some(11_016)]);
+        let dtype = DType::Extension(Date::new(TimeUnit::Days, Nullability::Nullable).erased());
         let calendar = crate::native_temporal::temporal_dtype(&dtype).unwrap();
         let kernel = Kernel::bind(Operation::Extract(Part::Year), calendar, None).unwrap();
         let mut expression = Expression::new(
@@ -550,12 +552,30 @@ mod tests {
                 column: 0,
             }];
             let fields = [("day".to_owned(), dtype)];
+            {
+                let output = expression.evaluate(&input, ctx)?;
+                let years = native_relational_expression::keys(&output, ctx)?;
+                for (row, year) in [Some(1969), None, Some(1970), Some(2000)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    assert_eq!(
+                        years.raw_cell(row)?,
+                        year.map_or(Cell::Null, Cell::NonnegativeInteger)
+                    );
+                }
+            }
             let source =
                 Source::try_new(&fields, &std::iter::once(&input), ctx, |_| false)?.unwrap();
             let bad = Frame::extend(None, &[0, 4], None, ctx)?;
             let mut invalid = Input::new(&source, &[], &bad, &origins, ctx)?;
             assert!(invalid.validate(&origins, &[], None, ctx).is_err());
-            let frame = Frame::extend(None, &[3, 2, 3, 1, 0], None, ctx)?;
+            // A second segment has its own validity and coordinates. Visit
+            // both in nonmonotonic order with repeated dates and NULLs.
+            let second = date_record([Some(-1), None, Some(0)]);
+            let source =
+                Source::try_new(&fields, &[&input, &second].into_iter(), ctx, |_| false)?.unwrap();
+            let frame = Frame::extend(None, &[3, 6, 3, 5, 4], None, ctx)?;
             let mut matched = Input::new(&source, &[], &frame, &origins, ctx)?;
             matched.validate(&origins, &[], None, ctx)?;
             let keys = matched.bind_keys()?;
