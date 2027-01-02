@@ -120,6 +120,37 @@ def normalize_frozen_command(command: list[str]) -> list[str]:
 
 
 class ProviderCommandTests(unittest.TestCase):
+    def test_workspace_resolves_the_reviewed_vortex_provider_family(self) -> None:
+        # The standalone tests can all pass while a new top-level dependency
+        # resolves registry replacements in the runtime graph.
+        root = Path(__file__).resolve().parents[1]
+        workspace = tomllib.loads((root / "Cargo.toml").read_text())
+        lock = tomllib.loads((root / "Cargo.lock").read_text())
+        expected = workspace["workspace"]["dependencies"]["vortex"]["version"]
+        reviewed = {name for name in CURRENT_PROVIDERS if name.startswith("vortex-")}
+        patches = {name: cfg["path"] for name, cfg in workspace["patch"]["crates-io"].items()
+                   if name.startswith("vortex-")}
+        self.assertEqual(set(patches), reviewed)
+        self.assertFalse({p["name"] for p in lock.get("patch", {}).get("unused", [])} & reviewed)
+
+        family = [p for p in lock["package"] if p["name"] == "vortex" or p["name"].startswith("vortex-")]
+        self.assertEqual({"=" + p["version"] for p in family}, {expected})
+        self.assertEqual(sum(p["name"] == "vortex" for p in family), 1)
+        self.assertCountEqual([p["name"] for p in family if "source" not in p], reviewed)
+        for name in sorted(reviewed):
+            with self.subTest(provider=name):
+                directory = root / patches[name]
+                self.assertEqual(directory, root / "vendor" / name)
+                identity = json.loads((directory / "upstream-provenance.json").read_text())
+                manifest = tomllib.loads((directory / "Cargo.toml").read_text())["package"]
+                for record in (identity, manifest):
+                    self.assertEqual("=" + record["version"], expected)
+                self.assertEqual(identity["provider"], name)
+                self.assertEqual(manifest["name"], name)
+                package, = (p for p in family if p["name"] == name)
+                self.assertNotIn("source", package)
+                self.assertNotIn("checksum", package)
+
     def test_dtype_owner_consumers_keep_the_matching_datetime_patch(self) -> None:
         root = Path(__file__).resolve().parents[1]
         covered = set()

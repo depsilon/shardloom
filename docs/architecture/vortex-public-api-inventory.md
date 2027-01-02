@@ -12,6 +12,13 @@ record what was inspected, but it does not authorize new Vortex IO or mark CG-1/
 Status words in historical sections below describe evidence recorded at the time of the original
 phase note. They are not active queue state and do not override `phased-execution-plan.md`.
 
+## January 2 shared computation review
+
+The [8E review](vortex-compute-review-2027-01-02.md) maps tagged upstream
+capabilities to shared consumers, barriers and test cases. The open 0.99
+proposal is a separate dependency review. The inventory below continues
+to describe the admitted 0.97 graph.
+
 ## December 27 native provider inventory
 
 The [provider review](../dependencies/vortex-upstream-review.md#native-boundaries)
