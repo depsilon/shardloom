@@ -66,7 +66,49 @@ The validator checks:
   `external_engine_invoked=false`;
 - public claim surfaces in README, status docs, package metadata, and the benchmark handoff page.
 
-Run:
+### Independent decisions in the v1 report
+
+The following fields are additive. Existing readers can continue to use
+`status` for command success and `production_certification_status` for the
+decision across the declared matrix. Keep the two scopes separate.
+
+| Question | Evidence |
+| --- | --- |
+| Is the declaration consistent? | `declaration_valid` checks the matrix and each profile. It is independent of strict mode, public claim surfaces and companion report availability. |
+| Does one workload qualify? | `workloads[].production_ready` records the declaration. `workloads[].workload_ready` requires that declaration, a unique identifier, a valid profile, claim-grade status, all ten passing categories and no outstanding blockers. Only these rows contribute to `production_ready_workload_count` and `has_production_ready_workload`. |
+| What does strict mode require? | The normal validation checks and at least one qualified workload. Other valid, explicitly blocked platform rows keep their own evidence blockers. Invalid rows still fail the command. |
+| Is the entire declared matrix ready? | `all_workloads_ready` requires a nonempty matrix with every row qualified. The aggregate production decision also requires a valid matrix, the public claim checks and all five supporting reports. A mixed matrix stays `blocked_not_production_ready` even when strict mode passes. |
+| Can a benchmark support a public claim? | `workloads[].benchmark_evidence_passed` records the category status for that valid profile. Workload and global `performance_claim_allowed` remain false. This gate cannot authorize a comparison, release or publication. |
+
+A ready profile must use the complete category status `passed`, `certified`
+or `production_ready`. A scoped or smoke result such as
+`passed_fixture_smoke_only` records progress on a blocked profile. Changing
+the readiness flag alone cannot turn that result into certification. A
+matrix can declare `ready` only when every row qualifies and must declare
+`blocked` otherwise. Each required companion report must pass, match its
+schema and explicitly report both no-fallback flags as false.
+
+The per-profile `production_blockers` list names incomplete technical
+categories. `declared_production_blockers` preserves the author's separate
+reasons for withholding approval. For example, all ten categories may have
+passed while operational acceptance is outstanding. Such a declaration is
+valid, the workload stays blocked and strict mode still needs a qualified
+workload.
+
+A scoped evidence reference records what the declaration cites. The checker
+does not rerun the referenced workload or validate release provenance for
+the operator. The preview exit criteria still require independent checks
+against one release candidate and explicit operational and release approval.
+No profile acquires support by appearing next to a qualified local workload.
+
+Run the mixed-profile, malformed evidence and strict-mode regressions with
+`python -B -m unittest discover -s python/tests -p test_release_scripts.py -k production_certification`.
+The fixture substitutes a ready local row while retaining the declared
+platform limitations. It never changes the checked-in matrix.
+
+### Running the validator
+
+Use the default validation mode to check the current declarations.
 
 ```powershell
 python scripts\check_production_certification_gate.py
