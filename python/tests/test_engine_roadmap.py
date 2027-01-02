@@ -44,6 +44,30 @@ class EngineRoadmapTests(unittest.TestCase):
         self.assertEqual([key for key, _ in table(gates, "Gate")],
                          [f"CG-{n}" for n in range(1, 24)])
 
+    def test_pre_version_optimization_precedes_independent_acceptance(self):
+        plan = (ARCHITECTURE / "phased-execution-plan.md").read_text(encoding="utf-8")
+        current = plan.split("### Current execution\n", 1)[1].split("### Remaining work", 1)[0]
+        order = list(table(current, "Dependency order"))
+        self.assertEqual([row[0].split(".", 1)[0] for row in order],
+                         [str(i) for i in range(1, 8)] + ["Continuous"])
+        self.assertIn("9A", order[0][1])
+        self.assertIn("[8E]", order[3][1])
+        self.assertIn("[9A–9C]", order[4][1])
+        for doc, start, end in (
+            (plan, "### Shared engine optimization before the next version bump",
+             "### Competitive and production acceptance"),
+            (ROADMAP.read_text(encoding="utf-8"), "## 8E Make the shared engine faster",
+             "## 9A Correctness"),
+        ):
+            self.assertEqual(doc.count(start), 1)
+            self.assertLess(doc.index(start), doc.index(end))
+            gate = doc[doc.index(start):doc.index(end)]
+            self.assertIn("P0", gate)
+            self.assertIn("strongest comparable", gate)
+            self.assertIn("shared-computation-2027-01-01/retrials.md)", gate)
+            self.assertIn("9A", gate)
+            self.assertIn("separately authorized", gate)
+
     def test_all_required_categories_have_explicit_candidate_evidence(self):
         declarations = json.loads((DOCS / "release/production-certification-workloads.json")
                                   .read_text(encoding="utf-8"))
