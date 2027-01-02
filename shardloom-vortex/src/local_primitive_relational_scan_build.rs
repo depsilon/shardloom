@@ -1,7 +1,9 @@
 //! Prepare retained build records inside the same range grant as the scan.
 //! Return owned state rather than sending borrowed batches to a second stage.
 
-use super::super::{BuildRetention, add, join_stage::Execution, native_pipeline};
+use super::super::{
+    BuildRetention, add, join_probe::Domains, join_stage::Execution, native_pipeline,
+};
 use super::{ArrayRef, Join, NativeExecutionContext, Node, Operator, Result, ScanBatch, ScanPath};
 use crate::local_primitives::{
     native_relational_index::PositionParts, native_relational_join::BuildRange,
@@ -12,6 +14,7 @@ struct Build {
     keys: Vec<String>,
     retention: BuildRetention,
     filter: Option<ProbeRuntimeFilter>,
+    domains: Option<Domains>,
 }
 
 struct Partial {
@@ -61,7 +64,13 @@ impl Operator for Build {
             return Ok(());
         };
         let rows = held.len() as u64;
-        state.range.push(held, &self.keys, context)?;
+        let held = match &self.domains {
+            Some(domains) => domains.select(held, context)?,
+            None => held,
+        };
+        if !held.is_empty() {
+            state.range.push(held, &self.keys, context)?;
+        }
         if detached {
             // Both are bounded by the range's checked nonempty row count.
             state.detached_batches += 1;
@@ -78,6 +87,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
     join: &mut Join<'_>,
     retention: BuildRetention,
     filter: Option<&ProbeRuntimeFilter>,
+    domains: Option<&Domains>,
 ) -> Result<bool> {
     let context = stage.context;
     let Some(keys) = join.range_keys(&right.fields) else {
@@ -115,6 +125,7 @@ pub(in crate::local_primitives::prepared_relational) fn try_build_records(
         keys: keys.to_vec(),
         retention,
         filter: filter.cloned(),
+        domains: domains.cloned(),
     };
     let mut parts = PositionParts::new(admitted.ranges.task_count(), context)?;
     native_pipeline::record_operator(metrics)?;

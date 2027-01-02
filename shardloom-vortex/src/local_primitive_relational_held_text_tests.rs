@@ -193,6 +193,113 @@ fn held_text_domain_checks_actual_build_before_restricting_its_keys() {
     }
 }
 
+fn dictionary_build(rows: usize, pattern: &[u8]) -> Fixture {
+    use vortex::array::arrays::{DictArray, VarBinViewArray};
+
+    // Distinct codes 0 and 4 both refer to "first". The third code
+    // refers to a NULL label. The last code and the key for "last"
+    // exercise an in-domain value that the residual still has to reject.
+    let codes = PrimitiveArray::from_iter(pattern.iter().copied().cycle().take(rows));
+    let values = VarBinViewArray::from_iter_nullable_str([
+        Some("first"),
+        Some("other"),
+        None,
+        Some("last"),
+        Some("first"),
+        Some("last"),
+    ]);
+    let text = DictArray::try_new(codes.into_array(), values.into_array()).unwrap();
+    let ids = pattern.iter().cycle().take(rows).map(|code| match code {
+        0 | 4 | 5 => 7_i64,
+        3 => 8,
+        _ => 1,
+    });
+    let data = StructArray::from_fields(&[
+        ("n", PrimitiveArray::from_iter(ids.clone()).into_array()),
+        (
+            "other",
+            PrimitiveArray::from_iter(ids.map(|n| n * 10)).into_array(),
+        ),
+        ("text", text.into_array()),
+    ])
+    .unwrap();
+    Fixture::new(data.into_array(), 2048)
+}
+
+#[test]
+fn held_dictionary_domains_narrow_each_build_delivery_and_keep_duplicate_pairs() {
+    let probe = join_validation_file(
+        false,
+        PrimitiveArray::from_iter([20_i64, 21, 22]).into_array(),
+    );
+    // The first pattern keeps half the page. The second keeps two thirds,
+    // so we use the original page and retain the third key in the index.
+    for (pattern, selected, keys) in [
+        (&[0_u8, 1, 2, 3, 4, 5, 1, 2][..], 3072_u64, 2),
+        (&[0_u8, 1, 2, 3, 4, 5][..], 6144_u64, 3),
+    ] {
+        let stored = dictionary_build(6144, pattern);
+        let repeats = 6144 / pattern.len();
+        let prepared = prepare(&[], &guarded_domain_plan(probe.scan(), stored.scan()));
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let token = CancellationToken::default();
+        token.cancel();
+        assert!(prepared.collect_jsonl(&token).is_err());
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let rows = json_rows(&result);
+            assert_eq!(rows.len(), 3 * repeats);
+            #[cfg(not(feature = "native-plan-observation"))]
+            let _ = selected;
+            #[cfg(feature = "native-plan-observation")]
+            {
+                let work: serde_json::Value = serde_json::from_str(
+                    result
+                        .execution
+                        .native_io_certificate
+                        .source_pushdown_report
+                        .proof_basis
+                        .split_ascii_whitespace()
+                        .find_map(|t| t.strip_prefix("native_completed_v1="))
+                        .unwrap(),
+                )
+                .unwrap();
+                let filters = &work["join_filters"];
+                assert_eq!(filters["dictionary_build_inputs"], 6144, "{filters}");
+                assert_eq!(filters["dictionary_build_selected"], selected);
+                assert_eq!(filters["dictionary_build_declined"], 0);
+                assert_eq!(filters["dictionary_build_labels"], 15);
+            }
+            assert!(
+                rows.iter()
+                    .take(2 * repeats)
+                    .all(|r| r["left_n"] == 7 && r["right_text"] == "first")
+            );
+            assert!(
+                rows.iter()
+                    .skip(2 * repeats)
+                    .all(|r| r["left_n"] == 8 && r["right_text"] == "last")
+            );
+            assert_eq!(
+                result
+                    .execution
+                    .native_io_certificate
+                    .join_work
+                    .runtime_filter
+                    .build_keys,
+                keys
+            );
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
 #[test]
 fn held_text_domain_preserves_validation_even_without_probe_matches() {
     let invalid = invalid_middle();

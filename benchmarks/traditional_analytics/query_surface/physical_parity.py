@@ -21,7 +21,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_SCHEMA, no_fallback, validate_computation
-from query_surface.parity_join_rows import DIRECT_CASES, check_contributions, contribution_rows
+from query_surface.parity_join_rows import DIRECT_CASES, check_contributions, check_join_filters, contribution_rows
 from query_surface.reservation_evidence import collect_memory, reservation_controls
 from query_surface.overall_workload.answers import compare, encode
 
@@ -143,12 +143,7 @@ def validate_completed(work, contracts):
     require(probes["pipeline_rows"] <= probes["index_rows"], "lookahead outside index")
     require(work["counts"]["carried_credit"] <= work["counts"]["carried_unavailable"],
             "credit refusal reported on a published key")
-    bindings = work["join_filters"]
-    require(sum(bindings[name] for name in (
-        "unproved_probe", "unproved_build_text", "unproved_build_other"
-    )) <= bindings["considered"], "a join reported multiple first proof failures")
-    require(bindings["after_match"] <= bindings["unproved_build_filter"] <= bindings["considered"],
-            "a restricted output has no missing build filter proof")
+    check_join_filters(work["join_filters"])
     for stage in work["ordinary_stages"]:
         require(stage["input_rows"] or not stage["output_rows"],
                 "an ordinary probe published rows without an input")

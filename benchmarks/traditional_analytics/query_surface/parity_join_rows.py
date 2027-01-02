@@ -8,6 +8,38 @@ from datetime import date
 DIRECT_CASES = frozenset(("q03", "q05", "q09", "q10", "q18"))
 
 
+FILTER_FIELDS = (
+    "considered", "probe", "build", "after_match", "unproved_probe", "unproved_build_text",
+    "unproved_build_other", "unproved_build_filter",
+)
+DICTIONARY_FIELDS = (
+    "dictionary_build_inputs", "dictionary_build_selected", "dictionary_build_labels",
+    "dictionary_build_declined",
+)
+
+
+def check_join_filters(bindings, *, legacy=False):
+    """5D predates the dictionary counters. Never fill absent observations with zeros."""
+    required = FILTER_FIELDS if legacy else FILTER_FIELDS + DICTIONARY_FIELDS
+    if not isinstance(bindings, dict) or bindings.keys() != set(required):
+        raise ValueError("incomplete or unexpected join filter counters")
+    if any(type(n) is not int or not 0 <= n < 2**64 for n in bindings.values()):
+        raise ValueError("invalid join filter population")
+    if sum(bindings[name] for name in (
+        "unproved_probe", "unproved_build_text", "unproved_build_other"
+    )) > bindings["considered"]:
+        raise ValueError("a join reported multiple first proof failures")
+    if not bindings["after_match"] <= bindings["unproved_build_filter"] <= bindings["considered"]:
+        raise ValueError("a restricted output has no missing build filter proof")
+    if legacy:
+        return
+    rows, kept, labels, declined = (bindings[name] for name in DICTIONARY_FIELDS)
+    # Each delivered row can reference at most one label in each of four
+    # inferred domains. Weak selections keep the original page intact.
+    if kept > rows or labels > 4 * rows or ((rows or declined) and not bindings["unproved_build_filter"]):
+        raise ValueError("inconsistent dictionary build coverage")
+
+
 def check_contributions(kind, name, work, expected):
     """Require complete lending with no parallel assembled-join consumer."""
     label = f"{kind} {name}"

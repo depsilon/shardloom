@@ -15,7 +15,7 @@ sys.path[:0] = [str(HERE.parents[2] / "scripts"), str(HERE.parent)]
 
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_FIELDS, COMPUTATION_SCHEMA, validate_computation
-from query_surface.parity_join_rows import DIRECT_CASES, check_contributions
+from query_surface.parity_join_rows import DIRECT_CASES, check_contributions, check_join_filters
 from query_surface.reservation_evidence import EXCLUSIONS, MEMORY_SCHEMA
 
 
@@ -200,6 +200,7 @@ def collect(files, ordinary):
                 if r["computation_schema"] != COMPUTATION_SCHEMA:
                     raise ValueError("unexpected computation schema")
                 completed = r["completed"]
+                check_join_filters(completed["join_filters"])
                 c = completed["computation"]
                 validate_computation(c, route["output_rows"], route["relational_output_batches"])
                 dimensions, scan = scan_fields(provider, cohort, case, r)

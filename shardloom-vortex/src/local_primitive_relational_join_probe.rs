@@ -11,6 +11,10 @@ use super::{
 use crate::relational_query::{VortexRelationalJoinKind as Kind, VortexRelationalSide as Side};
 use vortex::array::dtype::{DType, PType};
 
+#[path = "local_primitive_relational_join_build_domains.rs"]
+mod build_domains;
+pub(super) use build_domains::Domains;
+
 pub(super) struct ProbeValidation<'a> {
     prepared: &'a PreparedVortexRelational,
     fact: &'a Node,
@@ -91,6 +95,7 @@ fn file_proof(
     dtype: &DType,
 ) -> Option<FileProof> {
     let proof = match dtype {
+        DType::Utf8(_) => FileProof::SelectedText,
         DType::Primitive(PType::F32 | PType::F64, _) => FileProof::Finite,
         DType::Decimal(..) => FileProof::Precision,
         _ => return None,
@@ -111,10 +116,16 @@ fn file_proof(
         return None;
     }
     let file = prepared.sources.get(*index)?.file();
+    if let FileProof::SelectedText = proof {
+        return (file.dtype().as_struct_fields_opt()?.field(name).as_ref() == Some(dtype)
+            && super::bind::selected_text_proved(plan, name))
+        .then_some(proof);
+    }
     provider::validated_payload(file, name, dtype).then_some(proof)
 }
 
 enum FileProof {
+    SelectedText,
     Finite,
     Precision,
 }
@@ -195,6 +206,7 @@ pub(super) struct Filters {
     pub(super) after_match: Option<ProbeRuntimeFilter>,
     deferred: Option<ProbeRuntimeFilter>,
     check_text: bool,
+    pub(super) domains: Option<Domains>,
     #[cfg(feature = "native-plan-observation")]
     pub(super) bindings: crate::native_physical_observation::JoinFilters,
 }
@@ -225,6 +237,9 @@ impl Filters {
         array: super::ArrayRef,
         context: &super::NativeExecutionContext<'_>,
     ) -> super::Result<super::ArrayRef> {
+        if let Some(domains) = &self.domains {
+            return domains.select(array, context);
+        }
         if self.check_text {
             for (name, dtype) in fields {
                 if !matches!(dtype, DType::Utf8(_)) {
@@ -249,7 +264,7 @@ impl Filters {
     }
 }
 
-fn small_text_build(prepared: &PreparedVortexRelational, right: &Node) -> bool {
+fn held_text_build(right: &Node) -> bool {
     matches!(
         right.semantic_kind(),
         NodeKind::Scan {
@@ -262,12 +277,9 @@ fn small_text_build(prepared: &PreparedVortexRelational, right: &Node) -> bool {
             && plan.residual_predicate.is_none()
             && plan.embedded_derived_column_rewrites.is_empty()
     ) && right
-        .upper_rows(&prepared.sources)
-        .is_some_and(|rows| rows <= super::BATCH_ROWS as u64)
-        && right
-            .fields
-            .iter()
-            .all(|(_, dtype)| safe_storage(dtype) || matches!(dtype, DType::Utf8(_)))
+        .fields
+        .iter()
+        .all(|(_, dtype)| safe_storage(dtype) || matches!(dtype, DType::Utf8(_)))
         && right
             .fields
             .iter()
@@ -296,9 +308,12 @@ pub(super) fn input_filters(
         return Filters::default();
     }
     let mut proof = ProbeValidation::new(prepared, left, fact_probe_filter_target(left), metrics);
-    let small = spec.kind == Kind::Inner
-        && !spec.right_keys.is_empty()
-        && small_text_build(prepared, right);
+    let held_text =
+        spec.kind == Kind::Inner && !spec.right_keys.is_empty() && held_text_build(right);
+    let small = held_text
+        && right
+            .upper_rows(&prepared.sources)
+            .is_some_and(|rows| rows <= super::BATCH_ROWS as u64);
     let mut filters = Filters::default();
     // Hidden keys and validation-only fields still belong to this join.
     let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
@@ -321,6 +336,10 @@ pub(super) fn input_filters(
                 }),
         });
     let mut can_build = None;
+    let probe_checked = || {
+        validated_input(prepared, left, true)
+            || proof.typed_fact && left.fields.iter().all(|(_, dtype)| intake_validated(dtype))
+    };
     for filter in downstream
         .iter()
         .chain(spec.domains.as_deref().unwrap_or_default())
@@ -332,12 +351,9 @@ pub(super) fn input_filters(
             && filter.selective_for_build()
             && let Some(mapped) = remap(filter, spec, Side::Right)
         {
-            if *can_build.get_or_insert_with(|| {
-                validated_input(prepared, right, false)
-                    && (validated_input(prepared, left, true)
-                        || proof.typed_fact
-                            && left.fields.iter().all(|(_, dtype)| intake_validated(dtype)))
-            }) {
+            if *can_build
+                .get_or_insert_with(|| validated_input(prepared, right, false) && probe_checked())
+            {
                 filters.build.push(mapped);
             } else if small
                 && can_probe
@@ -352,6 +368,13 @@ pub(super) fn input_filters(
                 filters.after_match = Some(mapped);
             }
         }
+    }
+    // A bound disjunction can also be proved by the actual encoded
+    // build while visiting its codes. Never publish probe restrictions
+    // on the assumption that a later batch will have this representation.
+    if held_text && !small && can_build == Some(false) && spec.domains.is_some() && probe_checked()
+    {
+        filters.domains = Domains::bind(spec, right);
     }
     #[cfg(feature = "native-plan-observation")]
     {

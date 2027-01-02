@@ -218,6 +218,10 @@ counters!(JoinFilters {
     unproved_build_text,
     unproved_build_other,
     unproved_build_filter,
+    dictionary_build_inputs,
+    dictionary_build_selected,
+    dictionary_build_labels,
+    dictionary_build_declined,
 });
 
 // Count only rows entering and leaving the ordinary sealed probe. Index

@@ -113,7 +113,7 @@ impl Execution<'_, '_, '_> {
         input: JoinBuildInput,
         right: &Node,
         join: &mut Join<'_>,
-        build_filters: &[ProbeRuntimeFilter],
+        filters: &join_probe::Filters,
         retained: Option<&ProbeRuntimeFilter>,
     ) -> Result<bool> {
         #[cfg(test)]
@@ -126,14 +126,20 @@ impl Execution<'_, '_, '_> {
         // Resolve only proven source restrictions, exactly as Input::resolve
         // does for a serial build. A later predicate or a hidden-column
         // validation callback still owns its original position.
-        let Some(chain) = source_path::ScanPath::build(self.prepared, right, build_filters) else {
+        let Some(chain) = source_path::ScanPath::build(self.prepared, right, &filters.build) else {
             return Ok(false);
         };
         match input {
             JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, &chain, join),
-            JoinBuildInput::Retain(retention) => {
-                scan_parallel::try_build_records(self, &chain, right, join, retention, retained)
-            }
+            JoinBuildInput::Retain(retention) => scan_parallel::try_build_records(
+                self,
+                &chain,
+                right,
+                join,
+                retention,
+                retained,
+                filters.domains.as_ref(),
+            ),
         }
     }
 
@@ -381,14 +387,14 @@ impl Execution<'_, '_, '_> {
         } = build;
         let (domain, retained) = super::group_domain::Restriction::for_build(restriction);
         context.check_cancelled()?;
-        let probes = std::mem::take(&mut filters.build);
         if deferred.is_none()
             && domain.is_none()
             && !filters.requires_build_callback()
-            && self.try_parallel_build(build_input, right, join, &probes, retained)?
+            && self.try_parallel_build(build_input, right, join, filters, retained)?
         {
             return Ok(());
         }
+        let probes = std::mem::take(&mut filters.build);
         let mut input = source_path::Input::resolve(prepared, right, &probes, false);
         // A grouped consumer receives evidence before reduction. A
         // neighbouring join uses it only on checked build batches below.

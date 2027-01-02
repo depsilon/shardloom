@@ -31,6 +31,7 @@ mod filtered_set;
 mod grouping;
 #[path = "local_primitive_relational_held_demand.rs"]
 mod held_demand;
+pub(super) use held_demand::selected_text_proved;
 #[path = "local_primitive_relational_join_demand.rs"]
 mod join_demand;
 #[path = "local_primitive_relational_join_order.rs"]

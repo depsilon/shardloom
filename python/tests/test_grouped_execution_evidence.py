@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analytics")]
 
 from query_surface.evidence import validate_computation
-from query_surface.parity_join_rows import DIRECT_CASES, check_contributions
+from query_surface.parity_join_rows import (
+    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, check_contributions, check_join_filters,
+)
 from query_surface.physical_archive import (
     BINDINGS, COHORTS, DEMAND, GROUPS, MEMORY, NATIVE_READS, PROVIDERS, ROUTING, WORK,
     counts, load, reservation_counts, scan_fields, session_name,
@@ -77,6 +79,30 @@ def archive(stage):
 
 
 class ArchiveAdmissionTests(unittest.TestCase):
+    def test_dictionary_observations_require_complete_scope_and_real_counts(self):
+        old = dict.fromkeys(FILTER_FIELDS, 0)
+        old.update(considered=1, unproved_build_filter=1, unproved_build_text=1)
+        check_join_filters(old, legacy=True)
+        valid = old | dict(zip(DICTIONARY_FIELDS, (8, 4, 3, 0), strict=True))
+        check_join_filters(valid)
+        check_join_filters(valid | {"dictionary_build_selected": 8})
+        check_join_filters(dict.fromkeys(valid, 0))
+        for bad in (old, valid | {"other": 0}, valid | {"unproved_probe": 1},
+                    valid | {"unproved_build_filter": 0}, valid | {"dictionary_build_selected": 9},
+                    valid | {"dictionary_build_labels": 33}, valid | {"after_match": 2}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_join_filters(bad)
+        for field in valid:
+            partial = valid.copy()
+            del partial[field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check_join_filters(partial)
+            for n in (True, None, -1, 2**64, "0"):
+                with self.subTest(field=field, value=n), self.assertRaises(ValueError):
+                    check_join_filters(valid | {field: n})
+        with self.assertRaises(ValueError):
+            check_join_filters(valid, legacy=True)
+
     def test_complete_positive_contribution_oracle_is_mandatory(self):
         path = Mock(spec=Path)
         control = dict.fromkeys(DIRECT_CASES, 1)
