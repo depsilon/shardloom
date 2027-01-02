@@ -19,9 +19,9 @@ they should have the same execution opportunities. A stronger physical proof
 can legitimately avoid work. Preserve exact metadata, pruning, encoded
 reduction, borrowing, selected access and direct joined aggregation.
 
-Use existing input adapters unchanged. Individual readers, decoder and
-third-party dependency changes, storage encodings, writer implementations
-and writer follow-ups are outside this series. Include shared planning, result construction, ownership and delivery.
+Keep input adapters, readers, codecs, dependencies, storage encodings
+and writers unchanged in Series 5. Include shared planning, result
+construction, ownership and delivery.
 Leave adapter-specific publication code unchanged. Keep the existing public workflows,
 reading, validation, delivery and publication contracts. Use the installed
 bindings to verify execution when needed.
@@ -32,7 +32,7 @@ persistence target. Extend the existing prepared owners and typed kernels
 after checking pinned Vortex operations. Keep FileKernel, Chrysalis,
 PulseWeave, the existing compute pool, capillary work units, adaptive sizing
 and [live ownership under RFC 0044](../rfcs/0044-resident-runtime-resource-ownership.md).
-Do not add an engine, scheduler, global cache, common decoded intermediate,
+Do not add an engine, scheduler, global cache, mandatory value expansion,
 extra input pass or workload-specific dispatch.
 
 Preserve source generation, effects, single consumption, required validation,
@@ -637,6 +637,13 @@ repeated arithmetic. Reconcile Q17 and Q19 intermediate ownership with Q18
 reuse and the grouping controls.
 
 ## 6 Acceptance and verification
+
+In 5H, apply the [format responsibility review](engine-to-production-roadmap-2027-01-01.md#shared-decisions-and-format-responsibilities)
+to every remaining format-specific implementation. Record what is physically
+required, which kernels other representations can reuse, which policies
+belong to the shared engine and which old paths still need replacement
+proof. Compare actual bytes and validation work independently of rows
+returned. Carry the inventory into 7C and schedule adapter changes separately.
 
 Correctness is mandatory throughout. Verify schema, values, ordering,
 duplicates, NULL handling, arithmetic, validation, deterministic errors,

@@ -45,7 +45,7 @@ Only execution evidence establishes which consumers benefit.
 | 1 | **Item 20 · Review baseline.** [Public boundaries](../release/public-status-matrix.md) | Tie each rating to a dated workload and evidence. Keep subjective scores separate from shipped capabilities. |
 | 2 | **5A–5B · Retained work.** [Typed controls](../benchmarks/evidence/shared-computation-2027-01-01/typed.md) | Carry ordered grouping, weighted dictionaries, decimal blocks and source ownership into changed paths with an ineligible control. |
 | 3 | **9B · Loss distribution.** [Saved comparisons](../../python/tests/test_engine_roadmap.py) | Recompute losses and recoveries separately on the 109 comparable answers. Preserve ordinary and TPC-H tails, excluded cases and the 111-query decision. |
-| 4 | **Series 4 · Unified execution.** [Provider binding](../../python/tests/test_native_shared_provider_binding.py) | Trace equivalent public requests to the same admitted physical decision. Verify native output, resource ownership and explicit refusal. |
+| 4 | **Series 4 · Unified execution.** [Provider binding](../../python/tests/test_native_shared_provider_binding.py) | Trace equivalent requests through [shared decisions and format responsibilities](#shared-decisions-and-format-responsibilities). Verify native output, ownership and explicit refusal. |
 | 5 | **5C–5H · Historical inheritance.** [Mechanism inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) | Record original decision, shared owner, physical eligibility, activation, decline, correctness, pressure and displaced work per mechanism. |
 | 6 | **5C → 5H · Arithmetic.** [Expression reuse](../../shardloom-vortex/src/local_primitives/native_relational_expression_reuse.rs) | Check conditional demand, ordered errors, decimal width and last use across projections and aggregates on Q01, Q06, Q12, Q14 and independent expressions. |
 | 7 | **5D → 5H · Grouping.** [Typed updates](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_typed_updates.rs) | Vary order, cardinality, overlap, grants and dictionary generations. Compare exact unions, remaps and independent measure state against one worker. |
@@ -64,7 +64,7 @@ Only execution evidence establishes which consumers benefit.
 | 20 | **8C · Concurrency.** [Resident sessions](../../shardloom-vortex/src/resident_concurrent_serving_tests.rs) | Test retained results, queue cancellation, deadlines, shutdown and isolation. Reserve equal-resource 1×4, 2×2 and 4×1 comparisons for authorized measurement. |
 | 21 | **8D · Durable output.** [Local publication](../../shardloom-vortex/src/local_primitive_output_publication.rs) | Inject failures around each destination. Verify uncertain outcomes, owned cleanup, source generation, independent readback and restart. |
 | 22 | **9A continuous · Differential testing.** [Case generation](../../benchmarks/traditional_analytics/query_surface/corpus.py) | Record seeds, expected complete values or first errors, proof of the path and a minimized failure. Vary surface, representation, partitioning, grants and spill. |
-| 23 | **7C and every change · Simplification.** [Provider binding](../../shardloom-vortex/src/local_primitive_relational_provider_plan.rs) | Name the decision being replaced. Retire repeated orchestration only with replacement coverage and preserved specialist controls. |
+| 23 | **7C and every change · Simplification.** [Provider binding](../../shardloom-vortex/src/local_primitive_relational_provider_plan.rs) | Apply the [5H and 7C review](#review-in-5h-and-7c). Require replacement coverage and preserve specialized advantages. |
 | 24 | **7C and every change · Maintainability.** [CI coverage](../release/ci-gate-matrix.md) | Keep contract tests for operator invariants, schema versions, supported builds and deprecation. Check targeted CI against full integration coverage. |
 | 25 | **9B · Retention procedure.** [Protocol](../../benchmarks/traditional_analytics/query_surface/overall_workload/README.md) | Keep G223 as reference, G246 as architectural comparison, original grants and order, SQL through Arrow and all 444 answers. An observation alone changes no verdict. |
 | 26 | **9B · Supplementary goals.** [Scorecard checks](../../python/tests/test_engine_roadmap.py) | Recompute ratios and tails against each comparable cohort. Report unexplained regressions and verify zero external execution independently. |
@@ -108,9 +108,9 @@ consumer, Arrow, a DataFrame or a writer. Vortex remains the native execution
 and highest-fidelity persistence target.
 
 Preserve metadata answers, pruning, supported encoded access and late
-materialization. Keep file adapters, readers, decoders, storage encodings,
+materialization. Keep file adapters, readers, codecs, storage encodings,
 writers and dependencies unchanged in Series 5. Do not add another engine,
-scheduler, forced decoded representation, global result cache, unconditional
+scheduler, forced full expansion, global result cache, unconditional
 fusion or an additional general input pass. Grant increases, extra workers
 and benchmark-specific dispatch cannot substitute for a computational fix.
 
@@ -130,6 +130,73 @@ work counts before and after including displaced work, and applicable public
 entry points. Keep architectural inheritance, computational savings and the
 authorized complete workflow decision separate. No source name, elapsed time
 or query identifier participates in eligibility.
+
+### Shared decisions and format responsibilities
+
+**Share every decision that has the same semantic and physical requirements.**
+Keep the implementation that best fits the available representation.
+A format supplies facts, supported operations and their physical costs. The
+shared planner decides what work is necessary, then admits an implementation
+under the caller's validation, ordering, ownership and resource constraints.
+
+| Boundary | What the engine can share | What the format must establish or perform | Current evidence and next check |
+| --- | --- | --- | --- |
+| Metadata | Represent cardinality, typed extrema and NULL counts with scope, provenance and confidence. Evaluate predicates against those facts. | Parse headers and footers, map physical fields to logical types and verify statistics, units and coverage for this generation. | [Region proofs](../../shardloom-vortex/src/universal_format_io/demanded/statistics.rs) can exclude a region for `amount > 1000` given a trusted upper bound of 800. Test missing, inexact and incompatible statistics. An estimate alone cannot exclude rows. |
+| Pruning and retrieval | Select regions and positions, compare complete and deferred retrieval, price key rereads and directories, reserve memory and choose when to gather payloads. | Locate Vortex segments, Parquet pages and chunks, ORC stripes and streams, or Arrow IPC messages. Report legal access granularity, validation obligations and bytes actually read. | [Ranked admission](../../shardloom-vortex/src/universal_format_io/demanded/ranked_admission.rs) checks the cost before consuming a producer. Compare clustered, scattered and dense winners, uncertain extents and insufficient credit. |
+| Compression and physical values | Reuse the same codec, allocator, cancellation checks and funded scratch where the contracts match. Check bit unpacking, dictionary lookup, run handling, validity bitmaps, numeric conversions, buffer reuse and SIMD kernels. | Verify frame boundaries, bit order, offsets, packing, nested layout, parent validity, dictionary generation, limits and corrupt input. Retain specialized access when it can preserve an encoding or avoid work. | [IPC memory](../../shardloom-vortex/src/universal_format_io/demanded/ipc_memory.rs) and [ORC admission](../../shardloom-vortex/src/universal_format_io/demanded/orc.rs) both use Vortex Zstandard with reserved allocation and cancellation checks. Each owns its workspace. Check malformed frames, allocation refusal and cancellation before sharing further work. |
+| Writing and publication | Share sampling, encoding objectives, dictionary suitability, batching, memory admission and fanout planning for compatible destinations. | Each writer chooses a supported physical representation, serializes its layout, headers and footer, and preserves or reports any metadata loss. Keep publication guarantees per destination. | [Writer decisions](../../shardloom-vortex/src/writer_physical.rs) and [prefix observations](../../shardloom-vortex/src/writer_physical/prefix.rs) already share bounded numeric evidence. Vary chunk boundaries and projection. A prefix cannot stand in for a complete sample. Check independent readback of real files. |
+
+For example, the [ranked retrieval controls](../benchmarks/evidence/physical-parity-2027-01-01/README.md#ranked-retrieval)
+sort 65,536 rows with 64 payload fields. A limit of four after an offset of
+three needs seven winning positions. The [saved observations](../benchmarks/evidence/physical-parity-2027-01-01/ranked.csv)
+count payload rows delivered **before** the offset. All four return the same
+four ordered rows.
+
+| Input | Clustered payload rows | Scattered payload rows | Physical obligation in this control |
+| --- | ---: | ---: | --- |
+| Vortex | 7 | 7 | Gather selected values through the native sort payload path. |
+| Parquet | 7 | 7 | Read the necessary chunks for selected positions. |
+| ORC | 7 | 7 | Pay for the complete projected streams in each winning stripe. |
+| Arrow IPC | 8,192 | 57,344 | Retrieve one or seven whole messages using the current indexed reader. |
+
+Compare winning positions, payload rows, physical bytes, temporary work
+and live owners separately. Equal row counts can hide different read costs.
+A dense request can favor full projection on all four inputs. Verify
+[unfunded stripes and changed generations](../../shardloom-vortex/src/local_primitive_relational_source_demand_orc_ranked_tests.rs)
+and [indexed message boundaries](../../shardloom-vortex/src/local_primitive_relational_source_demand_indexed_tests.rs)
+independently of ranking.
+
+#### Review in 5H and 7C
+
+**5H inventories every remaining format-specific implementation** across
+the supported inputs and destinations. Split mixed responsibilities first.
+For each one, record the caller, decision owner, representation, proof and
+resource requirements, applicable consumers, actual work, positive case,
+deliberate refusal and one of the following actions. Record unresolved
+evidence explicitly in the [inheritance inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md).
+Keep all adapter, codec, file layout and writer changes outside Series 5.
+
+| Classification | 7C action and completion evidence |
+| --- | --- |
+| Physically necessary | Retain the specialized implementation. Name the framing, layout, validation or ownership constraint and show the counterexample that requires it. |
+| Reusable computational kernel | Expose one implementation to all compatible consumers. Prove activation on equivalent representations, including another input where supported. Keep a deliberate incompatible case. |
+| Duplicated optimization decision | Move policy into the shared owner. Compare plans under identical capabilities, then vary one physical fact and explain the changed selection. |
+| Historical execution path | Retire only after its successor covers equivalent results, errors, public entry points, pressure, cancellation and specialized advantages. Record which code and tests replace it. |
+
+Schedule changes inside adapters or writers separately after this review.
+The shared engine continues to own planning, execution, scheduling, memory
+and result delivery. Vortex remains the native persistence target.
+
+**New format check.** Start with the [independent message provider](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests/message_projection.rs)
+as a narrow example of capability admission and recovery. For an additional
+format, list the format-specific code required and demonstrate that its
+proven facts and operations reach the existing planner, predicates,
+arithmetic, joins, aggregation, ordering, parallel execution, memory grants
+and result delivery. Withhold one capability and verify the narrower legal
+route or explicit refusal. Check cancellation, final release and independent
+values. A second join strategy, aggregate engine, scheduler or optimization
+policy required solely by the format is an open architectural gap. A test
+provider alone cannot establish production support.
 
 ## 6 Cost-aware and adaptive planning
 
@@ -175,9 +242,11 @@ for each optimization. Record the evidence where the shared kernel executes.
 | Windows | Check row numbering, ranking, running sums, moving averages, lag, lead, compatible windows, RANGE and ROWS frames with peers, partitions, ordered input, skew, large partitions and constrained grants. Prove reuse of partition boundaries or order and exact incremental frame updates. |
 | Analytical semantics | Cover admitted temporal and interval operations, decimal precision, nested and structured values, application-defined values, statistics, quantiles, conditional aggregates, as-of joins, recursion, grouping sets and set operations. Require a real independent task for added scope. |
 
-**7C.** At every series boundary list duplicate physical decisions, capability
-tests, policy switches, overlapping kernels, metrics, allocations, legacy
-experiments and broad modules. Consolidate orchestration and eligibility.
+**7C.** Apply the [5H classification](#shared-decisions-and-format-responsibilities)
+to each remaining format-specific responsibility. At every series boundary
+list duplicate physical decisions, capability tests, policy switches,
+overlapping kernels, metrics, allocations, legacy experiments and broad
+modules. Consolidate orchestration and eligibility.
 Preserve proven specializations and remove the old path only after equivalent
 positive, negative and pressure coverage. Document invariants, a small testable
 interface, versioned diagnostics and the deprecation procedure. Run targeted

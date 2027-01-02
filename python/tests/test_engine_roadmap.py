@@ -50,12 +50,64 @@ class EngineRoadmapTests(unittest.TestCase):
             with self.subTest(section=number):
                 self.assertTrue(control)
                 self.check_local_references(owner, ROADMAP)
+                if "](" in control:
+                    self.check_local_references(control, ROADMAP)
         plan = (ARCHITECTURE / "phased-execution-plan.md").read_text(encoding="utf-8")
         current = plan.split("### Current execution\n", 1)[1]
         self.assertIn(ROADMAP.name, current.split("### Remaining work", 1)[0])
         gates = current.split("### Competitive Engine Track\n", 1)[1].split("### ", 1)[0]
         self.assertEqual([key for key, _ in table(gates, "Gate")],
                          [f"CG-{n}" for n in range(1, 24)])
+
+    def test_format_review_tracks_ownership_and_the_saved_ranked_payloads(self):
+        roadmap = ROADMAP.read_text(encoding="utf-8")
+        heading = "### Shared decisions and format responsibilities"
+        self.assertEqual(roadmap.count(heading), 1)
+        review = roadmap.split(heading, 1)[1].split("\n## ", 1)[0]
+        self.check_local_references(review, ROADMAP)
+        self.assertEqual([row[0] for row in table(review, "Boundary")], [
+            "Metadata", "Pruning and retrieval", "Compression and physical values",
+            "Writing and publication",
+        ])
+        self.assertEqual([row[0] for row in table(review, "Classification")], [
+            "Physically necessary", "Reusable computational kernel",
+            "Duplicated optimization decision", "Historical execution path",
+        ])
+        link = f"{ROADMAP.name}#shared-decisions-and-format-responsibilities"
+        plan = (ARCHITECTURE / "phased-execution-plan.md").read_text(encoding="utf-8")
+        for start in ("**5H.**", "**7C · P1.**"):
+            item = plan.split(start, 1)[1].split("\n  - **", 1)[0]
+            self.assertIn(link, item)
+        series = ARCHITECTURE / "universal-execution-efficiency-2027-01-01.md"
+        self.assertIn(link, series.read_text(encoding="utf-8"))
+
+        # The earlier Parquet run used whole groups. Compare a single library
+        # across all four inputs and use the Vortex sort payload observation.
+        inputs = {"Parquet": "parquet", "Vortex": "vortex", "ORC": "orc", "Arrow IPC": "ipc"}
+        controls = ["clustered_w64_k4_o3", "scattered_w64_k4_o3"]
+        source = DOCS / "benchmarks/evidence/physical-parity-2027-01-01/ranked.csv"
+        saved = {}
+        with source.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                if row["binding"] != "1cdebf09ac05" or row["control"] not in controls:
+                    continue
+                key = row["provider"], row["control"]
+                self.assertNotIn(key, saved)
+                self.assertEqual(row["output_rows"], "4")
+                if row["provider"] == "vortex":
+                    field = "sort_payload_delivered_rows"
+                else:
+                    self.assertEqual(row["native_source_ranked_rank_rows"], "65536")
+                    self.assertEqual(row["native_source_ranked_selected_rows"], "7")
+                    field = "native_source_ranked_payload_rows"
+                saved[key] = int(row[field])
+        self.assertEqual(len(saved), 8)
+        reported = list(table(review, "Input"))
+        self.assertCountEqual([name for name, *_ in reported], inputs)
+        for name, clustered, scattered, obligation in reported:
+            self.assertTrue(obligation)
+            self.assertEqual([clustered, scattered],
+                             [f"{saved[inputs[name], case]:,}" for case in controls])
 
     def test_pre_version_optimization_precedes_independent_acceptance(self):
         plan = (ARCHITECTURE / "phased-execution-plan.md").read_text(encoding="utf-8")
