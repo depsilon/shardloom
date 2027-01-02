@@ -222,6 +222,13 @@ counters!(JoinFilters {
     dictionary_build_selected,
     dictionary_build_labels,
     dictionary_build_declined,
+    sealed_build_inputs,
+    sealed_build_selected,
+    sealed_probe,
+    sealed_intervals,
+    forwarded_probe,
+    membership_inputs,
+    membership_selected,
 });
 
 // Count only rows entering and leaving the ordinary sealed probe. Index

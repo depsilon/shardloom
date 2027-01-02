@@ -199,6 +199,12 @@ fn remap(filter: &ProbeRuntimeFilter, spec: &Spec, target: Side) -> Option<Probe
     })
 }
 
+// Valid only for this binding and its sealed build.
+struct SealedProbe {
+    remap: bool,
+    used_footer: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Filters {
     pub(super) probe: Vec<ProbeRuntimeFilter>,
@@ -206,6 +212,7 @@ pub(super) struct Filters {
     pub(super) after_match: Option<ProbeRuntimeFilter>,
     deferred: Option<ProbeRuntimeFilter>,
     check_text: bool,
+    sealed_probe: Option<SealedProbe>,
     pub(super) domains: Option<Domains>,
     #[cfg(feature = "native-plan-observation")]
     pub(super) bindings: crate::native_physical_observation::JoinFilters,
@@ -225,6 +232,46 @@ impl Filters {
             Vec::new()
         } else {
             self.probe
+        }
+    }
+
+    /// A completed inner join selection has already checked every build
+    /// value. Rebind only the original downstream restrictions on the left.
+    /// No validation, scan or build work is repeated here.
+    pub(super) fn after_seal(
+        &mut self,
+        join: &super::native_relational_join::Join<'_>,
+        spec: &Spec,
+        downstream: &[ProbeRuntimeFilter],
+        metrics: &Metrics<'_>,
+        own_filters: &mut [ProbeRuntimeFilter],
+    ) {
+        let Some(proof) = &self.sealed_probe else {
+            return;
+        };
+        if !join.checked_output_build() {
+            return;
+        }
+        if proof.remap {
+            self.probe.extend(
+                downstream
+                    .iter()
+                    .chain(spec.domains.as_deref().unwrap_or_default())
+                    .filter_map(|filter| remap(filter, spec, Side::Left)),
+            );
+        }
+        let lent = join.lend_restricted_interval(own_filters);
+        if proof.used_footer && (lent || !self.probe.is_empty()) {
+            metrics.pipeline.finite_join_filter.set(true);
+        }
+        #[cfg(feature = "native-plan-observation")]
+        {
+            self.bindings.sealed_intervals = u64::from(lent);
+            self.bindings.sealed_probe = if proof.remap {
+                self.probe.len() as u64
+            } else {
+                0
+            };
         }
     }
 
@@ -316,9 +363,14 @@ pub(super) fn input_filters(
             .is_some_and(|rows| rows <= super::BATCH_ROWS as u64);
     let mut filters = Filters::default();
     // Hidden keys and validation-only fields still belong to this join.
-    let can_probe = spec.left_keys.iter().all(|name| proof.probe_name(name))
+    let probe_valid = spec.left_keys.iter().all(|name| proof.probe_name(name))
+        && spec
+            .columns
+            .iter()
+            .all(|(side, name)| *side != Side::Left || proof.probe_name(name));
+    let can_probe = probe_valid
         && spec.columns.iter().all(|(side, name)| match side {
-            Side::Left => proof.probe_name(name),
+            Side::Left => true,
             Side::Right => right
                 .fields
                 .iter()
@@ -386,6 +438,12 @@ pub(super) fn input_filters(
         b.probe = filters.probe.len() as u64;
         b.build = filters.build.len() as u64;
         b.after_match = u64::from(filters.after_match.is_some());
+    }
+    if filters.after_match.is_some() && probe_valid {
+        filters.sealed_probe = Some(SealedProbe {
+            remap: !can_probe,
+            used_footer: proof.used_footer,
+        });
     }
     filters.check_text = small && (filters.deferred.is_some() || !filters.probe.is_empty());
     if !filters.probe.is_empty() {

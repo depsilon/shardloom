@@ -3,7 +3,9 @@
 //! discharge validation in that sequence and transfer only possible rows.
 
 use super::super::{
+    native_capacity::{ReservedVec, has_headroom},
     native_payload,
+    native_relational_index::ProbeMembership,
     native_relational_probe_filter::{
         ProbeRuntimeFilter, apply_membership_mask, is_infallible_payload_dtype,
     },
@@ -13,6 +15,9 @@ use super::{
     Side, Table, failed, logical_field_from_native_array,
 };
 
+use std::sync::Arc;
+use vortex::buffer::{BitBuffer, BitBufferMutView};
+
 #[path = "native_relational_join_paired.rs"]
 mod paired;
 
@@ -20,7 +25,7 @@ mod paired;
 /// join may instead own an immutable selection over the same row space.
 pub(super) enum Coverage {
     Matched(RowCoverage),
-    Possible(RowCoverage),
+    Possible(BitBuffer),
     Paired(Box<paired::Keys>),
 }
 
@@ -80,9 +85,21 @@ impl Join<'_> {
                 _ => return Ok(()),
             }
         }
-        let Some(mut possible) = RowCoverage::try_for_domain(self.right.rows(), context)? else {
+        let rows = self.right.rows();
+        let bytes = rows.div_ceil(8);
+        if rows == 0 || !has_headroom(context.memory(), bytes as u64) {
+            return Ok(());
+        }
+        let Some(mut storage) = ReservedVec::try_with_capacity(context.memory(), bytes)? else {
             return Ok(());
         };
+        // A sealed inner build never marks new positions while probing.
+        // Both consumers share this lease, including on parallel lanes.
+        for start in (0..bytes).step_by(8192) {
+            context.check_cancelled()?;
+            storage.values.resize((start + 8192).min(bytes), 0u8);
+        }
+        let mut possible = BitBufferMutView::new(&mut storage.values, rows);
         let mut kept = 0;
         for (start, batch) in self.right.batches() {
             context.check_cancelled()?;
@@ -106,14 +123,57 @@ impl Join<'_> {
                     context.check_cancelled()?;
                 }
                 if mask.value(i) {
-                    possible.insert(start + i);
+                    possible.set(start + i);
                 }
             }
         }
-        if kept <= self.right.rows() / 2 {
-            self.coverage = Some(Coverage::Possible(possible));
+        if kept <= rows / 2 {
+            let (bytes, lease) = storage.into_parts();
+            let owner = crate::owned_buffers::retain_credit(bytes.into(), lease);
+            self.coverage = Some(Coverage::Possible(BitBuffer::new(owner, rows)));
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| {
+                let b = &mut work.join_filters;
+                b.sealed_build_inputs = b.sealed_build_inputs.saturating_add(rows as u64);
+                b.sealed_build_selected = b.sealed_build_selected.saturating_add(kept as u64);
+            })?;
         }
         Ok(())
+    }
+
+    /// Construction of Possible discharges the selected and hidden build
+    /// fields. The caller must separately establish all probe obligations.
+    pub(in crate::local_primitives) fn checked_output_build(&self) -> bool {
+        matches!(self.coverage, Some(Coverage::Possible(_)))
+    }
+
+    /// A complete physical sequence maps each signed key to its *row*
+    /// ordinal. A hashed first occurrence or a run may have duplicates.
+    /// Keep the original bounds, and lend the same immutable selection to
+    /// the probe. The join still checks each candidate and exact match.
+    pub(in crate::local_primitives) fn lend_restricted_interval(
+        &self,
+        filters: &mut [ProbeRuntimeFilter],
+    ) -> bool {
+        let (Some(Coverage::Possible(bits)), Some(range), [filter]) =
+            (&self.coverage, self.index.consecutive(), filters)
+        else {
+            return false;
+        };
+        if filter.probe_columns != self.spec.left_keys
+            || !matches!(
+                filter.membership.as_deref(),
+                Some(ProbeMembership::Ordinals(_))
+            )
+            || bits.len() != self.right.rows()
+        {
+            return false;
+        }
+        filter.membership = Some(Arc::new(ProbeMembership::Covered {
+            range,
+            bits: bits.clone(),
+        }));
+        true
     }
 
     pub(super) fn select_output(
@@ -186,7 +246,7 @@ impl Join<'_> {
             }
             let ordinal = position(build[i])
                 .ok_or_else(|| failed("inner join is missing a build ordinal"))?;
-            if possible.contains(ordinal) {
+            if possible.value(ordinal) {
                 probe[kept] = probe[i];
                 build[kept] = build[i];
                 kept += 1;

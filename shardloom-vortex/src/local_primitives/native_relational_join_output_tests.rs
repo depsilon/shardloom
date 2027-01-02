@@ -389,7 +389,7 @@ fn paired_membership_preserves_nulls_and_hidden_decimal_errors() {
         .unwrap();
 }
 
-fn restriction(context: &NativeExecutionContext<'_>) -> Result<ProbeRuntimeFilter> {
+pub(super) fn restriction(context: &NativeExecutionContext<'_>) -> Result<ProbeRuntimeFilter> {
     let mut downstream = spec(Kind::Inner);
     downstream.left_keys = vec!["id".into()];
     let mut join = Join::new(&downstream, context.memory())?;

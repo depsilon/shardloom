@@ -453,6 +453,14 @@ pub(crate) fn apply_membership_mask(
     let mut selected: Option<ReservedVec<u8>> = None;
     let mut complete = true;
     let mut live = prior.true_count();
+    #[cfg(feature = "native-plan-observation")]
+    let observe = |before: usize, after: usize| {
+        context.observe_physical(|work| {
+            let b = &mut work.join_filters;
+            b.membership_inputs = b.membership_inputs.saturating_add(before as u64);
+            b.membership_selected = b.membership_selected.saturating_add(after as u64);
+        })
+    };
     for filter in filters {
         let Some(membership) = filter.admitted_membership(array.dtype()) else {
             complete = false;
@@ -469,6 +477,8 @@ pub(crate) fn apply_membership_mask(
             complete = false;
             continue;
         };
+        #[cfg(feature = "native-plan-observation")]
+        let before = live;
         #[cfg(all(test, debug_assertions))]
         if matches!(test, ProbeTest::Signed(..)) {
             super::native_relational_observation::record(|counts| {
@@ -488,6 +498,8 @@ pub(crate) fn apply_membership_mask(
             }
             live -= 1;
             if live == 0 {
+                #[cfg(feature = "native-plan-observation")]
+                observe(before, 0)?;
                 return Ok(ProbeSelection::Complete(Mask::new_false(len)));
             }
             if selected.is_none() {
@@ -498,6 +510,8 @@ pub(crate) fn apply_membership_mask(
             };
             BitBufferMutView::new(&mut bits.values, len).unset(row);
         }
+        #[cfg(feature = "native-plan-observation")]
+        observe(before, live)?;
     }
     let mask = if let Some(bits) = selected {
         let (bytes, lease) = bits.into_parts();

@@ -16,11 +16,15 @@ DICTIONARY_FIELDS = (
     "dictionary_build_inputs", "dictionary_build_selected", "dictionary_build_labels",
     "dictionary_build_declined",
 )
+SEALED_FIELDS = (
+    "sealed_build_inputs", "sealed_build_selected", "sealed_probe", "sealed_intervals",
+    "forwarded_probe", "membership_inputs", "membership_selected",
+)
 
 
 def check_join_filters(bindings, *, legacy=False):
-    """5D predates the dictionary counters. Never fill absent observations with zeros."""
-    required = FILTER_FIELDS if legacy else FILTER_FIELDS + DICTIONARY_FIELDS
+    """5D predates the dictionary and sealed build counters. Never fill absent observations with zeros."""
+    required = FILTER_FIELDS if legacy else FILTER_FIELDS + DICTIONARY_FIELDS + SEALED_FIELDS
     if not isinstance(bindings, dict) or bindings.keys() != set(required):
         raise ValueError("incomplete or unexpected join filter counters")
     if any(type(n) is not int or not 0 <= n < 2**64 for n in bindings.values()):
@@ -38,6 +42,18 @@ def check_join_filters(bindings, *, legacy=False):
     # inferred domains. Weak selections keep the original page intact.
     if kept > rows or labels > 4 * rows or ((rows or declined) and not bindings["unproved_build_filter"]):
         raise ValueError("inconsistent dictionary build coverage")
+    inputs, selected, mapped, intervals, forwarded, visited, accepted = (
+        bindings[name] for name in SEALED_FIELDS
+    )
+    # Only selective, validated builds lend their selection. A newly mapped
+    # restriction must reach a probe. Captured inputs can retain prior mappings
+    # without forwarding them. Membership also runs on build-side batches.
+    if (2 * selected > inputs or accepted > visited
+            or intervals > bindings["after_match"]
+            or not mapped <= forwarded <= bindings["probe"] + mapped
+            or (inputs and not bindings["after_match"])
+            or ((intervals or mapped) and not inputs)):
+        raise ValueError("inconsistent sealed join coverage")
 
 
 def check_contributions(kind, name, work, expected):

@@ -15,7 +15,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 
 from query_surface.evidence import validate_computation
 from query_surface.parity_join_rows import (
-    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, check_contributions, check_join_filters,
+    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, SEALED_FIELDS, check_contributions, check_join_filters,
 )
 from query_surface.physical_archive import (
     BINDINGS, COHORTS, DEMAND, GROUPS, MEMORY, NATIVE_READS, PROVIDERS, ROUTING, WORK,
@@ -84,6 +84,7 @@ class ArchiveAdmissionTests(unittest.TestCase):
         old.update(considered=1, unproved_build_filter=1, unproved_build_text=1)
         check_join_filters(old, legacy=True)
         valid = old | dict(zip(DICTIONARY_FIELDS, (8, 4, 3, 0), strict=True))
+        valid.update(dict.fromkeys(SEALED_FIELDS, 0))
         check_join_filters(valid)
         check_join_filters(valid | {"dictionary_build_selected": 8})
         check_join_filters(dict.fromkeys(valid, 0))
@@ -102,6 +103,21 @@ class ArchiveAdmissionTests(unittest.TestCase):
                     check_join_filters(valid | {field: n})
         with self.assertRaises(ValueError):
             check_join_filters(valid, legacy=True)
+
+    def test_sealed_selection_needs_validation_and_a_real_consumer(self):
+        valid = dict.fromkeys(FILTER_FIELDS + DICTIONARY_FIELDS + SEALED_FIELDS, 0)
+        valid.update(considered=1, unproved_build_filter=1, after_match=1,
+                     sealed_build_inputs=8, sealed_build_selected=4, sealed_probe=1,
+                     sealed_intervals=1, forwarded_probe=1, membership_inputs=8,
+                     membership_selected=4)
+        check_join_filters(valid)
+        for change in (
+            dict(sealed_build_selected=5), dict(membership_selected=9), dict(sealed_intervals=2),
+            dict(forwarded_probe=0), dict(forwarded_probe=2), dict(after_match=0, sealed_intervals=0),
+            dict(sealed_build_inputs=0, sealed_build_selected=0),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_join_filters(valid | change)
 
     def test_complete_positive_contribution_oracle_is_mandatory(self):
         path = Mock(spec=Path)
