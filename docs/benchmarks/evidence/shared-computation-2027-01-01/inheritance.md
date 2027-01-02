@@ -2,7 +2,8 @@
 
 [Series 5](../../../architecture/universal-execution-efficiency-2027-01-01.md) ·
 [5A controls](README.md) · [first 5B controls](typed.md) ·
-[execution ledger](../../../architecture/phased-execution-completed-ledger.md)
+[execution ledger](../../../architecture/phased-execution-completed-ledger.md) ·
+[8E review of 31 historical trials](retrials.md)
 
 This is a working inventory. A disposition applies to the stated mechanism
 and domain only. The entries distinguish old decisions from new tests.
