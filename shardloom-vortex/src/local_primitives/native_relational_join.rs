@@ -573,6 +573,10 @@ impl<'a> Join<'a> {
             let Some(value) = key.exact_i64(local)? else {
                 return Ok(None);
             };
+            #[cfg(feature = "native-plan-observation")]
+            crate::native_physical_observation::record_probe(|p| {
+                p.ordinal_lookups = p.ordinal_lookups.saturating_add(1);
+            });
             let found = if let Some(runs) = runs {
                 runs.entry(value).map(|entry| (entry, runs.first(entry)))
             } else {
@@ -615,7 +619,11 @@ impl<'a> Join<'a> {
             && !self.spec.needs_build_columns();
         let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
         let mut written = 0;
-        let mut selection = self.paired_probe(&left.array, context)?;
+        let pair = self.pair_column(&left.array, context)?;
+        let mut selection = self.paired_probe(
+            pair.as_ref()
+                .map(super::native_relational_keys::KeyView::Direct),
+        )?;
         let mut emit = |row, right| {
             if let Some(filter) = &mut selection {
                 if !filter.possible(row, right, context)? {

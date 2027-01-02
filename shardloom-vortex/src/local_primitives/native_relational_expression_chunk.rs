@@ -1046,7 +1046,7 @@ pub(super) fn evaluate_unary_fast(
     child: &Expression,
     input: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-    completed: Option<&[ArrayRef]>,
+    completed: Option<&super::Completed<'_>>,
 ) -> Result<Option<ArrayRef>> {
     let array = child.evaluate_in_scope(input, context, completed)?;
     match op {
@@ -1260,7 +1260,7 @@ pub(super) fn evaluate_compare_fast(
     right: &Expression,
     input: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-    completed: Option<&[ArrayRef]>,
+    completed: Option<&super::Completed<'_>>,
 ) -> Result<Option<ArrayRef>> {
     if !matches!(expression.dtype, DType::Bool(_)) {
         return Ok(None);

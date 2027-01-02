@@ -1,0 +1,170 @@
+{
+  "Arrow IPC": {
+    "after": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 31003888,
+        "2048": 339415830
+      },
+      "max_sampled_owned_rss_bytes": 727334912,
+      "receipt": "4759d8142b5e256d47e20206903a1b194aae75d9c4b8dad7dd8f80b32d8c19d8"
+    },
+    "before": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 32265604,
+        "2048": 339370604
+      },
+      "max_sampled_owned_rss_bytes": 662093824,
+      "receipt": "cdb6ea15f1d7b95d7859b1eb36114b06556e0cd4c8d1df5a78df456045018836"
+    },
+    "checked": 111,
+    "external_engine_invoked": false,
+    "fallback_attempted": false,
+    "generation_sha256": "fbb5193c99e046626610bd8de79f5ac43cf10aae9cb832a4bd0e904d67420f0b",
+    "inputs": {
+      "clustered.ipc": "79d3bbcc91a8a56686bfabc01d288287c34cd81befe7cc394d0cbd4f6c4998c6",
+      "customer.ipc": "b8aa8c6d26518e445b63bf2ff7861704c87fb11a20a1b582c4e3a9ed5eecda9d",
+      "dim100.ipc": "5463894d6d8b9ea66a5e7550fc0ac6be114d03fd7d53dbd253215983f0072a0b",
+      "dim10000.ipc": "be650a4058573e0da7eb1ec4c15f9175265dff272cf0b0988c4317460ca15ec0",
+      "dim100000.ipc": "af6bb6c48ee15950245ea379db2385e5712172e2d5a43f67845bbf67fbbe4303",
+      "dim1000000.ipc": "8b5e094003e27e29b1fce91a0ff840c9c288500feea35d7917e5c4693cdedd54",
+      "fan.ipc": "19a8f3c460467b5ad8f665756b2b92a4e4e624576e70b8b81e6b489c9603e8a9",
+      "lineitem.ipc": "48b3ef68f27567b49ff2255889a0d7af7b8074ab5276851dc42603d70a86e934",
+      "nation.ipc": "bcb042eecd49abc52809f99ea86405d0e52453fbd9feca889eade10e55ed5944",
+      "orders.ipc": "cc7bc3d8db6e792ea656b7225f5c13d013590ef29635cfc46e0757b89edb8c8d",
+      "part.ipc": "1fb95243e48175de27a1531454c9f777966e88e0779ad59756933e030189f9f0",
+      "partsupp.ipc": "17f6aa9e7650f938cefe837a1a97da2b843ba297b214bc52196179d39e515d08",
+      "region.ipc": "1fe9d516c4b35ef7cc53e5008f56eae4ca7a290d1c91c913f8d7c3ce958302f1",
+      "skew.ipc": "c503ca78853091c8745ade524d36b3661342f6ac3c4c40b4a366b4b2acc60467",
+      "supplier.ipc": "e02e71c67ef83178472a94f9bcac9bbc10af8580817e3a5b0451030af0db3e55",
+      "uniform.ipc": "76f5da8d1d22b4c473388b2a899b3b115c428f96df023a7113daa550f8af5dd3",
+      "wide.ipc": "2135284e98ef927607e58b36ce8c86a96ffb31775af7732510b03ff1701d90f7"
+    },
+    "ordered_output_sha256": "ac897d5adf4a4fc774c640b3186ca56a49061e6b33b9fe3273d8c052d043a2cf"
+  },
+  "Direct Vortex": {
+    "after": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 16496021,
+        "2048": 205799650
+      },
+      "max_sampled_owned_rss_bytes": 855048192,
+      "receipt": "8f1179154630e5bd77d91f5e810fadd5e87e20e741765ceee409e6cc1d20f379"
+    },
+    "before": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 16578207,
+        "2048": 205696114
+      },
+      "max_sampled_owned_rss_bytes": 831832064,
+      "receipt": "21feae126f89623a396846f2843bfde0ff0d364d567fd561c1cad4ac32467feb"
+    },
+    "checked": 111,
+    "external_engine_invoked": false,
+    "fallback_attempted": false,
+    "generation_sha256": "1728d77f4409ac0c64b4d91322c8162e94ec92a42a970acc80d641c87ce46098",
+    "inputs": {
+      "clustered.vortex": "4900f030357decd8298b3a9579b867a88788e55632265c3cd48a3e872199cbeb",
+      "customer.vortex": "eafa7a6da33fff8d1b6db1ca637a2c485bcdc44d8d93e5e7531514563e6a4e88",
+      "dim100.vortex": "3870f78f6f71723d66abf1886c718112f3c7c5b7dd271d422b9100b5891cb1ed",
+      "dim10000.vortex": "f0776fbd66259534f1fe046213bb532e471f8d1a2956dc2108826815d4494a72",
+      "dim100000.vortex": "e1771cde64a7126daf329481f0adf774f2a38319e007e562e70c23bd8e1268ee",
+      "dim1000000.vortex": "200bbf304c4ce433bb8bf0d09b965a7e67065e8b00ae9892396770a9a39a4e94",
+      "fan.vortex": "70ed8dd95e601c3ce2137a18d1e7d49776463f7a712d96b489098c67c5402025",
+      "lineitem.vortex": "d126737beb5e388ad32d93ef65bb8939418265ae71f35b7b505ced2af8c30af4",
+      "nation.vortex": "f77a7e761baf172c1a70b18ef45c36a800c09e130033c3e27812cb0052077675",
+      "orders.vortex": "824ebcde7cee7665cf86f0328807434ae29935a0e2c06f59262b81d180c6e089",
+      "part.vortex": "62966e76da0155b5c793dcfeb300b4232832ab045da4b0ebb5105e907276b417",
+      "partsupp.vortex": "17f473986e27dd21540cb493ef8367ec14bcacb1593d4fa0617065d2b172965a",
+      "region.vortex": "195271626bbe01ad8bf1d96527898d0dc892e353cce9c08b21472e2f3513579c",
+      "skew.vortex": "3e48fd94f695509b61240b9d92483c1d41a8b129585ff9fbfe0e1eeb58dd2d4a",
+      "supplier.vortex": "cd67d5bd95c775f15ac2c88490b43bc8c576ecdbf6b458d26d79205ce54d16ce",
+      "uniform.vortex": "688057168ab19ae57431ef122fecfc911fd7db41d1f4304c3297aee20e83ceef",
+      "wide.vortex": "2643c7a9deba1091f22b509aa0105c93974eab1f26ed09191e2898efbe11e35f"
+    },
+    "ordered_output_sha256": "ac897d5adf4a4fc774c640b3186ca56a49061e6b33b9fe3273d8c052d043a2cf"
+  },
+  "ORC": {
+    "after": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 33919537,
+        "2048": 347834547
+      },
+      "max_sampled_owned_rss_bytes": 700841984,
+      "receipt": "17036fdce2652cfc8d98ca4a92eb6ab609d76892100ec3af210f1baca16da709"
+    },
+    "before": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 34210345,
+        "2048": 348320171
+      },
+      "max_sampled_owned_rss_bytes": 689963008,
+      "receipt": "df565d5ebb76e8fcfd6a400c1a3aeacfb208ebc78b29a137f5538f926e7304f0"
+    },
+    "checked": 111,
+    "external_engine_invoked": false,
+    "fallback_attempted": false,
+    "generation_sha256": "041d05fbf3a33530db93186849ad39f9c4329c8e8860497c9b975378dcf9690c",
+    "inputs": {
+      "clustered.orc": "3c065d95343d59115247227e22b47a9bc8634f806375d5f33387332f74720c1b",
+      "customer.orc": "fa5d2ec5887ca7cf5f15d6e024256287ad7383d47b8bd0165ee770e9376b5290",
+      "dim100.orc": "fa464c2578d5e6d3e248c2d8f9ff1295f5a6dc4d2f4b11fff96576c38abea083",
+      "dim10000.orc": "3bea75c7dcc4899ed7acfb4254f2fba8aa621e8f0860ca7b7aa8b966d5ca9055",
+      "dim100000.orc": "f79e7da4cf46cafb6cec15e16231f7184d67404a6d35a966e3cc0d872071d383",
+      "dim1000000.orc": "2654ec4981c825b5ae01db1f9cea4938f74cd05a78b62e63e384171934ace044",
+      "fan.orc": "fd39e28140acfeb7cbc523fb2f61303d1affe6908987ef3de64064c2c5db1a69",
+      "lineitem.orc": "2b244ddfe31cfd80d4ba0c33e7f59aff195db9f536dfe4008e13a73984694e19",
+      "nation.orc": "3b5c175d74c32ccb97575cba3e8762de49c65c4a8e542ea844f23048362d839f",
+      "orders.orc": "aa2f3de0a98d1ef6647daa580f0fe099d3065e17d98db1c2930d0e7d10995b96",
+      "part.orc": "ecd1de67a00b68056753487cbb06d8a43086045d801c0319f260ed0dd5ade375",
+      "partsupp.orc": "ce154096609b01971e8e47c8f1dd49dcc93c7ac279dbe48b7247a6ae986173f8",
+      "region.orc": "a4e34d19e0c90c9c1174d5dfe47280dc7ce161cdc714958a26709f2b9dd3cfc3",
+      "skew.orc": "afe08f46fa7eaf6b86aa4075de40a53a8a905fa9e1e95a61d03f7271f2cd3ce1",
+      "supplier.orc": "c825cbb6aa64e12748a6f0d0c666a8234cb92397da4d20c80b6940c1e2280b2b",
+      "uniform.orc": "bcab4c54ad7fc60df462fff1a7b5d5d37c2b51673a1c414d6cd061257a2072cb",
+      "wide.orc": "910d5668a27a9039988941dcc5253783632a8da5f690c7e3db928c6c48559344"
+    },
+    "ordered_output_sha256": "ac897d5adf4a4fc774c640b3186ca56a49061e6b33b9fe3273d8c052d043a2cf"
+  },
+  "Parquet": {
+    "after": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 121614403,
+        "2048": 377879565
+      },
+      "max_sampled_owned_rss_bytes": 750583808,
+      "receipt": "8c3de3ab1bbe7e1c3d18063fef4c098b40805ddc0ed6690aa33bc699349cee06"
+    },
+    "before": {
+      "max_native_reserved_bytes_by_mib": {
+        "256": 58961986,
+        "2048": 372905811
+      },
+      "max_sampled_owned_rss_bytes": 698302464,
+      "receipt": "479a3ce2e35599228f6f13c6eb2faf2ee0f31cd53274e81a222776c0353a3121"
+    },
+    "checked": 111,
+    "external_engine_invoked": false,
+    "fallback_attempted": false,
+    "generation_sha256": "a363aa1d5ee69aa017e51564a33f011d8450856099175f0c526d96d08210ecde",
+    "inputs": {
+      "clustered.parquet": "250aa856dc1941dac2fcce6af9922b4271a2025e9cd85bc48b90574871a212f8",
+      "customer.parquet": "8408c4073cbec348178c76c300459ff6216b4f4ecca371f05966dafc53adb9d9",
+      "dim100.parquet": "f25619449cceaa32ba4da00d6e39f4d683cacc182017eb2333ba2c86a3d31cf9",
+      "dim10000.parquet": "b2d95c493d634190bb17143202a2bebc7f2b47f08c72fc7545fdc8935acb3d7f",
+      "dim100000.parquet": "ded26a9ce314f41a3f0a15190f18197911c536a56c9b5ee3000139fd97f465b9",
+      "dim1000000.parquet": "f20652a8f1cf690e3d20c3dca165fb29d281d9e5903d54ce63e80654d5aeaea8",
+      "fan.parquet": "94e7368234f14fe4e32dfc592f45f28d78ddd1dafca01d8ceacbd72555c46803",
+      "lineitem.parquet": "efb601c814ff9497eae016d60a338f8a87d9513809e4688af03aa8d7bb684c07",
+      "nation.parquet": "91879e3dab1866b8396c6e863317bb63da7d26c65036e26c840ab4fd6a826ac6",
+      "orders.parquet": "3d648739ec74b4fa89e5deea4143c288392858f8aa280d4b53e7fa80c5b44b15",
+      "part.parquet": "bdc00ff02288fe23a8fbec20af51098e1bb745fc89a0a9b5df73adabbf5dbfd6",
+      "partsupp.parquet": "789c4f8b786252d6ca990fbff361a3ead13ffccda0b718372cd560bbee629851",
+      "region.parquet": "aa60e5576ee6ff2ec7501769f6653306121437d1c4950c5ed28b4f3f62af1a16",
+      "skew.parquet": "1650a2db0ea82e616e5d16d2cd936eaf4be1361a7b10ed35cc0e02d0daf36394",
+      "supplier.parquet": "ff386b5547cb211223be6995d6446e532d20f33ceea01007ad16c3055a9009ed",
+      "uniform.parquet": "54a038605997a65d2230c0b5b2f25bc9fbaf0d061ae940d30b4eff05d7f4248b",
+      "wide.parquet": "ab51cc5d5f21359c5a813cd4e7fc6e79d5fc1f31846ea180d273e79b71fe68a2"
+    },
+    "ordered_output_sha256": "ac897d5adf4a4fc774c640b3186ca56a49061e6b33b9fe3273d8c052d043a2cf"
+  }
+}

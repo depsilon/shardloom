@@ -87,7 +87,7 @@ pub(super) fn evaluate(
     expression: &Expression,
     input: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-    completed: Option<&[ArrayRef]>,
+    completed: Option<&super::Completed<'_>>,
 ) -> Result<Option<ArrayRef>> {
     if completed.is_some() && expression.has_descendant_reuse() {
         return Ok(None);

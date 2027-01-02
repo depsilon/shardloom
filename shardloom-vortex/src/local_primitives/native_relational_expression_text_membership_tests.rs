@@ -1,5 +1,6 @@
 //! Compare the folded equality set with individual, ordered comparisons.
 use super::*;
+use crate::local_primitives::native_relational_expression::Completed;
 use crate::{local_primitives::result_batch, resident_session::ResidentVortexSession};
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
@@ -164,7 +165,15 @@ fn membership_declines_different_inputs_partial_reuse_and_unbounded_programs() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            assert!(evaluate(&or(a(), reused), &data(), context, Some(&[]))?.is_none());
+            assert!(
+                evaluate(
+                    &or(a(), reused),
+                    &data(),
+                    context,
+                    Some(&Completed::Dense(&[]))
+                )?
+                .is_none()
+            );
             Ok(())
         })
         .unwrap();

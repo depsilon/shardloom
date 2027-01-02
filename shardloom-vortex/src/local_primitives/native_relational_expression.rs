@@ -3,7 +3,7 @@
 use super::{
     native_capacity::ReservedVec,
     native_relational_batch::{failed, index_array, take_indices},
-    native_relational_keys::{Cell, KeyColumn},
+    native_relational_keys::{Cell, KeyColumn, KeyView},
     result_batch::{self, Value},
     vortex_error,
 };
@@ -67,6 +67,29 @@ const _: () = assert!(
         <= PREPARATION_BYTES
 );
 
+/// Completed values can cover the whole projection or just the ordered
+/// subset owned by a matched page. Every lookup uses the original bound
+/// index and only the prefix already evaluated for this exact row set.
+pub(super) enum Completed<'a> {
+    Dense(&'a [ArrayRef]),
+    Matched {
+        outputs: &'a [(usize, String)],
+        values: &'a [ArrayRef],
+    },
+}
+
+impl Completed<'_> {
+    fn get(&self, index: usize) -> Option<&ArrayRef> {
+        match self {
+            Self::Dense(values) => values.get(index),
+            Self::Matched { outputs, values } => {
+                let slot = outputs.binary_search_by_key(&index, |(at, _)| *at).ok()?;
+                values.get(slot)
+            }
+        }
+    }
+}
+
 pub(super) struct Expression {
     pub(super) dtype: DType,
     pub(super) kind: Kind,
@@ -105,6 +128,24 @@ pub(super) enum Kind {
 }
 
 impl Expression {
+    /// Normalized operands for consumers that require a bare physical
+    /// column and a same-domain literal. Keep casts and the bound tree intact.
+    pub(super) fn column_comparison(&self) -> Option<(&str, &DType, ComparisonOp, &Scalar)> {
+        let Kind::Compare(left, op, right) = &self.kind else {
+            return None;
+        };
+        if left.dtype.as_nonnullable() != right.dtype.as_nonnullable() {
+            return None;
+        }
+        match (&left.kind, &right.kind) {
+            (Kind::Column(name), Kind::Literal(value)) => Some((name, &left.dtype, *op, value)),
+            (Kind::Literal(value), Kind::Column(name)) => {
+                Some((name, &right.dtype, predicate_block::reverse(*op), value))
+            }
+            _ => None,
+        }
+    }
+
     /// A strict integer widening preserves order, equality and NULLs for
     /// every input. Check the literal against the original physical domain
     /// before erasing the cast. Never move an expression that can fail.
@@ -300,27 +341,27 @@ impl Expression {
     }
 
     pub(super) fn has_descendant_reuse(&self) -> bool {
-        if self.reuse_output.is_some() {
-            return true;
+        self.any_reuse(&|_| true)
+    }
+
+    pub(super) fn any_reuse(&self, test: &impl Fn(usize) -> bool) -> bool {
+        if let Some(index) = self.reuse_output {
+            return test(index);
         }
         match &self.kind {
             Kind::Column(_) | Kind::Literal(_) => false,
-            Kind::Unary(_, child) | Kind::Cast { input: child, .. } => child.has_descendant_reuse(),
+            Kind::Unary(_, child) | Kind::Cast { input: child, .. } => child.any_reuse(test),
             Kind::Binary(left, _, right)
             | Kind::Compare(left, _, right)
-            | Kind::NullIf(left, right) => {
-                left.has_descendant_reuse() || right.has_descendant_reuse()
-            }
+            | Kind::NullIf(left, right) => left.any_reuse(test) || right.any_reuse(test),
             Kind::Conditional(condition, yes, no) => {
-                condition.has_descendant_reuse()
-                    || yes.has_descendant_reuse()
-                    || no.has_descendant_reuse()
+                condition.any_reuse(test) || yes.any_reuse(test) || no.any_reuse(test)
             }
             Kind::List(children)
             | Kind::Struct(children)
             | Kind::Coalesce(children)
             | Kind::Function { args: children, .. } => {
-                children.iter().any(Self::has_descendant_reuse)
+                children.iter().any(|child| child.any_reuse(test))
             }
         }
     }
@@ -355,6 +396,95 @@ impl Expression {
             }
         }
     }
+
+    /// A unary temporal extraction over Date32 can read a validated key
+    /// view in match order. The bound kernel still owns calendar semantics.
+    /// Reuse links require the complete projection environment.
+    pub(super) fn matched_date_operand(&self) -> Option<(&str, &DType)> {
+        let Kind::Function {
+            function:
+                scalar::Function::Temporal {
+                    second: scalar::TemporalArgument::None,
+                    ..
+                },
+            args,
+        } = &self.kind
+        else {
+            return None;
+        };
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        let Kind::Column(name) = &arg.kind else {
+            return None;
+        };
+        if self.dtype != DType::Primitive(PType::I64, arg.dtype.nullability())
+            || self.has_descendant_reuse()
+            || !matches!(
+                crate::native_temporal::temporal_dtype(&arg.dtype)?.kind(),
+                shardloom_core::temporal::TemporalKind::Date32
+            )
+        {
+            return None;
+        }
+        Some((name, &arg.dtype))
+    }
+
+    pub(super) fn evaluate_matched_date(
+        &self,
+        view: KeyView<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let Kind::Function {
+            function:
+                scalar::Function::Temporal {
+                    kernel,
+                    second: scalar::TemporalArgument::None,
+                },
+            ..
+        } = &self.kind
+        else {
+            return Err(failed("matched temporal function is absent"));
+        };
+        let result = self.date_parts(view, kernel, context)?;
+        self.checked_result(result, view.len(), context)
+    }
+
+    /// Both projections own an I64 output in consumer order. Keep Date32
+    /// days in their original storage and let the bound calendar kernel
+    /// apply the same domain checks as scalar evaluation.
+    fn date_parts(
+        &self,
+        view: KeyView<'_>,
+        kernel: &shardloom_core::temporal::operations::Kernel,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        result_batch::build_numeric_column::<i64>(
+            &self.dtype,
+            view.len(),
+            &context.native_session().host_allocator(),
+            |row| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                let (column, at) = view.at(row)?;
+                if column.is_null(at)? {
+                    return Ok(None);
+                }
+                let KeyColumn::Date(days) = column else {
+                    return Err(failed(
+                        "temporal function requires its declared logical domain",
+                    ));
+                };
+                if days.ptype() != PType::I32 {
+                    return Err(failed("Date32 requires signed 32-bit storage"));
+                }
+                let value = days.primitive().as_slice::<i32>()[at];
+                kernel.apply(i64::from(value), None).map(Some)
+            },
+        )
+    }
+
     pub(super) fn evaluate(
         &self,
         input: &ArrayRef,
@@ -371,14 +501,28 @@ impl Expression {
         context: &NativeExecutionContext<'_>,
         completed: &[ArrayRef],
     ) -> Result<ArrayRef> {
-        self.evaluate_in_scope(input, context, Some(completed))
+        self.evaluate_in_scope(input, context, Some(&Completed::Dense(completed)))
+    }
+
+    pub(super) fn evaluate_matched(
+        &self,
+        input: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        outputs: &[(usize, String)],
+        values: &[ArrayRef],
+    ) -> Result<ArrayRef> {
+        self.evaluate_in_scope(
+            input,
+            context,
+            Some(&Completed::Matched { outputs, values }),
+        )
     }
 
     fn evaluate_in_scope(
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
     ) -> Result<ArrayRef> {
         context.check_cancelled()?;
         if let Some((completed, index)) = completed.zip(self.reuse_output) {
@@ -402,7 +546,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
     ) -> Result<ArrayRef> {
         let result = match &self.kind {
             Kind::Column(name) => super::logical_field_from_native_array(input, name)?,
@@ -477,7 +621,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
         op: UnaryOp,
         expression: &Self,
     ) -> Result<ArrayRef> {
@@ -504,7 +648,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
         left: &Self,
         op: ComparisonOp,
         right: &Self,
@@ -541,7 +685,7 @@ impl Expression {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
         left: &Self,
         op: BinaryOp,
         right: &Self,
@@ -608,7 +752,7 @@ impl Expression {
         context: &NativeExecutionContext<'_>,
         function: &scalar::Function,
         args: &[Self],
-        completed: Option<&[ArrayRef]>,
+        completed: Option<&Completed<'_>>,
     ) -> Result<ArrayRef> {
         if matches!(function, scalar::Function::ListLength) {
             use vortex::expr::ArrayExprExt as _;
@@ -661,6 +805,17 @@ impl Expression {
                 context,
             )?);
         }
+        if let scalar::Function::Temporal {
+            kernel,
+            second: scalar::TemporalArgument::None,
+        } = function
+            && matches!(self.dtype, DType::Primitive(PType::I64, _))
+            && let [date @ KeyColumn::Date(days)] = values.values.as_slice()
+            && days.ptype() == PType::I32
+            && date.len() == input.len()
+        {
+            return self.date_parts(KeyView::Direct(date), kernel, context);
+        }
         if let Some(output) =
             function.evaluate_prepared(self, &values.values, input.len(), context)?
         {
@@ -674,7 +829,7 @@ impl Expression {
 
     fn completed_result(
         &self,
-        completed: &[ArrayRef],
+        completed: &Completed<'_>,
         index: usize,
         rows: usize,
         context: &NativeExecutionContext<'_>,

@@ -272,8 +272,16 @@ impl<T: Copy> Witnesses<T> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<usize>> {
         let entry = if let Some(order) = index.ordinals() {
+            #[cfg(feature = "native-plan-observation")]
+            crate::native_physical_observation::record_probe(|p| {
+                p.ordinal_lookups = p.ordinal_lookups.saturating_add(1);
+            });
             order.entry(key)
         } else if let Some(runs) = index.runs() {
+            #[cfg(feature = "native-plan-observation")]
+            crate::native_physical_observation::record_probe(|p| {
+                p.ordinal_lookups = p.ordinal_lookups.saturating_add(1);
+            });
             runs.entry(key)
         } else {
             index.find(signed_key_hash(key), context.cancellation(), |prior| {

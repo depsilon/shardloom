@@ -310,7 +310,7 @@ fn consecutive_entries_reuse_the_original_probe_positions_and_duplicate_lists() 
             // The ordinal identifies a chain, never a physical build row.
             assert!(shared.index.consecutive().is_none());
             let mut actual = Vec::new();
-            shared.match_positions(&probes, context, 2, &mut |rows, build| {
+            shared.match_positions(&probes, None, context, 2, &mut |rows, build| {
                 let BuildRows::Nullable(build) = build else {
                     panic!("expected optional matches")
                 };
@@ -466,7 +466,7 @@ fn unique_build_positions_preserve_null_gaps_and_unmatched_rows() {
                     let shared = join.into_shared(&probe_schema(), context)?;
                     let probe = Batch::new(signed_input(&left, 0, 1), &binding.left_keys, context)?;
                     let mut actual = Vec::new();
-                    shared.match_positions(&probe, context, 2, &mut |rows, build| {
+                    shared.match_positions(&probe, None, context, 2, &mut |rows, build| {
                         for (i, &row) in rows.iter().enumerate() {
                             let ordinal = match build {
                                 BuildRows::Borrowed(Some(rows)) => Some(rows[i]),
@@ -497,6 +497,81 @@ fn unique_build_positions_preserve_null_gaps_and_unmatched_rows() {
         })
         .unwrap();
     drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn consecutive_build_lends_only_its_validated_possible_positions_to_a_probe() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let restriction = super::super::output_tests::restriction(context)?;
+            let binding = signed_spec(Kind::Inner);
+            for (first, step) in [(i64::MIN, 1), (i64::MAX, -1)] {
+                let keys: Vec<_> = (0..513).map(|i| Some(first + step * i)).collect();
+                let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+                for (i, page) in keys.chunks(67).enumerate() {
+                    join.build(signed_input(page, i * 67, i % 3), context, 67)?;
+                }
+                join.finish_build(Some(&probe_schema()), context)?;
+                let right = signed_input(&keys, 0, 0);
+                let expected = apply_membership_mask(
+                    &right,
+                    std::slice::from_ref(&restriction),
+                    None,
+                    context,
+                )?
+                .into_mask();
+                assert!(expected.value(11) && expected.true_count() < 257);
+                join.restrict_output(&restriction, context)?;
+                let mut filters = join.probe_runtime_filters(context)?;
+                let before = memory.snapshot().reserved_bytes;
+                assert!(join.lend_restricted_interval(&mut filters));
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+                let shared = join.into_shared(&probe_schema(), context)?;
+                let probes = [keys[11], None, keys[0], keys[512], keys[11]];
+                let input = signed_input(&probes, 0, 1);
+                let mut pairs_seen = vec![];
+                shared.consume_shared(input.clone(), context, 2, &mut |page| {
+                    pairs_seen.extend(pairs(&page));
+                    Ok(())
+                })?;
+                let possible = [Some(11), None, Some(0), Some(512), Some(11)];
+                assert_eq!(
+                    pairs_seen,
+                    possible
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &j)| {
+                            let slot = j?;
+                            expected
+                                .value(slot)
+                                .then_some((Some(i as u64), Some(slot as u64)))
+                        })
+                        .collect::<Vec<_>>()
+                );
+                drop(shared);
+                // The filter still owns the borrowed, paid bits after the join drops.
+                let selected = apply_membership_mask(&input, &filters, None, context)?.into_mask();
+                for (i, j) in possible.into_iter().enumerate() {
+                    assert_eq!(
+                        selected.value(i),
+                        j.is_some_and(|slot| expected.value(slot))
+                    );
+                }
+            }
+            // A duplicate list means entry ordinals and physical rows differ.
+            let mut repeated = Join::bound(&binding, &probe_schema(), context.memory())?;
+            let rows = (0..512).map(|i| Some(i / 2)).collect::<Vec<_>>();
+            repeated.build(signed_input(&rows, 0, 0), context, 512)?;
+            repeated.finish_build(Some(&probe_schema()), context)?;
+            repeated.restrict_output(&restriction, context)?;
+            let mut filters = repeated.probe_runtime_filters(context)?;
+            assert!(!repeated.lend_restricted_interval(&mut filters));
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 

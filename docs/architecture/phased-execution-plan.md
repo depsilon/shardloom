@@ -258,10 +258,10 @@ Current autonomous execution order:
 ### Current execution
 
 **Item 20 is active.** Implement the remaining shared computation in Series 5.
-Continue 5E with Q09's computed grouping key and multi-input decimal
-measure over validated join positions. Preserve the [5D ownership
-checks](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md), carry the 8A
-reservation boundaries forward and run 9A throughout.
+Continue 5F with useful computational work inside funded ranges, including
+independent reductions over immutable data. Preserve [5D group ownership](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md)
+and [5E direct join positions](../benchmarks/evidence/shared-computation-2027-01-01/joins.md). Carry 8A reservation boundaries
+forward and run 9A throughout.
 The next major architecture change is cost-aware planning in the production
 binder. The [implementation roadmap](engine-to-production-roadmap-2027-01-01.md)
 maps the January 1 review to these owners, test fixtures and acceptance criteria.
@@ -280,9 +280,9 @@ identifiers and their scoped evidence.
 | 7. Deployments | [11A–11C](#deployment-sequence) | Verify an approved remote host, then the Foundry enrollment. Gate remote tables and AI measurements on their own evidence and permissions. |
 | Continuous | [12](#developer-experience-and-adoption) | Retain independent reproductions, published limitations and lifecycle costs for declared applications. |
 
-The maintainer authorized one isolated informational pass after installed
-verification of 5E, before 5F. Follow the [single-pass limits](universal-execution-efficiency-2027-01-01.md#performance-decision-when-authorized).
-All other timing, CPU and worker profiling remain paused. Preserve
+The [5E informational pass](../benchmarks/overall-workload-2026-12-22/shared-validated-probe-positions/README.md)
+used the January 2 authorization. Further timing, CPU and worker profiling
+remain paused. Preserve
 G223, G246 and the [external 100M screens](#reconciled-e2e-queue-before-version-130)
 as separate records. Priorities apply once each dependency is met. Advancing
 general planning or kernel work does not reopen the region-dependent
@@ -327,17 +327,22 @@ and the [documented physical advantages and limits](../benchmarks/evidence/physi
     - [x] **5D.** Verify group representations and partial ownership on the measured exact, compact and general domains.
       - [x] [Combine compatible integer and count updates and merge typed partials](../benchmarks/evidence/shared-computation-2027-01-01/inputs.md#combined-updates-and-partial-ownership).
       - [x] [Reconcile Q03 states, remaps and merges](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md). Test small and large domains, exact DISTINCT, worker-count invariance and the memory cost of holding several batches.
-    - [ ] **5E.** Reduce join construction and extend validated position consumers.
-      - [ ] Resolve Q09 projection rejection. Keep Q03, Q10 and Q18 direct. Verify the eligible and declined measure populations, computed keys, source multiplicity, NULLs, hidden validation and original errors.
-      - [ ] Verify mixed-source independence and transfer required proofs through Q05, Q19 and Q21. Distinguish selection safety from a replay obligation.
-      - [ ] Compare bounded legal build alternatives under asymmetric selectivity and test safe domain propagation on acyclic graphs. Carry general planning evidence into 6A–6C.
-      - [ ] After installed 5E verification, record the single authorized informational pass across all 111 queries and four inputs with 444 independent checks. No profiling, repeats or performance decision.
+    - [x] **5E.** [Join restrictions and direct aggregation](../benchmarks/evidence/shared-computation-2027-01-01/joins.md) on the verified domains.
+      - [x] Q05 and Q09 now contribute 5,813 and 261,393 direct rows per input. Preserve Q03, Q10 and Q18, conditional errors, NULLs, hidden validation and multiplicities.
+      - [x] Verify mixed-source independence, proof transfer on Q05, Q19 and Q21, plus early position screening on Q18. Preserve required replay.
+      - [x] [Compare legal build alternatives](../benchmarks/evidence/shared-computation-2027-01-01/joins.md#legal-alternatives-in-the-production-binder) for selective integer products. Retain the existing order on insufficient evidence. Carry general planning into 6A–6C.
+      - [x] Record the single authorized [G248 observation](../benchmarks/overall-workload-2026-12-22/shared-validated-probe-positions/README.md) after installed verification. All 444 answers verified. No profiling, repeats or performance decision.
     - [ ] **5F.** Separate immutable computational work from input acquisition. Test ordered merge, pressure, failure, cancellation, useful work by lane and preservation of cheap serial execution.
+      - [ ] Admit exact reduction over credited immutable intervals through the existing pool. Keep filters, replay obligations, small inputs and limited scans on a proven path.
+      - [ ] Separate source opens, physical range work and computational partials. Verify results and cleanup under reduced grants, cancellation and retry.
+      - [ ] Compare one and multiple legal lanes on Q03, Q09, Q13, Q18, Q21, fanout5 and high-cardinality grouping. Record skew, merge work and new costs before any broader admission.
+      - [ ] Reconcile the [IPC difference across all 111 calls](../benchmarks/overall-workload-2026-12-22/shared-validated-probe-positions/README.md#reading-the-differences) with existing receipts and untimed controls. Include ordinary lookups, Top-K and wide scans alongside joins. Carry ownership and result construction into 5G and protect the fastest complete input in 8E.
     - [ ] **5G.** Bound repeated subplans, intermediate lifetimes and representation transitions. Reconcile Q12 and Q17 fragmented work. Cover dictionary text, ordering, Top-K, DISTINCT, sets, windows, statistics and final results.
     - [ ] **5H.** Close each retained mechanism in the [inventory](../benchmarks/evidence/shared-computation-2027-01-01/inheritance.md) with the production owner, eligibility, positive and negative controls, independent values, resource recovery and displaced work. Record architectural, computational and full-workflow decisions separately.
       - [ ] Carry the [remaining arithmetic consumers](universal-execution-efficiency-2027-01-01.md#5c15c3-typed-programs-intermediates-and-consumers) through integration. Prove activation or a precise refusal for comparisons, booleans, conditionals, grouped contributions and multiple results. Check demand, last use and first errors across chunks before changing any program limits.
       - [ ] Revisit [5D eligibility and displaced work](../benchmarks/evidence/shared-computation-2027-01-01/grouping.md#cost-and-limits) for other domains. Check complete-key identity, cardinality, order, state width, overlap and credit before expanding admission.
-  - **Sequence.** Complete 5E, then 5F through 5H.
+      - [ ] Recheck [5E costs and refusals](../benchmarks/evidence/shared-computation-2027-01-01/joins.md#where-work-moved) including Q02 build size, Q07 and Q08 sources, Q11 projection and unsupported measures, Q18 retained positions and Q19 label checks. Keep admission conditional on the necessary validation.
+  - **Sequence.** Complete 5F, then 5G and 5H.
     Verify each transfer through applicable public entry points and keep
     the [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
     current. Timings never determine computational eligibility.

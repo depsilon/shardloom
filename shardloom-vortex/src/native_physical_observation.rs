@@ -33,7 +33,7 @@ macro_rules! counters {
 
 // The collector and its increments are absent from ordinary builds.
 mod computation;
-pub(crate) use computation::{Scope, record, short_input};
+pub(crate) use computation::{Scope, record, record_probe, short_input};
 
 counters!(Computation {
     aggregate_states_created,
@@ -177,6 +177,19 @@ counters!(Projected {
     build,
     carry,
 });
+// Connected orders actually compared by the binder. Row and byte estimates
+// are separate from the execution populations recorded below.
+counters!(ProductSearch {
+    graphs,
+    candidates,
+    changed,
+    greedy_build_rows,
+    estimated_build_rows,
+    greedy_build_bytes,
+    estimated_build_bytes,
+    greedy_probes,
+    estimated_probes,
+});
 // Probe rows follow their actual dispatch. Pipeline refusals are range
 // counts. A prefix contributes to ordinary index rows, never to lookahead.
 counters!(Probe {
@@ -186,6 +199,12 @@ counters!(Probe {
     index_rows,
     matched_rows,
     pipeline_rows,
+    directory_lookups,
+    ordinal_lookups,
+    sealed_hash_lookups,
+    sealed_hash_rejections,
+    pipeline_heads,
+    pipeline_lookups,
     short_range,
     unfinished,
     summary,
@@ -218,6 +237,19 @@ counters!(JoinFilters {
     unproved_build_text,
     unproved_build_other,
     unproved_build_filter,
+    dictionary_build_inputs,
+    dictionary_build_selected,
+    dictionary_build_labels,
+    dictionary_build_declined,
+    checked_build_inputs,
+    checked_build_selected,
+    sealed_build_inputs,
+    sealed_build_selected,
+    sealed_probe,
+    sealed_intervals,
+    forwarded_probe,
+    membership_inputs,
+    membership_selected,
 });
 
 // Count only rows entering and leaving the ordinary sealed probe. Index
@@ -244,6 +276,7 @@ counters!(Counts {
     position_membership_rows,
     position_restriction_inputs,
     position_restriction_rows,
+    position_writes_avoided,
     carried_unavailable,
     carried_credit,
     equality_probe_rows,
@@ -359,6 +392,7 @@ pub(crate) struct Work {
     pub(crate) file_scan: FileScan,
     pub(crate) scan_output: Layout,
     pub(crate) projected: Projected,
+    pub(crate) product_search: ProductSearch,
     pub(crate) probes: Probe,
     pub(crate) join_filters: JoinFilters,
     pub(crate) ordinary_stages: [ProbeStage; 9],
@@ -391,6 +425,7 @@ impl Work {
         self.file_scan.merge(delta.file_scan);
         self.scan_output.merge(delta.scan_output);
         self.projected.merge(delta.projected);
+        self.product_search.merge(delta.product_search);
         self.probes.merge(delta.probes);
         self.join_filters.merge(delta.join_filters);
         for (stage, worker) in self.ordinary_stages.iter_mut().zip(delta.ordinary_stages) {

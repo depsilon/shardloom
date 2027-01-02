@@ -32,7 +32,7 @@ fn a_hot_inner_key_lends_ordered_pages_even_without_build_output() {
                 let initial = memory.snapshot().reserved_bytes;
                 for page in [1, 7, 64] {
                     let mut actual = Vec::new();
-                    shared.match_positions(&probe, context, page, &mut |parents, rows| {
+                    shared.match_positions(&probe, None, context, page, &mut |parents, rows| {
                         assert!(!parents.is_empty() && parents.len() <= page);
                         let BuildRows::Borrowed(build) = rows else {
                             panic!("inner joins cannot extend a build row")
@@ -143,7 +143,7 @@ fn ordered_ranges_preserve_duplicate_order_masks_and_outer_completion() {
                     let probe =
                         Batch::new(signed_input(&probes, 0, 1), &binding.left_keys, context)?;
                     let mut borrowed = Vec::new();
-                    shared.match_positions(&probe, context, 7, &mut |parents, build| {
+                    shared.match_positions(&probe, None, context, 7, &mut |parents, build| {
                         assert!(!parents.is_empty() && parents.len() <= 7);
                         for (i, &parent) in parents.iter().enumerate() {
                             let ordinal = match build {

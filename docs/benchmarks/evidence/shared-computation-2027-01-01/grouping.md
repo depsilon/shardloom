@@ -194,13 +194,16 @@ apply to the specific controls and builds listed here.
 Use the [offline archive](../../../../benchmarks/traditional_analytics/query_surface/physical_archive.py)
 to compact those reports. The ordinary report order follows the diagnostic
 order, excluding the six reservation controls. Omit `--ordinary` for the
-historical diagnostic baseline. Use a new output directory in each case.
+historical diagnostic baseline. `--prior-grouping` accepts the archived
+5C and 5D libraries and leaves later join counters empty. Each invocation
+also exports `joins.csv` for the join comparison. Use a new
+output directory in each case.
 
 ```sh
 python benchmarks/traditional_analytics/query_surface/physical_archive.py \
   --all "$QUERIES" --ops "$OPERATORS" --inputs "$INPUTS" --group "$GROUPS_FILE" \
   --memory "$RESERVATIONS" --ordinary "$QUERIES2" "$OPERATORS2" "$INPUTS2" "$GROUPS2" \
-  --out "$NEW_DIRECTORY"
+  --prior-grouping --out "$NEW_DIRECTORY"
 python -m unittest discover -s python/tests -p test_grouped_execution_evidence.py
 ```
 

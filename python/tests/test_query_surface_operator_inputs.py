@@ -33,18 +33,34 @@ class OperatorInputTests(unittest.TestCase):
         after = date(1995, 3, 16)
         start = date(1993, 10, 1)
         rows = {
-            "nation": [(9,), (9,), (None,)],
+            "region": [(7, "ASIA"), (7, "ASIA"), (8, "EUROPE"), (None, "ASIA")],
+            "nation": [(9, 7), (9, 7), (None, 7), (10, 7), (11, None)],
             "customer": [(3, "BUILDING", 9), (3, "AUTO", None), (None, "BUILDING", 9)],
             "orders": [(1, 3, start), (1, 3, start), (2, 3, date(1994, 1, 1)),
                        (3, None, start), (None, 3, start)],
-            "lineitem": [(1, after, "R", 300), (1, after, None, 1), (1, boundary, "R", None),
-                         (2, None, "R", 300), (3, after, "R", 301), (None, after, "R", 301)],
+            "supplier": [(5, 9), (5, 9), (6, None), (7, 9), (None, 9)],
+            "part": [(4, "evergreen"), (4, "green"), (8, "Green"), (8, None), (None, "green")],
+            "partsupp": [(4, 5), (4, 5), (4, 6), (8, 7), (8, 5), (4, None), (None, 5)],
+            "lineitem": [(1, after, "R", 300, 4, 5), (1, after, None, 1, 4, 7),
+                         (1, boundary, "R", None, 4, None), (2, None, "R", 300, 8, 5),
+                         (3, after, "R", 301, 4, 5), (None, after, "R", 301, 4, 5),
+                         (3, None, None, None, None, 5), (3, None, None, None, 4, 6)],
         }
         with patch("query_surface.parity_join_rows._rows",
                    side_effect=lambda tables, name, *_: iter(tables[name])):
             # Order 1 has two order rows. The semi-join retains all three
             # lines once per matching order and customer, including the NULL.
-            self.assertEqual(contribution_rows(rows), {"q03": 4, "q10": 8, "q18": 12})
+            # Profit has two matching orders for line 1 and one without a
+            # customer. Each matches two parts, supplies, suppliers and nations.
+            # The single qualifying order matches one customer, two suppliers,
+            # two nations and two regions. The customer's NULL cannot match.
+            expected = {"q03": 4, "q05": 8, "q09": 48, "q10": 8, "q18": 12}
+            self.assertEqual(contribution_rows(rows), expected)
+            rows["supplier"].extend([(5, 10), (5, 11)])
+            rows["orders"].append((2, 3, date(1995, 1, 1)))
+            self.assertEqual(contribution_rows(rows)["q05"], 8)
+            rows["orders"].append((2, 3, date(1994, 12, 31)))
+            self.assertEqual(contribution_rows(rows)["q05"], 16)
 
     def test_integrated_execution_records_match_the_observed_and_ordinary_builds(self):
         root = ROOT / "docs" / "benchmarks" / "evidence" / "physical-parity-2027-01-01"

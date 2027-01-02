@@ -129,6 +129,8 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
         #[cfg(feature = "vortex-write")]
         owned_array_sources,
         batch_sources,
+        #[cfg(feature = "native-plan-observation")]
+        product_search,
         metadata,
     } = preparation.binding.finish()?;
     Ok(PreparedVortexRelational {
@@ -145,6 +147,8 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
         source_paths,
         root: PreparedRoot::Dynamic(Box::new(lower)),
         policy,
+        #[cfg(feature = "native-plan-observation")]
+        product_search,
         binding_metadata: metadata,
         #[cfg(feature = "vortex-write")]
         spill: None,

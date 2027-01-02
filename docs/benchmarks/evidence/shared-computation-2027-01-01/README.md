@@ -16,7 +16,9 @@ next consumer. Test the same decision on the conditional grouped control.
 This order keeps all of 5B–5H in scope. Give every compatible input the
 same computation. A different execution needs a documented semantic,
 physical, ownership or resource constraint. The [5D comparison](grouping.md)
-revisits Q03 partition choice. Q17 remains a repeated-ownership control.
+revisits Q03 partition choice. The [5E comparison](joins.md) follows Q05
+and Q09 into direct aggregation and measures restriction placement on
+Q18, Q19 and Q21. Q17 remains a repeated-ownership control.
 
 This is an untimed investigation. No retention decision changes. G223
 remains the performance reference and G246 the architectural comparison.

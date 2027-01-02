@@ -109,6 +109,12 @@ pub(super) trait ProbeRows: Rows {
 
     /// Only cached, fully bound views may supply independent hash loads.
     fn probe_pair(&self) -> Option<(KeyView<'_>, Option<KeyView<'_>>)>;
+
+    /// A physical batch has its own validation barrier. A later probe can
+    /// borrow only the exact frame and source owners that produced its keys.
+    fn checked_input(&self, _proof: Checked<'_>) -> Result<&Input<'_>> {
+        Err(failed("a physical probe cannot borrow a match proof"))
+    }
 }
 
 /// Validated signed values share the same logical coordinates through the
@@ -190,6 +196,10 @@ pub(super) struct Checked<'a> {
 impl<'a> Checked<'a> {
     pub(super) fn frame(self) -> &'a Frame<'a> {
         self.frame
+    }
+
+    pub(super) fn columns(self) -> &'a [Origin] {
+        self.columns
     }
 
     pub(super) fn covers(self, field: &Origin) -> bool {
@@ -415,6 +425,11 @@ impl<'a> Input<'a> {
                     let decimal_key = origin.source != 0
                         && matches!(values, KeyColumn::Decimal(_))
                         && self.keys.contains(&origin);
+                    // Decimal frame_values always uses native_payload::take
+                    // with ValidateValues. Its output owns precisely these
+                    // positions, including nullable outer matches. Precision,
+                    // validity and order are already established here.
+                    let checked_decimal = matches!(values, KeyColumn::Decimal(_));
                     self.selected.push((origin, values))?;
                     #[cfg(feature = "native-plan-observation")]
                     if decimal_key {
@@ -424,6 +439,11 @@ impl<'a> Input<'a> {
                                 .selected_decimal_group_rows
                                 .saturating_add(self.frame.len() as u64);
                         })?;
+                    }
+                    if checked_decimal {
+                        #[cfg(all(test, debug_assertions))]
+                        record_storage_proof(self.frame.len());
+                        continue;
                     }
                 }
             }
@@ -585,6 +605,58 @@ mod tests {
     use super::*;
     use crate::resident_session::ResidentVortexSession;
     use shardloom_exec::compute_pool::CancellationToken;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn selected_decimal_frames_validate_each_contribution_at_the_take() {
+        use crate::local_primitives::native_relational_observation::Session;
+        use crate::native_provider_memory::decimal::option_fixture;
+        use vortex::array::dtype::DecimalDType;
+
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let amount = option_fixture(
+                    [Some(-99), None, Some(100), Some(7)],
+                    DecimalDType::new(2, 0),
+                );
+                let fields = [("amount".to_owned(), amount.dtype().clone())];
+                let batch = StructArray::from_fields(&[("amount", amount)])
+                    .unwrap()
+                    .into_array();
+                let source =
+                    Source::try_new(&fields, &std::iter::once(&batch), ctx, |_| true)?.unwrap();
+                let values = [Origin {
+                    source: 0,
+                    column: 0,
+                }];
+                let validate = |positions: &[usize]| -> Result<()> {
+                    let frame = Frame::extend(None, positions, None, ctx)?;
+                    let mut input = Input::new(&source, &[], &frame, &[], ctx)?;
+                    input.validate(&values, &values, None, ctx)?;
+                    let bound = input.bind_keys()?.matched_decimal(values[0])?;
+                    assert_eq!(bound.len(), positions.len());
+                    assert_eq!(bound.dtype(), &fields[0].1);
+                    Ok(())
+                };
+                let before = ctx.memory().snapshot().reserved_bytes;
+                let session = Session::start();
+                validate(&[3, 1, 0, 3])?;
+                validate(&[0, 1])?;
+                let work = session.finish();
+                assert_eq!(work.decimal_precision_checks, 4);
+                assert_eq!(work.join_probe_value_visits, 0);
+                assert_eq!(work.join_validated_storage_cells, 6);
+                let invalid = validate(&[3, 1, 2]).unwrap_err();
+                assert_eq!(invalid.to_string(), validate(&[2]).unwrap_err().to_string());
+                assert!(validate(&[4]).is_err());
+                validate(&[0, 3])?;
+                assert_eq!(ctx.memory().snapshot().reserved_bytes, before);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.shared_memory_pool().snapshot().reserved_bytes, 0);
+    }
 
     #[test]
     fn only_the_exact_validated_parent_can_lend_checks_to_descendants() {

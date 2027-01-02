@@ -15,7 +15,11 @@ sys.path[:0] = [str(HERE.parents[2] / "scripts"), str(HERE.parent)]
 
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_FIELDS, COMPUTATION_SCHEMA, validate_computation
-from query_surface.parity_join_rows import DIRECT_CASES, check_contributions
+from query_surface.parity_join_rows import (
+    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, LOOKUP_FIELDS, POSITION_FIELDS, PROBE_FIELDS,
+    PRODUCT_FIELDS, SEALED_FIELDS, check_contributions, check_join_filters, check_positions,
+    check_probes, check_product_search,
+)
 from query_surface.reservation_evidence import EXCLUSIONS, MEMORY_SCHEMA
 
 
@@ -63,6 +67,55 @@ GROUPS = (
     *POPULATIONS, *("projected." + key for key in BINDINGS), *DEMAND, *NATIVE_READS,
 )
 MEMORY = ("cohort", "session", "request", "output_rows", *RESERVATIONS)
+
+
+# Explicit offline replay only. The two historical diagnostics predate
+# the new observations and the independent Q05 and Q09 row counts.
+GROUPING_LIBRARIES = {
+    True: {
+        "25be72101f85c85899ad87f10ab14916155780043a5f2eae15e0ec7f698d56c0",
+        "ac913157d4d969148b56d3415b2d1b8e139ade25742e0efcd2cf9e6beb6a599b",
+    },
+    False: {"679e0939518adeb59e710c443081a5ce4a8ce26565d255faed81dac294308cb2"},
+}
+GROUPING_DIRECT = frozenset({"q03", "q10", "q18"})
+STAGE_FIELDS = ("input_rows", "output_rows")
+# The observation owner groups stages by remaining joins and saturates at eight.
+STAGES = tuple(f"stage{i}" for i in range(9))
+JOIN_COUNTS = ("sealed_builds", "ordinary_join_batches", *POSITION_FIELDS)
+JOIN_COLUMNS = {
+    "join_filters": FILTER_FIELDS + DICTIONARY_FIELDS + SEALED_FIELDS,
+    "probes": PROBE_FIELDS + LOOKUP_FIELDS,
+    "product_search": PRODUCT_FIELDS,
+    **dict.fromkeys(STAGES, STAGE_FIELDS),
+}
+JOINS = ("control", "provider", *JOIN_COUNTS,
+         *(f"{family}.{field}" for family, fields in JOIN_COLUMNS.items() for field in fields))
+
+
+def join_counts(completed, *, prior_grouping=False):
+    actual = completed["counts"]
+    check_join_filters(completed["join_filters"], legacy=prior_grouping)
+    check_positions(actual, legacy=prior_grouping)
+    check_probes(completed["probes"], actual["equality_probe_rows"], legacy=prior_grouping)
+    if prior_grouping:
+        if "product_search" in completed:
+            raise ValueError("unexpected prior product estimates")
+    else:
+        check_product_search(completed.get("product_search"))
+    stages = completed["ordinary_stages"]
+    if not isinstance(stages, list) or len(stages) != len(STAGES):
+        raise ValueError("missing or unexpected ordinary join stages")
+    result = counts(actual, JOIN_COUNTS[:-1] if prior_grouping else JOIN_COUNTS)
+    for family in ("join_filters", "probes", "product_search"):
+        for name, value in completed.get(family, {}).items():
+            result[f"{family}.{name}"] = value
+    for name, stage in zip(STAGES, stages, strict=True):
+        if not isinstance(stage, dict) or stage.keys() != set(STAGE_FIELDS):
+            raise ValueError("invalid ordinary join stage")
+        for field, value in counts(stage, STAGE_FIELDS).items():
+            result[f"{name}.{field}"] = value
+    return result
 
 
 def counts(record, names):
@@ -115,12 +168,14 @@ def session_name(provider, cohort, case):
     return provider + ("_shuffled_amounts" if "entry" in case else "_arithmetic")
 
 
-def load(path, cohort, observed):
+def load(path, cohort, observed, *, prior_grouping=False):
     report = strict_json(path.read_text(encoding="utf-8"))
     if (report["observed"] is not observed or report["external_engine_invoked"] is not False
             or report["fallback_attempted"] is not False or report["claim_gate_status"] != "not_claim_grade"
             or not re.fullmatch("[a-f0-9]{64}", report["library"])):
         raise ValueError(f"wrong certification or instrumentation in {path}")
+    if prior_grouping and report["library"] not in GROUPING_LIBRARIES[observed]:
+        raise ValueError("unrecognized historical grouping library")
     if cohort in FIXTURES:
         if report["fixture"] != hashlib.sha256((HERE / FIXTURES[cohort]).read_bytes()).hexdigest():
             raise ValueError(f"changed control fixture for {cohort}")
@@ -128,9 +183,10 @@ def load(path, cohort, observed):
     if cohort == "all":
         if any(not re.fullmatch("[a-f0-9]{64}", report[key]) for key in ("oracle", "requests")):
             raise ValueError("missing independent request or answer identity")
-        if set(report["contributions"]) != DIRECT_CASES:
+        cases = GROUPING_DIRECT if prior_grouping else DIRECT_CASES
+        if set(report["contributions"]) != cases:
             raise ValueError("unexpected contribution controls")
-        if not all(counts(report["contributions"], DIRECT_CASES).values()):
+        if not all(counts(report["contributions"], cases).values()):
             raise ValueError("empty direct contribution control")
     if cohort == "memory":
         if providers or {s: len(r) for s, r in report["reservations"].items()} != {
@@ -169,13 +225,13 @@ def scan_fields(provider, cohort, case, record):
     return dimensions, counts(record, available)
 
 
-def collect(files, ordinary):
+def collect(files, ordinary, *, prior_grouping=False):
     if set(files) != {*COHORTS, "memory"} or (ordinary and set(ordinary) != set(COHORTS)):
         raise ValueError("expected all installed control families")
-    work, groups, memory = [], [], []
+    work, groups, memory, joins = [], [], [], []
     libraries = {}
     for cohort in (*COHORTS, "memory"):
-        report = load(files[cohort], cohort, True)
+        report = load(files[cohort], cohort, True, prior_grouping=prior_grouping)
         if libraries.setdefault("observed", report["library"]) != report["library"]:
             raise ValueError("mixed diagnostic libraries")
         if cohort == "memory":
@@ -186,7 +242,7 @@ def collect(files, ordinary):
             continue
         other = None
         if ordinary:
-            other = load(ordinary[cohort], cohort, False)
+            other = load(ordinary[cohort], cohort, False, prior_grouping=prior_grouping)
             if (libraries.setdefault("ordinary", other["library"]) != other["library"]
                     or other["library"] == report["library"]):
                 raise ValueError("missing or mixed ordinary library")
@@ -200,6 +256,7 @@ def collect(files, ordinary):
                 if r["computation_schema"] != COMPUTATION_SCHEMA:
                     raise ValueError("unexpected computation schema")
                 completed = r["completed"]
+                join = join_counts(completed, prior_grouping=prior_grouping)
                 c = completed["computation"]
                 validate_computation(c, route["output_rows"], route["relational_output_batches"])
                 dimensions, scan = scan_fields(provider, cohort, case, r)
@@ -210,9 +267,10 @@ def collect(files, ordinary):
                             or scan_fields(provider, cohort, case, normal)[0] != dimensions):
                         raise ValueError(f"installed controls differ for {provider} {case}")
                     reservations(normal["memory"])
-                if cohort == "all" and case in DIRECT_CASES:
+                if cohort == "all" and case in report["contributions"]:
                     check_contributions(provider, case, r, report["contributions"][case])
                 key = dict(control=case, provider=provider)
+                joins.append(key | join)
                 work.append(key | counts(r, ROUTING[:2]) | c)
                 if completed["projected"].keys() != set(BINDINGS):
                     raise ValueError("missing or unexpected projection decision")
@@ -223,7 +281,7 @@ def collect(files, ordinary):
                               | {"projected." + k: v for k, v in choices.items()} | scan)
                 memory.append(dict(cohort=cohort, session=session_name(provider, cohort, case),
                                    request=case, output_rows=route["output_rows"], **reservations(r["memory"])))
-    return libraries, ((WORK, work), (GROUPS, groups), (MEMORY, memory))
+    return libraries, ((WORK, work), (GROUPS, groups), (MEMORY, memory), (JOINS, joins))
 
 
 def main():
@@ -232,12 +290,14 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--ordinary", nargs=4, type=Path, metavar=("ALL", "OPS", "INPUTS", "GROUP"))
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--prior-grouping", action="store_true",
+                        help="Replay only the archived Series 5C and 5D grouping libraries")
     opts = parser.parse_args()
     inputs = {k: getattr(opts, k) for k in (*COHORTS, "memory")}
     ordinary = dict(zip(COHORTS, opts.ordinary, strict=True)) if opts.ordinary else {}
-    libraries, tables = collect(inputs, ordinary)
+    libraries, tables = collect(inputs, ordinary, prior_grouping=opts.prior_grouping)
     opts.out.mkdir()
-    for name, (columns, values) in zip(("computation", "groups", "reservations"), tables, strict=True):
+    for name, (columns, values) in zip(("computation", "groups", "reservations", "joins"), tables, strict=True):
         with (opts.out / (name + ".csv")).open("x", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
             writer.writeheader()

@@ -112,9 +112,10 @@ The decision was `drop`. G223 stays the performance reference. The
 documents architectural acceptance separately.
 
 [G247, shared arithmetic consumers](shared-arithmetic-consumers/README.md)
-is a single informational observation after installed verification.
-All 444 results verified. It has no performance decision. G223 and G246
-retain their existing roles.
+and [G248, validated probe positions](shared-validated-probe-positions/README.md)
+each record one informational pass after installed verification. Each
+verified all 444 results. Neither carries a performance decision. G223
+and G246 retain their existing roles.
 
 The [packed rank comparison](shared-shared-packed-rank/comparison.md) pairs
 the retained index change with its direct parent across all four inputs.

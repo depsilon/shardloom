@@ -38,6 +38,22 @@ fn selected_text(predicate: &PredicateExpr, name: &str) -> bool {
     }
 }
 
+/// A pushed equality proves the selected value of its own physical root.
+/// Both projection demand and runtime restriction placement check their
+/// binding before using this fact. A residual cannot supply this proof.
+pub(in crate::local_primitives::prepared_relational) fn selected_text_proved(
+    plan: &crate::local_primitives::LocalVortexScanPlan,
+    name: &str,
+) -> bool {
+    plan.filter.is_some()
+        && plan.residual_predicate.is_none()
+        && plan.embedded_derived_column_rewrites.is_empty()
+        && plan
+            .pushdown_predicate
+            .as_ref()
+            .is_some_and(|p| selected_text(p, name))
+}
+
 impl Binder<'_> {
     pub(super) fn infallible_held_field<'a>(&self, node: &'a Node, mut name: &'a str) -> bool {
         // Walk actual bound column references, including simultaneous alias
@@ -109,15 +125,7 @@ impl Binder<'_> {
                 provider::validated_payload(file, name, &dtype)
             }
             DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(&dtype),
-            DType::Utf8(_) => {
-                plan.filter.is_some()
-                    && plan.residual_predicate.is_none()
-                    && plan.embedded_derived_column_rewrites.is_empty()
-                    && plan
-                        .pushdown_predicate
-                        .as_ref()
-                        .is_some_and(|p| selected_text(p, name))
-            }
+            DType::Utf8(_) => selected_text_proved(plan, name),
             _ => false,
         }
     }

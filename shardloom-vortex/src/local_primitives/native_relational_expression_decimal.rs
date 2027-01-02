@@ -259,7 +259,7 @@ pub(super) fn with_literal(
     expression: &super::Expression,
     input: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-    completed: Option<&[ArrayRef]>,
+    completed: Option<&super::Completed<'_>>,
     operands: (&super::Expression, &super::Expression, bool),
 ) -> Result<Option<ArrayRef>> {
     let Some(literal) = Literal::bind(expression, operands) else {
@@ -424,7 +424,7 @@ pub(super) fn adjusted_product(
     result: &super::Expression,
     input: &ArrayRef,
     context: &NativeExecutionContext<'_>,
-    completed: Option<&[ArrayRef]>,
+    completed: Option<&super::Completed<'_>>,
 ) -> Result<Option<ArrayRef>> {
     use super::Kind;
     let Some(program) = result.decimal_program() else {

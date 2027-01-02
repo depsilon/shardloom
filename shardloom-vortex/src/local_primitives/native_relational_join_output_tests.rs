@@ -1,6 +1,7 @@
 //! Conservative filtering at the transfer boundary of an earlier join.
 use super::*;
 use crate::local_primitives::native_payload;
+use crate::local_primitives::native_relational_matches::{Frame, Input, Origin, Source};
 use crate::local_primitives::native_relational_probe_filter::{
     ProbeRuntimeFilter, apply_membership_mask,
 };
@@ -86,7 +87,7 @@ fn paired_membership_matches_materialized_keys_in_consumer_order() {
                 let right = [1, 9, 9, 11, 22, 7, 9, 11, 14, 11, 99, 27];
                 for rows in [1, 4, 64] {
                     let mut positions = vec![];
-                    join.match_positions(&keys, context, rows, &mut |parents, build| {
+                    join.match_positions(&keys, None, context, rows, &mut |parents, build| {
                         let BuildRows::Borrowed(Some(ids)) = build else {
                             panic!("paired join lost build positions")
                         };
@@ -122,6 +123,159 @@ fn paired_membership_matches_materialized_keys_in_consumer_order() {
         .unwrap();
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn later_restrictions_use_the_checked_frame_and_the_extra_pair_column() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = spec(Kind::Inner);
+            let source = input(&[Some(7), Some(7), None, Some(8)], &[4, 6, 5, 4]);
+            let ty = source.dtype().as_struct_fields_opt().unwrap();
+            let fields = ["key", "id"].map(|name| (name.to_owned(), ty.field(name).unwrap()));
+            let [key, id] = [0, 1].map(|column| Origin { source: 0, column });
+            let keys = [key];
+            let prior = [key, id];
+            let fields_at_join = [
+                id,
+                Origin {
+                    source: 2,
+                    column: 1,
+                },
+            ];
+            let frame = Frame::extend(None, &[1, 0, 2, 1, 3], Some(&[0; 5]), context)?;
+            let batch = Batch::new(
+                input(
+                    &[Some(7), Some(7), None, Some(7), Some(8)],
+                    &[6, 4, 5, 6, 4],
+                ),
+                &binding.left_keys,
+                context,
+            )?;
+            for pair in [None, Some(false), Some(true)] {
+                let mut join = Join::new(&binding, context.memory())?;
+                for ids in [[9, 11, 9, 14], [13, 1, 11, 20]] {
+                    join.build(input(&[Some(7); 4], &ids), context, 3)?;
+                }
+                join.finish_build(None, context)?;
+                match pair {
+                    Some(reverse) => {
+                        join.restrict_pairs(&[composite(context, reverse)?], false, context)?;
+                    }
+                    None => join.restrict_output(&restriction(context)?, context)?,
+                }
+                assert!(!join.lends_unrestricted_positions());
+                assert_eq!(join.paired_column(), pair.map(|_| 0));
+                assert!(join.accepts_parent(&prior, &fields_at_join));
+                assert!(!join.accepts_parent(&keys, &fields_at_join));
+                assert!(!join.accepts_parent(&prior, &fields_at_join[..1]));
+                let join = join.into_shared(&[], context)?;
+                for flat in [false, true] {
+                    let fact = Source::try_new(&fields, &std::iter::once(&source), context, |i| {
+                        flat && i == 1
+                    })?
+                    .unwrap();
+                    let mut input = Input::new(&fact, &[], &frame, &keys, context)?;
+                    let proof = input.validate_after(None, &prior, &[id], None, context)?;
+                    let views = input.bind_keys()?;
+                    let positions = |n: usize, physical: bool| -> Result<Vec<(usize, usize)>> {
+                        let mut result = Vec::new();
+                        let mut emit = |parents: &[usize], rows: BuildRows<'_>| {
+                            let BuildRows::Borrowed(Some(build)) = rows else {
+                                panic!("covered inner join lost positions")
+                            };
+                            result.extend(parents.iter().copied().zip(build.iter().copied()));
+                            Ok(())
+                        };
+                        if physical {
+                            join.match_positions(&batch, None, context, n, &mut emit)?;
+                        } else {
+                            join.match_positions(
+                                &views,
+                                Some((proof, &fields_at_join)),
+                                context,
+                                n,
+                                &mut emit,
+                            )?;
+                        }
+                        Ok(result)
+                    };
+                    let expected = positions(64, true)?;
+                    assert!(!expected.is_empty() && expected.len() < 24);
+                    for n in [1, 3, 64] {
+                        assert_eq!(positions(n, false)?, expected);
+                    }
+                    refuse_incomplete_proofs(
+                        context,
+                        &join,
+                        &fact,
+                        &source,
+                        &frame,
+                        &fields,
+                        &fields_at_join,
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+fn refuse_incomplete_proofs(
+    context: &NativeExecutionContext<'_>,
+    join: &Join<'_>,
+    fact: &Source,
+    source: &ArrayRef,
+    frame: &Frame<'_>,
+    fields: &[(String, DType)],
+    fields_at_join: &[Origin],
+) -> Result<()> {
+    let [key, id] = [0, 1].map(|column| Origin { source: 0, column });
+    let keys = [key];
+    let prior = [key, id];
+    let mut matched = Input::new(fact, &[], frame, &keys, context)?;
+    matched.validate_after(None, &prior, &[id], None, context)?;
+    let views = matched.bind_keys()?;
+    let incomplete = Input::new(fact, &[], frame, &keys, context)?.validate_after(
+        None,
+        &keys,
+        &[],
+        None,
+        context,
+    )?;
+    let sibling = Frame::extend(None, &[0, 1, 2, 1, 3], Some(&[0; 5]), context)?;
+    let other = Input::new(fact, &[], &sibling, &keys, context)?.validate_after(
+        None,
+        &prior,
+        &[],
+        None,
+        context,
+    )?;
+    let foreign = Source::try_new(fields, &std::iter::once(source), context, |_| false)?.unwrap();
+    let replaced = Input::new(&foreign, &[], frame, &keys, context)?.validate_after(
+        None,
+        &prior,
+        &[],
+        None,
+        context,
+    )?;
+    for invalid in [None, Some(incomplete), Some(other), Some(replaced)] {
+        let err = join
+            .match_positions(
+                &views,
+                invalid.map(|p| (p, fields_at_join)),
+                context,
+                2,
+                &mut |_, _| panic!("unproved positions escaped"),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("probe"), "{err}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -235,7 +389,7 @@ fn paired_membership_preserves_nulls_and_hidden_decimal_errors() {
         .unwrap();
 }
 
-fn restriction(context: &NativeExecutionContext<'_>) -> Result<ProbeRuntimeFilter> {
+pub(super) fn restriction(context: &NativeExecutionContext<'_>) -> Result<ProbeRuntimeFilter> {
     let mut downstream = spec(Kind::Inner);
     downstream.left_keys = vec!["id".into()];
     let mut join = Join::new(&downstream, context.memory())?;
@@ -288,7 +442,7 @@ fn output_filter_keeps_possible_positions_in_duplicate_order_across_batches() {
             )?;
             for rows in [1, 4, 64] {
                 let mut actual = Vec::new();
-                join.match_positions(&probe, context, rows, &mut |parents, build| {
+                join.match_positions(&probe, None, context, rows, &mut |parents, build| {
                     let BuildRows::Borrowed(Some(ids)) = build else {
                         panic!("expected physical build positions")
                     };
@@ -337,6 +491,119 @@ fn output_filter_keeps_possible_positions_in_duplicate_order_across_batches() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+fn probe_text(valid: bool) -> ArrayRef {
+    let second: &[u8] = if valid { b"ok" } else { b"\xff" };
+    let binary = VarBinArray::from(vec![&b"ok"[..], second]);
+    let slots = binary.slots().iter().cloned().collect();
+    VarBinArray::try_from_parts(ArrayParts::new(
+        VarBin,
+        DType::Utf8(Nullability::NonNullable),
+        2,
+        binary.into_data(),
+        slots,
+    ))
+    .unwrap()
+    .into_array()
+}
+
+#[test]
+fn output_filter_prunes_proven_duplicates_before_buffering_in_original_pages() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let filter = restriction(context)?;
+            let mut binding = spec(Kind::Inner);
+            binding.retained = Some(vec![false, true]);
+            binding.fields[0].1 = DType::Utf8(Nullability::NonNullable);
+            let mut join = Join::new(&binding, context.memory())?;
+            let ids = (0..64)
+                .map(|i| if i % 7 == 0 { 11 } else { i })
+                .collect::<Vec<_>>();
+            let right = input(&[Some(7); 64], &ids);
+            let possible =
+                apply_membership_mask(&right, std::slice::from_ref(&filter), None, context)?
+                    .into_mask();
+            assert!((1..32).contains(&possible.true_count()));
+            join.build(right, context, 8)?;
+            join.finish_build(None, context)?;
+            join.restrict_output(&filter, context)?;
+            for (valid, matches) in [(true, true), (false, false), (false, true)] {
+                let text = probe_text(valid);
+                let left = StructArray::try_new(
+                    FieldNames::from(["key", "id"]),
+                    vec![
+                        PrimitiveArray::from_option_iter([Some(7_u64), matches.then_some(7)])
+                            .into_array(),
+                        text,
+                    ],
+                    2,
+                    Validity::NonNullable,
+                )
+                .unwrap()
+                .into_array();
+                let probe = Batch::new(left.clone(), &binding.left_keys, context)?;
+                for size in [1, 5, 31, 257] {
+                    let mut expected = Vec::new();
+                    let all = (0..if matches { 2 } else { 1 })
+                        .flat_map(|parent| (0..64).map(move |at| (parent, at)))
+                        .collect::<Vec<_>>();
+                    for page in all.chunks(size) {
+                        let kept = page
+                            .iter()
+                            .copied()
+                            .filter(|&(_, at)| possible.value(at))
+                            .collect::<Vec<_>>();
+                        if !kept.is_empty() {
+                            expected.push(kept);
+                        }
+                    }
+                    let before = context.memory().snapshot().reserved_bytes;
+                    #[cfg(debug_assertions)]
+                    let counts =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let mut pages = Vec::new();
+                    let result =
+                        join.match_positions(&probe, None, context, size, &mut |parents, build| {
+                            let BuildRows::Borrowed(Some(ids)) = build else {
+                                panic!("missing build positions")
+                            };
+                            pages.push(
+                                parents
+                                    .iter()
+                                    .copied()
+                                    .zip(ids.iter().copied())
+                                    .collect::<Vec<_>>(),
+                            );
+                            Ok(())
+                        });
+                    if !valid && matches {
+                        let error = result.unwrap_err();
+                        assert!(error.to_string().contains("utf-8"), "{error}");
+                        assert!(pages.iter().flatten().all(|&(p, _)| p == 0));
+                    } else {
+                        result?;
+                        assert_eq!(pages, expected);
+                    }
+                    #[cfg(debug_assertions)]
+                    assert_eq!(
+                        counts.finish().join_position_writes_avoided,
+                        if valid {
+                            2 * (64 - possible.true_count() as u64)
+                        } else {
+                            0
+                        }
+                    );
+                    assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn output_filter_validates_even_the_rejected_hidden_text() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
@@ -359,17 +626,7 @@ fn output_filter_validates_even_the_rejected_hidden_text() {
             join.finish_build(None, context)?;
             join.restrict_output(&filter, context)?;
             assert!(matches!(join.coverage, Some(Coverage::Possible(_))));
-            let binary = VarBinArray::from(vec![&b"ok"[..], &b"\xff"[..]]);
-            let slots = binary.slots().iter().cloned().collect();
-            let text = VarBinArray::try_from_parts(ArrayParts::new(
-                VarBin,
-                DType::Utf8(Nullability::NonNullable),
-                2,
-                binary.into_data(),
-                slots,
-            ))
-            .unwrap()
-            .into_array();
+            let text = probe_text(false);
             let left = StructArray::try_new(
                 FieldNames::from(["key", "id"]),
                 vec![
@@ -389,7 +646,7 @@ fn output_filter_validates_even_the_rejected_hidden_text() {
                 .unwrap_err();
             let probe = Batch::new(left.clone(), &binding.left_keys, context)?;
             let direct = join
-                .match_positions(&probe, context, 8, &mut |_, _| {
+                .match_positions(&probe, None, context, 8, &mut |_, _| {
                     panic!("an unchecked match escaped")
                 })
                 .unwrap_err();

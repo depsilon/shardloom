@@ -315,6 +315,7 @@ fn grouped_pairs_validate_rejected_decimal_coefficients_before_selection() {
     };
     let detail = file(&[("n", ints(&[1, 2, 1, 1])), ("other", ints(&[4, 3, 2, 9]))]);
     let dim = file(&[("n", ints(&[1, 2, 1]))]);
+    let other = key_fixture(&[Some(1), Some(2), Some(1)]);
     for last in [99, 10_000, -10_000] {
         let build = file(&[
             ("n", ints(&[1, 1, 2, 1, 1, 9])),
@@ -331,43 +332,48 @@ fn grouped_pairs_validate_rejected_decimal_coefficients_before_selection() {
             unreachable!()
         };
         filtered.predicate = Some(equal("n", 1));
-        let plan = grouped_pair(
-            detail.scan(),
-            VortexRelationalPlan::Scan(filtered),
-            build.scan(),
-            JoinKind::LeftSemi,
-            "amount",
-        );
-        let prepared = prepare(&[], &plan);
-        assert!(scheduled(&prepared));
-        let before = prepared.snapshot().reserved_without_source_segment_cache();
-        #[cfg(debug_assertions)]
-        let obs = Observation::start();
-        let result = prepared.collect_jsonl(&CancellationToken::default());
-        if last == 99 {
-            let out = result.unwrap();
-            assert_eq!(
-                json_rows(&out),
-                [
-                    json!({"position":4,"value":"decimal128(38,2):100"}),
-                    json!({"position":2,"value":null}),
-                    json!({"position":9,"value":null}),
-                ]
+        for (dimension, registered) in [
+            (VortexRelationalPlan::Scan(filtered), vec![]),
+            (other.scan(&["n"], Some(equal("n", 1))), vec![&other]),
+        ] {
+            let plan = grouped_pair(
+                detail.scan(),
+                dimension,
+                build.scan(),
+                JoinKind::LeftSemi,
+                "amount",
             );
+            let prepared = prepare(&registered, &plan);
+            assert!(scheduled(&prepared));
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
             #[cfg(debug_assertions)]
-            {
-                let obs = obs.finish();
-                assert_eq!((obs.group_domain_rows, obs.group_domain_kept), (6, 4));
+            let obs = Observation::start();
+            let result = prepared.collect_jsonl(&CancellationToken::default());
+            if last == 99 {
+                let out = result.unwrap();
+                assert_eq!(
+                    json_rows(&out),
+                    [
+                        json!({"position":4,"value":"decimal128(38,2):100"}),
+                        json!({"position":2,"value":null}),
+                        json!({"position":9,"value":null}),
+                    ]
+                );
+                #[cfg(debug_assertions)]
+                {
+                    let obs = obs.finish();
+                    assert_eq!((obs.group_domain_rows, obs.group_domain_kept), (6, 4));
+                }
+            } else {
+                let err = result.err().unwrap();
+                assert!(err.to_string().contains("precision"), "{err}");
+                assert_eq!(prepared.snapshot().completed_executions, 0);
             }
-        } else {
-            let err = result.err().unwrap();
-            assert!(err.to_string().contains("precision"), "{err}");
-            assert_eq!(prepared.snapshot().completed_executions, 0);
+            assert_eq!(
+                before,
+                prepared.snapshot().reserved_without_source_segment_cache()
+            );
         }
-        assert_eq!(
-            before,
-            prepared.snapshot().reserved_without_source_segment_cache()
-        );
     }
 }
 
@@ -731,6 +737,133 @@ fn projected_domain_requires_a_filtered_right_origin_and_independent_build() {
         };
         assert!(!scheduled(&prepared), "case {change}");
     }
+}
+
+fn held_keys(keys: &[Option<i64>]) -> Fixture {
+    let n = PrimitiveArray::from_option_iter(keys.iter().copied()).into_array();
+    let other = PrimitiveArray::from_iter(0..i64::try_from(keys.len()).unwrap()).into_array();
+    Fixture::new(
+        StructArray::from_fields(&[("n", n), ("other", other)])
+            .unwrap()
+            .into_array(),
+        2,
+    )
+}
+
+#[test]
+fn adjacent_domains_bind_each_owner_and_preserve_both_key_components() {
+    let keys: [&[Option<i64>]; 3] = [
+        &[Some(3), Some(8), Some(3), None, Some(3)],
+        &[Some(3), None, Some(3), Some(8)],
+        &[Some(3), Some(9), Some(3), None, Some(4), Some(3), Some(9)],
+    ];
+    let files = keys.map(held_keys);
+    let batches = keys.map(key_fixture);
+    for mask in 0_u8..8 {
+        let mut registered = vec![];
+        let [detail, dimension, build] = std::array::from_fn(|i| {
+            let predicate = (i == 1).then(|| equal("n", 3));
+            if mask & (1 << i) == 0 {
+                registered.push(&batches[i]);
+                batches[i].scan(&["n", "other"], predicate)
+            } else {
+                let VortexRelationalPlan::Scan(mut scan) = files[i].scan() else {
+                    unreachable!()
+                };
+                scan.predicate = predicate;
+                VortexRelationalPlan::Scan(scan)
+            }
+        });
+        let plan = adjacent_plan(detail, dimension, build, Side::Right);
+        let mut prepared = prepare(&registered, &plan);
+        assert!(scheduled(&prepared), "file mask {mask}");
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let token = CancellationToken::default();
+        let cancelled = prepared.for_each_batch(&token, |_, _| {
+            token.cancel();
+            Ok(())
+        });
+        assert!(cancelled.err().unwrap().to_string().contains("cancelled"));
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+        #[cfg(debug_assertions)]
+        let observed = Observation::start();
+        let out = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&out),
+            [(0, 0), (2, 0), (0, 2), (2, 2)].map(|(dim, pos)| json!({"dim":dim,"pos":pos})),
+            "file mask {mask}"
+        );
+        assert!(out.execution.native_io_certificate.is_certified());
+        #[cfg(debug_assertions)]
+        {
+            let counts = observed.finish();
+            assert_eq!(
+                (counts.adjacent_build_rows, counts.adjacent_build_kept),
+                (7, 3)
+            );
+        }
+        drop(out);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+        for i in 0..prepared.batch_sources.len() {
+            let usage = prepared.batch_sources[i].usage;
+            prepared.batch_sources[i].usage = batch_input::Usage::replay();
+            assert!(!scheduled(&prepared), "replay at {i}, mask {mask}");
+            prepared.batch_sources[i].usage = usage;
+            let local = prepared.batch_sources[i].local.take();
+            assert!(!scheduled(&prepared), "callback at {i}, mask {mask}");
+            prepared.batch_sources[i].local = local;
+        }
+    }
+}
+
+#[test]
+fn mixed_equality_declines_aliases_and_checks_generation_after_binding() {
+    let dimension = key_fixture(&[Some(3), Some(3)]);
+    let detail = held_keys(&[Some(3), Some(3)]);
+    let build = held_keys(&[Some(3), Some(8)]);
+    let make = |other: &Fixture| {
+        let plan = adjacent_plan(
+            detail.scan(),
+            dimension.scan(&["n", "other"], Some(equal("n", 3))),
+            other.scan(),
+            Side::Left,
+        );
+        prepare(&[&dimension], &plan)
+    };
+    let repeated = make(&detail);
+    assert!(!scheduled(&repeated));
+    assert_eq!(
+        json_rows(
+            &repeated
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap()
+        )
+        .len(),
+        4
+    );
+    let prepared = make(&build);
+    assert!(scheduled(&prepared));
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    build.replace();
+    assert!(
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
 }
 
 #[test]

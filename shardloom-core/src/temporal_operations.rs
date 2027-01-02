@@ -392,7 +392,25 @@ impl Kernel {
             } => {
                 return Ok(extract(self.civil(value)?, part));
             }
-            Kind::Date32 => i128::from(value) * NANOS_PER_DAY,
+            Kind::Date32 => {
+                // The caller checked the Date32 storage range. Use epoch
+                // days directly instead of a trip through nanoseconds.
+                let days = i32::try_from(value)
+                    .map_err(|_| failed("date32 ticks exceed signed 32-bit days"))?;
+                return Ok(match part {
+                    Part::Year => i64::from(crate::expression::date32_year(days)),
+                    Part::Month => i64::from(crate::expression::date32_month(days)),
+                    Part::Day => i64::from(crate::expression::date32_day(days)),
+                    Part::DayOfWeek => (value + 3).rem_euclid(7) + 1,
+                    Part::DayOfYear => {
+                        let year = crate::expression::date32_year(days);
+                        narrow(
+                            i128::from(days) - civil::days_from_civil(i64::from(year), 1, 1) + 1,
+                        )?
+                    }
+                    _ => unreachable!("only date parts bind to Date32"),
+                });
+            }
             Kind::Date64 => i128::from(value) * Unit::Milliseconds.nanoseconds(),
             Kind::Timestamp { unit, .. } | Kind::Time(unit) => {
                 i128::from(value) * unit.nanoseconds()

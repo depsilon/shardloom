@@ -41,6 +41,41 @@ impl<'a> BoundKeys<'a> {
             .chain(tail.iter().map(|&origin| self.input.view(origin)))
     }
 
+    /// Only the two cached views can be replaced without extending the
+    /// lifetime or allocation of a wider key. Keep every other coordinate.
+    pub(in crate::local_primitives) fn group(&self, index: usize) -> Result<KeyView<'a>> {
+        match index {
+            0 => self.first,
+            1 => self.second,
+            _ => None,
+        }
+        .ok_or_else(|| failed("projected group has no bound match coordinate"))
+    }
+
+    pub(in crate::local_primitives) fn with_projected_group<'b>(
+        &'b self,
+        index: usize,
+        values: &'b super::KeyColumn,
+    ) -> Result<BoundKeys<'b>> {
+        if values.len() != self.len() {
+            return Err(failed("projected group changed match cardinality"));
+        }
+        let mut keys = BoundKeys {
+            input: self.input,
+            first: self.first,
+            second: self.second,
+        };
+        let slot = match index {
+            0 => &mut keys.first,
+            1 => &mut keys.second,
+            _ => return Err(failed("projected group is outside the bound keys")),
+        };
+        *slot
+            .as_mut()
+            .ok_or_else(|| failed("projected group key is absent"))? = KeyView::Direct(values);
+        Ok(keys)
+    }
+
     pub(in crate::local_primitives) fn matched_decimal(&self, origin: Origin) -> Result<ArrayRef> {
         let KeyView::Direct(super::KeyColumn::Decimal(column)) = self.measure(origin)? else {
             return Err(failed("matched decimal is missing its selected owner"));
@@ -54,6 +89,18 @@ impl<'a> BoundKeys<'a> {
 }
 
 impl ProbeRows for BoundKeys<'_> {
+    fn checked_input(&self, proof: super::Checked<'_>) -> Result<&Input<'_>> {
+        if !std::ptr::eq(self.input.frame, proof.frame)
+            || !std::ptr::eq(self.input.fact, proof.fact)
+            || !std::ptr::eq(self.input.dimensions, proof.dimensions)
+        {
+            return Err(failed(
+                "probe validation belongs to a different match or source",
+            ));
+        }
+        Ok(self.input)
+    }
+
     fn first_key(&self) -> Result<KeyView<'_>> {
         self.first.ok_or_else(|| failed("probe key is absent"))
     }

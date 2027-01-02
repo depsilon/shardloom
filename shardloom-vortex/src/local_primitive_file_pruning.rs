@@ -106,7 +106,32 @@ pub(super) fn runtime_predicate_use(
     }
 }
 
-fn stat_value_as_i128(value: &StatValue) -> Option<i128> {
+/// Exact facts for one held integer field. Estimation stays in the
+/// planner. An absent or contradictory bound supplies no evidence.
+pub(super) fn integer_domain(
+    file: &VortexFile,
+    column: &str,
+    bound: &DType,
+) -> Option<(i128, i128, u64)> {
+    let DType::Struct(fields, vortex::array::dtype::Nullability::NonNullable) = file.dtype() else {
+        return None;
+    };
+    let (field, stats) = lookup_column_stats(column, fields, file.file_stats()?)?;
+    if &field != bound || !field.is_int() {
+        return None;
+    }
+    let rows = file.row_count();
+    let nulls = exact_null_count(stats, &field, rows)?;
+    let (min, max) = exact_minmax(stats, &field, rows, Some(nulls))?;
+    let bounds = (stat_value_as_i128(&min)?, stat_value_as_i128(&max)?);
+    let valid = rows.checked_sub(nulls)?;
+    if valid == 0 || valid == 1 && bounds.0 != bounds.1 {
+        return None;
+    }
+    Some((bounds.0, bounds.1, valid))
+}
+
+pub(super) fn stat_value_as_i128(value: &StatValue) -> Option<i128> {
     match value {
         StatValue::Int64(v) => Some(i128::from(*v)),
         StatValue::UInt64(v) => Some(i128::from(*v)),

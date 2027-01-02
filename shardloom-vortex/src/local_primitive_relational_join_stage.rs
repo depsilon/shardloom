@@ -113,7 +113,7 @@ impl Execution<'_, '_, '_> {
         input: JoinBuildInput,
         right: &Node,
         join: &mut Join<'_>,
-        build_filters: &[ProbeRuntimeFilter],
+        filters: &join_probe::Filters,
         retained: Option<&ProbeRuntimeFilter>,
     ) -> Result<bool> {
         #[cfg(test)]
@@ -126,14 +126,20 @@ impl Execution<'_, '_, '_> {
         // Resolve only proven source restrictions, exactly as Input::resolve
         // does for a serial build. A later predicate or a hidden-column
         // validation callback still owns its original position.
-        let Some(chain) = source_path::ScanPath::build(self.prepared, right, build_filters) else {
+        let Some(chain) = source_path::ScanPath::build(self.prepared, right, &filters.build) else {
             return Ok(false);
         };
         match input {
             JoinBuildInput::Consume => scan_parallel::try_build_witnesses(self, &chain, join),
-            JoinBuildInput::Retain(retention) => {
-                scan_parallel::try_build_records(self, &chain, right, join, retention, retained)
-            }
+            JoinBuildInput::Retain(retention) => scan_parallel::try_build_records(
+                self,
+                &chain,
+                right,
+                join,
+                retention,
+                retained,
+                filters.domains.as_ref(),
+            ),
         }
     }
 
@@ -182,9 +188,19 @@ impl Execution<'_, '_, '_> {
                 &sealed.filters,
             );
             #[cfg(feature = "native-plan-observation")]
-            self.context
-                .observe_physical(|work| work.mapped_filters(mapped.bindings))?;
-            earlier.filters.extend(mapped.into_proven_probes());
+            let mut bindings = mapped.bindings;
+            let proven = mapped.into_proven_probes();
+            #[cfg(feature = "native-plan-observation")]
+            {
+                bindings.forwarded_probe = if earlier.captured.is_none() {
+                    proven.len() as u64
+                } else {
+                    0
+                };
+                self.context
+                    .observe_physical(|work| work.mapped_filters(bindings))?;
+            }
+            earlier.filters.extend(proven);
         }
         Ok((sealed, earlier))
     }
@@ -295,10 +311,6 @@ impl Execution<'_, '_, '_> {
         let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
         let (build_input, deferred, mut filters) =
             self.bind_input(&mut join, left, right, spec, consumer)?;
-        #[cfg(feature = "native-plan-observation")]
-        if filters.bindings.considered != 0 {
-            context.observe_physical(|work| work.mapped_filters(filters.bindings))?;
-        }
         let can_capture = restriction.is_none()
             && parameter.is_none()
             && matches!(consumer, Consumer::Rows { pair: None, .. });
@@ -334,13 +346,13 @@ impl Execution<'_, '_, '_> {
         }
         join.finish_build(Some(&left.fields), context)?;
         let probe_filters = consumer.downstream();
-        if let Some(filter) = filters.after_match {
-            join.restrict_output(&filter, context)?;
+        if let Some(filter) = &filters.after_match {
+            join.restrict_output(filter, context)?;
         } else if !probe_filters.is_empty() {
             // Ordinary detached batches and private resident replay both
             // validated the retained decimal columns before publication.
-            let checked =
-                metrics.detaches_join_build() && !matches!(build_input, JoinBuildInput::Consume);
+            let checked = filters.proved_build_decimals
+                || metrics.detaches_join_build() && !matches!(build_input, JoinBuildInput::Consume);
             join.restrict_pairs(probe_filters, checked, context)?;
         }
         #[cfg(test)]
@@ -350,6 +362,18 @@ impl Execution<'_, '_, '_> {
         } else {
             Vec::new()
         };
+        if captured.is_none() && filters.after_match.is_some() {
+            filters.after_seal(&join, spec, probe_filters, metrics, &mut left_filters);
+        }
+        #[cfg(feature = "native-plan-observation")]
+        if filters.bindings.considered != 0 {
+            filters.bindings.forwarded_probe = if captured.is_none() {
+                filters.probe.len() as u64
+            } else {
+                0
+            };
+            context.observe_physical(|work| work.mapped_filters(filters.bindings))?;
+        }
         left_filters.extend(filters.probe);
 
         Ok(Sealed {
@@ -381,14 +405,14 @@ impl Execution<'_, '_, '_> {
         } = build;
         let (domain, retained) = super::group_domain::Restriction::for_build(restriction);
         context.check_cancelled()?;
-        let probes = std::mem::take(&mut filters.build);
         if deferred.is_none()
             && domain.is_none()
             && !filters.requires_build_callback()
-            && self.try_parallel_build(build_input, right, join, &probes, retained)?
+            && self.try_parallel_build(build_input, right, join, filters, retained)?
         {
             return Ok(());
         }
+        let probes = std::mem::take(&mut filters.build);
         let mut input = source_path::Input::resolve(prepared, right, &probes, false);
         // A grouped consumer receives evidence before reduction. A
         // neighbouring join uses it only on checked build batches below.

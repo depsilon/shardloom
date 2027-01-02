@@ -14,10 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analytics")]
 
 from query_surface.evidence import validate_computation
-from query_surface.parity_join_rows import DIRECT_CASES, check_contributions
+from query_surface.parity_join_rows import (
+    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, LOOKUP_FIELDS, PROBE_FIELDS, PRODUCT_FIELDS, SEALED_FIELDS,
+    check_contributions, check_join_filters, check_positions, check_probes, check_product_search,
+)
 from query_surface.physical_archive import (
     BINDINGS, COHORTS, DEMAND, GROUPS, MEMORY, NATIVE_READS, PROVIDERS, ROUTING, WORK,
-    counts, load, reservation_counts, scan_fields, session_name,
+    GROUPING_DIRECT, GROUPING_LIBRARIES, JOINS, JOIN_COUNTS, counts, join_counts, load,
+    reservation_counts, scan_fields, session_name,
 )
 
 
@@ -47,8 +51,7 @@ def population(path, header):
     return result
 
 
-def archive(stage):
-    root = FOLDER / "grouping" / stage
+def archive(root):
     work = population(root / "computation.csv", WORK)
     groups = population(root / "groups.csv", GROUPS)
     if set(work) != set(groups) or set(work) != set(CASES):
@@ -76,7 +79,151 @@ def archive(stage):
     return groups
 
 
+def check_reservations(case_test, root, data):
+    peaks = {}
+    pending = {(cohort, session_name(p, cohort, c), c): data[p, c]["output_rows"]
+               for (p, c), cohort in CASES.items()}
+    prior, isolated = {}, {}
+    for raw in records(root / "reservations.csv", MEMORY):
+        cohort, session, case, size = (raw.pop(key) for key in MEMORY[:4])
+        values = {k: int(v) if v else None for k, v in raw.items()}
+        m = reservation_counts(values, cohort == "isolation")
+        sequence, high = prior.get(session, (0, 0))
+        case_test.assertGreater(m["allocation_sequence"], sequence)
+        case_test.assertGreaterEqual(m["session_peak_bytes"], high)
+        prior[session] = m["allocation_sequence"], m["session_peak_bytes"]
+        if cohort == "isolation":
+            case_test.assertNotIn((session, case), isolated)
+            isolated[session, case] = (int(size), m["execution_peak_bytes"], m["session_peak_bytes"])
+        else:
+            case_test.assertEqual(int(size), pending.pop((cohort, session, case)))
+            peaks[session, case] = m["execution_peak_bytes"]
+    case_test.assertFalse(pending)
+    case_test.assertEqual(len(isolated), 6)
+    big, small = isolated["large", "1"], isolated["small", "1"]
+    case_test.assertEqual((big[0], small[0]), (196_609, 257))
+    case_test.assertLess(small[1], big[1])
+    for order, expected in (("large_small", (big, small)), ("small_large", (small, big))):
+        for i, control in enumerate(expected, 1):
+            case_test.assertEqual(isolated[order, str(i)][:2], control[:2])
+    case_test.assertGreaterEqual(isolated["large_small", "2"][2], big[1])
+    return peaks
+
+
 class ArchiveAdmissionTests(unittest.TestCase):
+    def test_search_requires_both_cost_populations_and_bounded_candidates(self):
+        zero = dict.fromkeys(PRODUCT_FIELDS, 0)
+        changed = dict(graphs=1, candidates=4, changed=1, greedy_build_rows=640,
+                       estimated_build_rows=132, greedy_build_bytes=30720, estimated_build_bytes=6336,
+                       greedy_probes=8, estimated_probes=516)
+        check_product_search(zero)
+        check_product_search(changed)
+        check_product_search(changed | dict(changed=0, estimated_build_rows=640,
+                                             estimated_build_bytes=30720, estimated_probes=8))
+        for key in PRODUCT_FIELDS:
+            for bad in ({k: v for k, v in changed.items() if k != key}, changed | {key: False},
+                        changed | {key: -1}, changed | {key: 2**64}):
+                with self.assertRaises(ValueError):
+                    check_product_search(bad)
+        for bad in (None, zero | {"graphs": 1}, zero | {"unknown": 0},
+                    changed | {"changed": 0}, changed | {"candidates": 721},
+                    changed | {"estimated_build_bytes": 50000}, changed | {"changed": 2},
+                    changed | {"estimated_probes": 0}):
+            with self.assertRaises(ValueError):
+                check_product_search(bad)
+
+    def test_dictionary_observations_require_complete_scope_and_real_counts(self):
+        old = dict.fromkeys(FILTER_FIELDS, 0)
+        old.update(considered=1, unproved_build_filter=1, unproved_build_text=1)
+        check_join_filters(old, legacy=True)
+        valid = old | dict(zip(DICTIONARY_FIELDS, (8, 4, 3, 0), strict=True))
+        valid.update(dict.fromkeys(SEALED_FIELDS, 0))
+        check_join_filters(valid)
+        check_join_filters(valid | {"dictionary_build_selected": 8})
+        check_join_filters(dict.fromkeys(valid, 0))
+        for bad in (old, valid | {"other": 0}, valid | {"unproved_probe": 1},
+                    valid | {"unproved_build_filter": 0}, valid | {"dictionary_build_selected": 9},
+                    valid | {"dictionary_build_labels": 33}, valid | {"after_match": 2}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_join_filters(bad)
+        for field in valid:
+            partial = valid.copy()
+            del partial[field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check_join_filters(partial)
+            for n in (True, None, -1, 2**64, "0"):
+                with self.subTest(field=field, value=n), self.assertRaises(ValueError):
+                    check_join_filters(valid | {field: n})
+        with self.assertRaises(ValueError):
+            check_join_filters(valid, legacy=True)
+
+    def test_lookup_evidence_is_distinct_from_dispatch(self):
+        old = dict.fromkeys(PROBE_FIELDS, 0)
+        old.update(index_rows=10, pipeline_rows=9, matched_rows=2)
+        check_probes(old, 10, legacy=True)
+        valid = old | dict.fromkeys(LOOKUP_FIELDS, 0)
+        valid.update(pipeline_heads=8, pipeline_lookups=3, sealed_hash_lookups=4,
+                     sealed_hash_rejections=5, directory_lookups=13)
+        check_probes(valid, 10)
+        with self.assertRaises(ValueError):
+            check_probes(valid, 10, legacy=True)
+        for field in valid:
+            partial = valid.copy()
+            del partial[field]
+            for bad in (partial, valid | {field: None}, valid | {field: True}):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    check_probes(bad, 10)
+        for change in (dict(pipeline_heads=2), dict(sealed_hash_lookups=2),
+                       dict(sealed_hash_rejections=4), dict(pipeline_rows=11),
+                       dict(index_rows=11), dict(matched_rows=11), dict(extra=1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_probes(valid | change, 10)
+
+    def test_position_evidence_separates_early_and_late_rejections(self):
+        old = dict(position_restriction_inputs=12, position_restriction_rows=4,
+                   position_membership_probes=11, position_membership_rows=2)
+        check_positions(old, legacy=True)
+        with self.assertRaises(ValueError):
+            check_positions(old)
+        for n in (0, 4, 8):
+            check_positions(old | dict(position_writes_avoided=n))
+        valid = old | dict(position_writes_avoided=8)
+        with self.assertRaises(ValueError):
+            check_positions(valid, legacy=True)
+        for key in valid:
+            for v in (None, False, -1, 2**64):
+                with self.subTest(key=key, v=v), self.assertRaises(ValueError):
+                    check_positions(valid | {key: v})
+        for bad in (dict(position_writes_avoided=9), dict(position_membership_rows=12),
+                    dict(position_restriction_rows=13)):
+            with self.assertRaises(ValueError):
+                check_positions(valid | bad)
+
+    def test_sealed_selection_needs_validation_and_a_real_consumer(self):
+        valid = dict.fromkeys(FILTER_FIELDS + DICTIONARY_FIELDS + SEALED_FIELDS, 0)
+        valid.update(considered=1, unproved_build_filter=1, after_match=1,
+                     sealed_build_inputs=8, sealed_build_selected=4, sealed_probe=1,
+                     sealed_intervals=1, forwarded_probe=1, membership_inputs=8,
+                     membership_selected=4)
+        check_join_filters(valid)
+        checked = valid | dict(checked_build_inputs=8, checked_build_selected=4)
+        check_join_filters(checked)
+        for change in (
+            dict(checked_build_inputs=9), dict(checked_build_selected=5),
+            dict(checked_build_selected=3), dict(after_match=0, sealed_build_inputs=0,
+                sealed_build_selected=0, sealed_probe=0, sealed_intervals=0,
+                forwarded_probe=0, unproved_build_filter=0),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_join_filters(checked | change)
+        for change in (
+            dict(sealed_build_selected=5), dict(membership_selected=9), dict(sealed_intervals=2),
+            dict(forwarded_probe=0), dict(forwarded_probe=2), dict(after_match=0, sealed_intervals=0),
+            dict(sealed_build_inputs=0, sealed_build_selected=0),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_join_filters(valid | change)
+
     def test_complete_positive_contribution_oracle_is_mandatory(self):
         path = Mock(spec=Path)
         control = dict.fromkeys(DIRECT_CASES, 1)
@@ -95,6 +242,48 @@ class ArchiveAdmissionTests(unittest.TestCase):
         del report["providers"]["ipc"]["q03"]
         with self.assertRaises(ValueError):
             read(control)
+
+    def test_grouping_replay_requires_its_own_library_and_control_schema(self):
+        path = Mock(spec=Path)
+        metadata = dict(observed=True, external_engine_invoked=False, fallback_attempted=False,
+                        claim_gate_status="not_claim_grade", library="a" * 64, oracle="b" * 64,
+                        requests="c" * 64, providers={p: dict.fromkeys(COHORTS["all"]) for p in PROVIDERS},
+                        contributions=dict.fromkeys(GROUPING_DIRECT, 1))
+        path.read_text.return_value = json.dumps(metadata)
+        with self.assertRaisesRegex(ValueError, "historical grouping library"):
+            load(path, "all", True, prior_grouping=True)
+        metadata["library"] = min(GROUPING_LIBRARIES[True])
+        path.read_text.return_value = json.dumps(metadata)
+        with self.assertRaisesRegex(ValueError, "contribution controls"):
+            load(path, "all", True)
+        self.assertEqual(load(path, "all", True, prior_grouping=True), metadata)
+        metadata["contributions"] = dict.fromkeys(DIRECT_CASES, 1)
+        path.read_text.return_value = json.dumps(metadata)
+        with self.assertRaisesRegex(ValueError, "contribution controls"):
+            load(path, "all", True, prior_grouping=True)
+
+    def test_join_archive_preserves_missing_observations_and_all_nine_stages(self):
+        zero = dict.fromkeys
+        stage = zero(("input_rows", "output_rows"), 0)
+        record = dict(counts=zero((*JOIN_COUNTS[:-1], "equality_probe_rows"), 0),
+                      join_filters=zero(FILTER_FIELDS, 0), probes=zero(PROBE_FIELDS, 0),
+                      ordinary_stages=[stage] * 9)
+        prior = join_counts(record, prior_grouping=True)
+        self.assertEqual(prior["stage8.output_rows"], 0)
+        for absent in ("position_writes_avoided", "product_search.graphs", "probes.sealed_hash_lookups",
+                       "join_filters.dictionary_build_inputs", "join_filters.sealed_build_inputs"):
+            self.assertNotIn(absent, prior)
+        with self.assertRaises(ValueError):
+            join_counts(record)
+        record["counts"]["position_writes_avoided"] = 0
+        record["join_filters"].update(zero(DICTIONARY_FIELDS + SEALED_FIELDS, 0))
+        record["probes"].update(zero(LOOKUP_FIELDS, 0))
+        record["product_search"] = zero(PRODUCT_FIELDS, 0)
+        self.assertEqual(join_counts(record), zero(JOINS[2:], 0))
+        for stages in ([stage] * 8, [stage] * 10, [dict(input_rows=0)] * 9,
+                       [stage | {"output_rows": True}] * 9):
+            with self.subTest(stages=stages), self.assertRaises(ValueError):
+                join_counts(record | {"ordinary_stages": stages})
 
     def test_a_matching_total_alone_cannot_prove_activation(self):
         base = dict(join_direct_aggregate_aggregate_rows=3, join_direct_aggregate_match_rows=4,
@@ -125,8 +314,8 @@ class ArchiveAdmissionTests(unittest.TestCase):
 class GroupedExecutionEvidenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.before = archive("before")
-        cls.after = archive("after")
+        cls.before = archive(FOLDER / "grouping/before")
+        cls.after = archive(FOLDER / "grouping/after")
 
     def test_complete_prior_population_and_unchanged_sources(self):
         previous = population(FOLDER / "computation-v3.csv", WORK)
@@ -246,32 +435,9 @@ class GroupedExecutionEvidenceTests(unittest.TestCase):
     def test_every_collection_has_a_verified_memory_boundary(self):
         peaks = {}
         for stage, data in (("before", self.before), ("after", self.after)):
-            pending = {(cohort, session_name(p, cohort, c), c): data[p, c]["output_rows"]
-                       for (p, c), cohort in CASES.items()}
-            prior, isolated = {}, {}
-            for raw in records(FOLDER / "grouping" / stage / "reservations.csv", MEMORY):
-                cohort, session, case, size = (raw.pop(key) for key in MEMORY[:4])
-                values = {k: int(v) if v else None for k, v in raw.items()}
-                m = reservation_counts(values, cohort == "isolation")
-                sequence, high = prior.get(session, (0, 0))
-                self.assertGreater(m["allocation_sequence"], sequence)
-                self.assertGreaterEqual(m["session_peak_bytes"], high)
-                prior[session] = m["allocation_sequence"], m["session_peak_bytes"]
-                if cohort == "isolation":
-                    self.assertNotIn((session, case), isolated)
-                    isolated[session, case] = (int(size), m["execution_peak_bytes"], m["session_peak_bytes"])
-                else:
-                    self.assertEqual(int(size), pending.pop((cohort, session, case)))
-                    peaks[stage, session, case] = m["execution_peak_bytes"]
-            self.assertFalse(pending)
-            self.assertEqual(len(isolated), 6)
-            big, small = isolated["large", "1"], isolated["small", "1"]
-            self.assertEqual((big[0], small[0]), (196_609, 257))
-            self.assertLess(small[1], big[1])
-            for order, expected in (("large_small", (big, small)), ("small_large", (small, big))):
-                for i, control in enumerate(expected, 1):
-                    self.assertEqual(isolated[order, str(i)][:2], control[:2])
-            self.assertGreaterEqual(isolated["large_small", "2"][2], big[1])
+            values = check_reservations(self, FOLDER / "grouping" / stage, data)
+            for (session, case), value in values.items():
+                peaks[stage, session, case] = value
 
         # Preserve higher execution peaks alongside the reductions in merge work.
         for provider, changes in (("parquet", (339_202, 13_722_542, 819_762)),

@@ -36,6 +36,16 @@ struct BoundStage {
     mapping: dimension::Mapping,
 }
 
+impl BoundStage {
+    /// A paired membership test may use a different column from the
+    /// equality key. Keep its origin separate from the probe key arity.
+    fn paired_field(&self) -> Option<&Origin> {
+        self.join
+            .paired_column()
+            .map(|i| &self.validation.values[i])
+    }
+}
+
 pub(in super::super) struct Execution {
     pub(super) position_plan: bool,
     stages: ReservedVec<BoundStage>,
@@ -449,6 +459,8 @@ impl Reduction {
                 validation,
                 if terminal {
                     &self.measures.required.values
+                } else if let Some(field) = rest[0].paired_field() {
+                    std::slice::from_ref(field)
                 } else {
                     &[]
                 },
@@ -460,14 +472,7 @@ impl Reduction {
             record_matches(work, 1, rows, validation.len(), terminal)?;
             let input = input.bind_keys()?;
             if let Some(page) = self.page.as_ref().filter(|_| terminal) {
-                let values = page.evaluate(&input, context)?;
-                aggregate.consume_projected_matches(
-                    &input,
-                    &values,
-                    &self.dtype,
-                    context,
-                    batch_rows,
-                )
+                page.consume(&input, aggregate, &self.dtype, context, batch_rows)
             } else if terminal {
                 if let Some(domain) = &self.products
                     && aggregate.try_group_products(
@@ -504,9 +509,10 @@ impl Reduction {
             let from_source = |origin: &Origin| origin.source == source;
             self.groups.values.iter().any(from_source)
                 || self.measures.required.values.iter().any(from_source)
-                || rest
-                    .iter()
-                    .any(|next| next.keys.values.iter().any(from_source))
+                || rest.iter().any(|next| {
+                    next.keys.values.iter().any(from_source)
+                        || next.paired_field().is_some_and(from_source)
+                })
                 || validation.iter().any(|field| {
                     from_source(field) && !parent.is_some_and(|proof| proof.covers(field))
                 })
@@ -521,15 +527,19 @@ impl Reduction {
             }
             return context.check_cancelled();
         }
-        stage
-            .join
-            .match_positions(keys, context, batch_rows, &mut |parents, right| {
+        stage.join.match_positions(
+            keys,
+            parent.map(|proof| (proof, validation.as_slice())),
+            context,
+            batch_rows,
+            &mut |parents, right| {
                 let (right, nullable) = match right {
                     BuildRows::Borrowed(rows) => (rows, None),
                     BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
                 };
                 let frame = Frame::select(parent_frame, parents, right, context, needed)?;
                 accept(frame, nullable)
-            })
+            },
+        )
     }
 }

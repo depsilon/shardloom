@@ -20,6 +20,11 @@ page at all. G228 folded 4,063,266 of 4,074,576 contributions on separate
 controls. Check what the current expression and grouping owners still build
 before adding a specialized loop. Neither count measures a scored speedup.
 
+[5E installed controls](joins.md#scope-of-the-8e-review) now show where
+the same owners pass validated positions, reuse computed values or
+narrow a build before lookup. Check the remaining costs against that
+evidence when 8E starts. All 31 original reviews remain open.
+
 ## Decision for each row
 
 All rows start **open for 8E review**. Keep the archived verdict. First show

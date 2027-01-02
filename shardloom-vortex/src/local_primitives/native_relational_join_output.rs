@@ -3,7 +3,9 @@
 //! discharge validation in that sequence and transfer only possible rows.
 
 use super::super::{
+    native_capacity::{ReservedVec, has_headroom},
     native_payload,
+    native_relational_index::ProbeMembership,
     native_relational_probe_filter::{
         ProbeRuntimeFilter, apply_membership_mask, is_infallible_payload_dtype,
     },
@@ -13,6 +15,9 @@ use super::{
     Side, Table, failed, logical_field_from_native_array,
 };
 
+use std::sync::Arc;
+use vortex::buffer::{BitBuffer, BitBufferMutView};
+
 #[path = "native_relational_join_paired.rs"]
 mod paired;
 
@@ -20,8 +25,17 @@ mod paired;
 /// join may instead own an immutable selection over the same row space.
 pub(super) enum Coverage {
     Matched(RowCoverage),
-    Possible(RowCoverage),
+    Possible(BitBuffer),
     Paired(Box<paired::Keys>),
+}
+
+/// The position consumer establishes complete validation for a parent
+/// match before lending its probe selection. Original batches still owe
+/// the entire selected-value barrier before a pair can be removed.
+#[derive(Clone, Copy)]
+pub(super) enum ProbeCheck<'a> {
+    Batch(&'a ArrayRef),
+    Validated,
 }
 
 fn safe(dtype: &DType) -> bool {
@@ -71,9 +85,21 @@ impl Join<'_> {
                 _ => return Ok(()),
             }
         }
-        let Some(mut possible) = RowCoverage::try_for_domain(self.right.rows(), context)? else {
+        let rows = self.right.rows();
+        let bytes = rows.div_ceil(8);
+        if rows == 0 || !has_headroom(context.memory(), bytes as u64) {
+            return Ok(());
+        }
+        let Some(mut storage) = ReservedVec::try_with_capacity(context.memory(), bytes)? else {
             return Ok(());
         };
+        // A sealed inner build never marks new positions while probing.
+        // Both consumers share this lease, including on parallel lanes.
+        for start in (0..bytes).step_by(8192) {
+            context.check_cancelled()?;
+            storage.values.resize((start + 8192).min(bytes), 0u8);
+        }
+        let mut possible = BitBufferMutView::new(&mut storage.values, rows);
         let mut kept = 0;
         for (start, batch) in self.right.batches() {
             context.check_cancelled()?;
@@ -97,14 +123,89 @@ impl Join<'_> {
                     context.check_cancelled()?;
                 }
                 if mask.value(i) {
-                    possible.insert(start + i);
+                    possible.set(start + i);
                 }
             }
         }
-        if kept <= self.right.rows() / 2 {
-            self.coverage = Some(Coverage::Possible(possible));
+        if kept <= rows / 2 {
+            let (bytes, lease) = storage.into_parts();
+            let owner = crate::owned_buffers::retain_credit(bytes.into(), lease);
+            self.coverage = Some(Coverage::Possible(BitBuffer::new(owner, rows)));
+            #[cfg(feature = "native-plan-observation")]
+            context.observe_physical(|work| {
+                let b = &mut work.join_filters;
+                b.sealed_build_inputs = b.sealed_build_inputs.saturating_add(rows as u64);
+                b.sealed_build_selected = b.sealed_build_selected.saturating_add(kept as u64);
+            })?;
         }
         Ok(())
+    }
+
+    /// Construction of Possible discharges the selected and hidden build
+    /// fields. The caller must separately establish all probe obligations.
+    pub(in crate::local_primitives) fn checked_output_build(&self) -> bool {
+        matches!(self.coverage, Some(Coverage::Possible(_)))
+    }
+
+    /// A complete physical sequence maps each signed key to its *row*
+    /// ordinal. A hashed first occurrence or a run may have duplicates.
+    /// Keep the original bounds, and lend the same immutable selection to
+    /// the probe. The join still checks each candidate and exact match.
+    pub(in crate::local_primitives) fn lend_restricted_interval(
+        &self,
+        filters: &mut [ProbeRuntimeFilter],
+    ) -> bool {
+        let (Some(Coverage::Possible(bits)), Some(range), [filter]) =
+            (&self.coverage, self.index.consecutive(), filters)
+        else {
+            return false;
+        };
+        if filter.probe_columns != self.spec.left_keys
+            || !matches!(
+                filter.membership.as_deref(),
+                Some(ProbeMembership::Ordinals(_))
+            )
+            || bits.len() != self.right.rows()
+        {
+            return false;
+        }
+        filter.membership = Some(Arc::new(ProbeMembership::Covered {
+            range,
+            bits: bits.clone(),
+        }));
+        true
+    }
+
+    /// Only the sealed bitmap holds complete build proofs. If a repeated
+    /// probe value would otherwise be gathered once for each duplicate, try
+    /// the immutable batch once. An invalid *unmatched* value may be legal,
+    /// so an inconclusive check leaves the original page validator in charge.
+    pub(super) fn early_selection(
+        &self,
+        check: ProbeCheck<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<&BitBuffer>> {
+        let Some(Coverage::Possible(bits)) = &self.coverage else {
+            return Ok(None);
+        };
+        if bits.len() != self.right.rows() {
+            return Err(failed("sealed join selection changed extent"));
+        }
+        if let ProbeCheck::Batch(left) = check {
+            for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
+                if *side != Side::Left || safe(dtype) {
+                    continue;
+                }
+                context.check_cancelled()?;
+                if !self.index.has_duplicates()
+                    || self.right.rows() < left.len()
+                    || !checked_field(left, name, dtype, context, true)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(bits))
     }
 
     pub(super) fn select_output(
@@ -114,7 +215,7 @@ impl Join<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         self.select_positions(
-            left,
+            ProbeCheck::Batch(left),
             &mut pairs.left.values,
             &mut pairs.right.values,
             super::SourceRow::get,
@@ -126,7 +227,7 @@ impl Join<'_> {
     /// on the complete page, including pairs the downstream join can skip.
     pub(super) fn select_positions<T: Copy>(
         &self,
-        left: &ArrayRef,
+        check: ProbeCheck<'_>,
         probe: &mut Vec<T>,
         build: &mut Vec<T>,
         position: impl Fn(T) -> Option<usize>,
@@ -146,9 +247,12 @@ impl Join<'_> {
         // The signed and unrestricted temporal domains have no failing
         // values. Build fields were checked before publication. Validate
         // all other fields before changing positions.
-        let mut indices = None;
-        for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
-            if *side == Side::Left && !safe(dtype) {
+        if let ProbeCheck::Batch(left) = check {
+            let mut indices = None;
+            for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
+                if *side != Side::Left || safe(dtype) {
+                    continue;
+                }
                 if indices.is_none() {
                     indices = Some(super::take_indices(
                         left.len(),
@@ -174,7 +278,7 @@ impl Join<'_> {
             }
             let ordinal = position(build[i])
                 .ok_or_else(|| failed("inner join is missing a build ordinal"))?;
-            if possible.contains(ordinal) {
+            if possible.value(ordinal) {
                 probe[kept] = probe[i];
                 build[kept] = build[i];
                 kept += 1;
@@ -221,19 +325,38 @@ pub(super) fn checked_batches<'a>(
         if batch.array.is_empty() {
             continue;
         }
-        let values = logical_field_from_native_array(&batch.array, name)?;
-        if values.dtype() != dtype || values.len() != batch.array.len() {
-            return Ok(false);
-        }
-        // Unmatched rows do not owe selected-value validation. If a
-        // complete proof fails, leave every match and error in place.
-        if !(matches!(dtype, DType::Decimal(..)) && native_payload::narrow_coefficients(&values))
-            && (!allow_validation
-                || native_payload::validate_selection(&values, None, dtype, context).is_err())
-        {
-            context.check_cancelled()?;
+        if !checked_field(&batch.array, name, dtype, context, allow_validation)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+// This proof is optional. Keep failures on the exact match path so that
+// missing or malformed values outside its selection cannot raise an error.
+fn checked_field(
+    array: &ArrayRef,
+    name: &str,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+    allow_validation: bool,
+) -> Result<bool> {
+    let Ok(values) = logical_field_from_native_array(array, name) else {
+        context.check_cancelled()?;
+        return Ok(false);
+    };
+    if values.dtype() != dtype || values.len() != array.len() {
+        return Ok(false);
+    }
+    if matches!(dtype, DType::Decimal(..))
+        && native_payload::covers_narrow_decimals(&values, context)?
+    {
+        return Ok(true);
+    }
+    if allow_validation && native_payload::validate_selection(&values, None, dtype, context).is_ok()
+    {
+        return Ok(true);
+    }
+    context.check_cancelled()?;
+    Ok(false)
 }

@@ -504,3 +504,59 @@ fn expression_reuse_returns_owned_values_and_preserves_checks_and_cancellation()
     drop(retained);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
+
+#[test]
+fn expression_reuse_on_matched_pages_resolves_only_completed_original_slots() {
+    let mut expressions = vec![
+        column("group"),
+        product(),
+        column("key"),
+        product(),
+        binary(product(), BinaryOp::Subtract, column("a")),
+    ];
+    Expression::bind_projection_reuse(&mut expressions);
+    let field = PrimitiveArray::from_option_iter([Some(5_i64), None, Some(-3)]).into_array();
+    let input = StructArray::from_fields(&[("a", field)])
+        .unwrap()
+        .into_array();
+    let slots = [(1, "price".into()), (3, "alias".into()), (4, "net".into())];
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let baseline = session.memory().snapshot().reserved_bytes;
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let price = expressions[1].evaluate(&input, context)?;
+            let prior = std::slice::from_ref(&price);
+            assert!(
+                expressions[3]
+                    .evaluate_matched(&input, context, &slots, &[])
+                    .is_err()
+            );
+            assert!(
+                expressions[3]
+                    .evaluate_matched(&input, context, &slots[1..], prior)
+                    .is_err()
+            );
+            assert!(
+                expressions[4]
+                    .evaluate_matched(&input, context, &slots, prior)
+                    .is_err()
+            );
+            let alias = expressions[3].evaluate_matched(&input, context, &slots, prior)?;
+            assert!(ArrayRef::ptr_eq(&price, &alias));
+            let result =
+                expressions[4].evaluate_matched(&input, context, &slots, &[price, alias])?;
+            let mut execution = context.native_session().create_execution_ctx();
+            for (i, expected) in [Some(5_i64), None, Some(-3)].into_iter().enumerate() {
+                assert_eq!(
+                    result.execute_scalar(i, &mut execution).unwrap(),
+                    expected.map_or_else(
+                        || Scalar::null(expressions[4].dtype.clone()),
+                        |value| Scalar::primitive(value, Nullability::Nullable)
+                    )
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, baseline);
+}

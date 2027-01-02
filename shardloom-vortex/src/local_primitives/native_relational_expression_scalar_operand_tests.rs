@@ -1,4 +1,5 @@
 use super::*;
+use crate::local_primitives::native_relational_expression::Completed;
 use shardloom_core::FloatPolicy;
 
 fn original(
@@ -352,7 +353,7 @@ fn prepared_scalar_operands_decline_before_evaluation_and_preserve_completed_chi
                         &expression,
                         &input,
                         context,
-                        Some(&[]),
+                        Some(&Completed::Dense(&[])),
                         &missing,
                         op,
                         &value

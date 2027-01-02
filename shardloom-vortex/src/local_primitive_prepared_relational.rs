@@ -448,6 +448,8 @@ pub struct PreparedVortexRelational {
     source_paths: Vec<PathBuf>,
     root: PreparedRoot,
     policy: VortexLocalPrimitiveExecutionPolicy,
+    #[cfg(feature = "native-plan-observation")]
+    product_search: crate::native_physical_observation::ProductSearch,
     binding_metadata: MemoryLease,
     #[cfg(feature = "vortex-write")]
     spill: Option<BoundSpill>,
@@ -1053,6 +1055,8 @@ pub fn prepare_relational_with_owner(
         #[cfg(feature = "vortex-write")]
         owned_array_sources,
         batch_sources,
+        #[cfg(feature = "native-plan-observation")]
+        product_search,
         metadata,
     } = preparation.binding.finish()?;
     #[cfg(feature = "vortex-write")]
@@ -1094,6 +1098,8 @@ pub fn prepare_relational_with_owner(
         source_paths,
         root: PreparedRoot::Bound(Box::new(root)),
         policy,
+        #[cfg(feature = "native-plan-observation")]
+        product_search,
         binding_metadata: metadata,
         #[cfg(feature = "vortex-write")]
         spill,
@@ -1123,6 +1129,8 @@ pub fn prepare_relational_in_session(
         #[cfg(feature = "vortex-write")]
         owned_array_sources,
         batch_sources,
+        #[cfg(feature = "native-plan-observation")]
+        product_search,
         metadata,
     } = binding.finish()?;
     #[cfg(feature = "vortex-write")]
@@ -1155,6 +1163,8 @@ pub fn prepare_relational_in_session(
         source_paths,
         root: PreparedRoot::Bound(Box::new(root)),
         policy,
+        #[cfg(feature = "native-plan-observation")]
+        product_search,
         binding_metadata: metadata,
         #[cfg(feature = "vortex-write")]
         spill: None,
@@ -2108,6 +2118,7 @@ impl PreparedVortexRelational {
                 work.publication_batches = batches;
                 work.publication_rows = rows;
             });
+            completed.product_search = self.product_search;
             computation.complete(&mut completed);
             let proof = &mut certificate.source_pushdown_report.proof_basis;
             proof.push_str(" native_completed_v1=");

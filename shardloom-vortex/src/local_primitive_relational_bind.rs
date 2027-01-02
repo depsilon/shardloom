@@ -31,6 +31,7 @@ mod filtered_set;
 mod grouping;
 #[path = "local_primitive_relational_held_demand.rs"]
 mod held_demand;
+pub(super) use held_demand::selected_text_proved;
 #[path = "local_primitive_relational_join_demand.rs"]
 mod join_demand;
 #[path = "local_primitive_relational_join_order.rs"]
@@ -82,6 +83,8 @@ pub(super) struct Binder<'a> {
     // Scoped to the current branch. Direct output and prefix consumers
     // observe the written product's left-to-right enumeration order.
     product_order: cross::Order,
+    #[cfg(feature = "native-plan-observation")]
+    product_search: crate::native_physical_observation::ProductSearch,
     demanded_retained: usize,
     observation_names: std::collections::BTreeSet<String>,
     execution: Option<dynamic::ExecutionBinding<'a>>,
@@ -129,6 +132,8 @@ pub(super) struct BoundSources {
         crate::owned_array_source::OwnedArraySource,
     )>,
     pub(super) batch_sources: Vec<super::batch_input::Source>,
+    #[cfg(feature = "native-plan-observation")]
+    pub(super) product_search: crate::native_physical_observation::ProductSearch,
     pub(super) metadata: MemoryLease,
 }
 
@@ -198,6 +203,8 @@ impl<'a> Binder<'a> {
             bound_file_scans: 0,
             repeated_files: Vec::new(),
             product_order: cross::Order::Written,
+            #[cfg(feature = "native-plan-observation")]
+            product_search: crate::native_physical_observation::ProductSearch::default(),
             demanded_retained: 0,
             observation_names: std::collections::BTreeSet::new(),
             execution: None,
@@ -278,6 +285,8 @@ impl<'a> Binder<'a> {
             #[cfg(feature = "vortex-write")]
             owned_array_sources,
             batch_sources,
+            #[cfg(feature = "native-plan-observation")]
+            product_search: self.product_search,
             metadata: self.metadata,
         })
     }

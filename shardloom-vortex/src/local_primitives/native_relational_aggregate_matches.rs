@@ -217,8 +217,8 @@ impl Aggregate<'_> {
         Ok(ordinals)
     }
 
-    /// Only the projected measures have a new row owner. Their ordinals
-    /// still address the exact same match frame as the borrowed group keys.
+    /// Projected measures and any derived key share match order with the
+    /// borrowed keys. Every ordinal addresses the same validated frame.
     pub(in crate::local_primitives) fn consume_projected_matches(
         &mut self,
         input: &BoundKeys<'_>,

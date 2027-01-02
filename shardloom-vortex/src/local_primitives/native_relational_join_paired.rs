@@ -10,7 +10,7 @@ use crate::local_primitives::{
     native_capacity::{ReservedVec, bytes, has_headroom},
     native_relational_expression::keys,
     native_relational_index::{ProbeBloomFilter, ProbeMembership},
-    native_relational_keys::KeyColumn,
+    native_relational_keys::{KeyColumn, KeyView},
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
 use rustc_hash::FxHasher;
@@ -134,21 +134,36 @@ impl Join<'_> {
         Ok(column)
     }
 
+    /// Ordinal in the original projection, including validation-only fields.
+    pub(in crate::local_primitives) fn paired_column(&self) -> Option<usize> {
+        match &self.coverage {
+            Some(Coverage::Paired(keys)) => Some(keys.probe),
+            _ => None,
+        }
+    }
+
     /// Prepare one probe key per input batch, regardless of how many
     /// output pages its duplicate matches would fill.
-    pub(in super::super) fn paired_probe(
+    pub(in super::super) fn pair_column(
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<Selection<'_>>> {
-        let Some(Coverage::Paired(keys)) = &self.coverage else {
+    ) -> Result<Option<KeyColumn>> {
+        match self.paired_column() {
+            Some(index) => self.pair_key(input, index, context),
+            None => Ok(None),
+        }
+    }
+
+    pub(in super::super) fn paired_probe<'a>(
+        &'a self,
+        probe: Option<KeyView<'a>>,
+    ) -> Result<Option<Selection<'a>>> {
+        let (Some(Coverage::Paired(keys)), Some(probe)) = (&self.coverage, probe) else {
             return Ok(None);
         };
         let ProbeMembership::Bloom(bloom) = keys.filter.as_ref() else {
             return Err(failed("paired join filter changed membership kind"));
-        };
-        let Some(probe) = self.pair_key(input, keys.probe, context)? else {
-            return Ok(None);
         };
         Ok(Some(Selection {
             probe,
@@ -163,7 +178,7 @@ impl Join<'_> {
 }
 
 pub(in super::super) struct Selection<'a> {
-    probe: KeyColumn,
+    probe: KeyView<'a>,
     bloom: &'a ProbeBloomFilter,
     table: &'a Table,
     build: &'a [KeyColumn],
@@ -173,6 +188,11 @@ pub(in super::super) struct Selection<'a> {
 }
 
 impl Selection<'_> {
+    fn hash_probe(&self, row: usize, hash: &mut FxHasher) -> Result<bool> {
+        let (column, at) = self.probe.at(row)?;
+        column.hash_into(at, hash)
+    }
+
     /// Keep a continuation of the original composite hash for a run
     /// of equal probe positions. Finalized hashes cannot be combined.
     fn prefix(&mut self, row: usize) -> Result<Option<FxHasher>> {
@@ -182,7 +202,7 @@ impl Selection<'_> {
             return Ok(value.clone());
         }
         let mut hash = FxHasher::default();
-        let value = self.probe.hash_into(row, &mut hash)?.then_some(hash);
+        let value = self.hash_probe(row, &mut hash)?.then_some(hash);
         self.prefix = Some((row, value.clone()));
         Ok(value)
     }
@@ -211,7 +231,7 @@ impl Selection<'_> {
         };
         let (segment, row) = self.table.locate(ordinal)?;
         Ok(self.build[segment].hash_into(row, &mut hash)?
-            && (!self.build_first || self.probe.hash_into(left, &mut hash)?)
+            && (!self.build_first || self.hash_probe(left, &mut hash)?)
             && self.bloom.contains(hash.finish()))
     }
 }
