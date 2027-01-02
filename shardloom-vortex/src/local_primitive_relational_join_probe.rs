@@ -214,6 +214,9 @@ pub(super) struct Filters {
     pub(super) after_match: Option<ProbeRuntimeFilter>,
     deferred: Option<ProbeRuntimeFilter>,
     check_text: bool,
+    /// All retained decimal fields were already proved against their original
+    /// immutable source. A temporary credit for checking text is insufficient.
+    pub(super) proved_build_decimals: bool,
     sealed_probe: Option<SealedProbe>,
     pub(super) domains: Option<Domains>,
     #[cfg(feature = "native-plan-observation")]
@@ -408,6 +411,9 @@ pub(super) fn input_filters(
                     proved
                 }),
         });
+    // Reuse the field proofs above when a later composite key spans
+    // both sides. Detached intake still owes its actual checked copy.
+    filters.proved_build_decimals = can_probe && !small && !metrics.detaches_join_build();
     let mut can_build = None;
     let probe_checked = || {
         validated_input(prepared, left, true)

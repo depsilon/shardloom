@@ -573,6 +573,10 @@ impl<'a> Join<'a> {
             let Some(value) = key.exact_i64(local)? else {
                 return Ok(None);
             };
+            #[cfg(feature = "native-plan-observation")]
+            crate::native_physical_observation::record_probe(|p| {
+                p.ordinal_lookups = p.ordinal_lookups.saturating_add(1);
+            });
             let found = if let Some(runs) = runs {
                 runs.entry(value).map(|entry| (entry, runs.first(entry)))
             } else {

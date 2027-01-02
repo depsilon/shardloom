@@ -15,7 +15,8 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 
 from query_surface.evidence import validate_computation
 from query_surface.parity_join_rows import (
-    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, SEALED_FIELDS, check_contributions, check_join_filters,
+    DICTIONARY_FIELDS, DIRECT_CASES, FILTER_FIELDS, LOOKUP_FIELDS, PROBE_FIELDS, SEALED_FIELDS,
+    check_contributions, check_join_filters, check_positions, check_probes,
 )
 from query_surface.physical_archive import (
     BINDINGS, COHORTS, DEMAND, GROUPS, MEMORY, NATIVE_READS, PROVIDERS, ROUTING, WORK,
@@ -103,6 +104,48 @@ class ArchiveAdmissionTests(unittest.TestCase):
                     check_join_filters(valid | {field: n})
         with self.assertRaises(ValueError):
             check_join_filters(valid, legacy=True)
+
+    def test_lookup_evidence_is_distinct_from_dispatch(self):
+        old = dict.fromkeys(PROBE_FIELDS, 0)
+        old.update(index_rows=10, pipeline_rows=9, matched_rows=2)
+        check_probes(old, 10, legacy=True)
+        valid = old | dict.fromkeys(LOOKUP_FIELDS, 0)
+        valid.update(pipeline_heads=8, pipeline_lookups=3, sealed_hash_lookups=4,
+                     sealed_hash_rejections=5, directory_lookups=13)
+        check_probes(valid, 10)
+        with self.assertRaises(ValueError):
+            check_probes(valid, 10, legacy=True)
+        for field in valid:
+            partial = valid.copy()
+            del partial[field]
+            for bad in (partial, valid | {field: None}, valid | {field: True}):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    check_probes(bad, 10)
+        for change in (dict(pipeline_heads=2), dict(sealed_hash_lookups=2),
+                       dict(sealed_hash_rejections=4), dict(pipeline_rows=11),
+                       dict(index_rows=11), dict(matched_rows=11), dict(extra=1)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_probes(valid | change, 10)
+
+    def test_position_evidence_separates_early_and_late_rejections(self):
+        old = dict(position_restriction_inputs=12, position_restriction_rows=4,
+                   position_membership_probes=11, position_membership_rows=2)
+        check_positions(old, legacy=True)
+        with self.assertRaises(ValueError):
+            check_positions(old)
+        for n in (0, 4, 8):
+            check_positions(old | dict(position_writes_avoided=n))
+        valid = old | dict(position_writes_avoided=8)
+        with self.assertRaises(ValueError):
+            check_positions(valid, legacy=True)
+        for key in valid:
+            for v in (None, False, -1, 2**64):
+                with self.subTest(key=key, v=v), self.assertRaises(ValueError):
+                    check_positions(valid | {key: v})
+        for bad in (dict(position_writes_avoided=9), dict(position_membership_rows=12),
+                    dict(position_restriction_rows=13)):
+            with self.assertRaises(ValueError):
+                check_positions(valid | bad)
 
     def test_sealed_selection_needs_validation_and_a_real_consumer(self):
         valid = dict.fromkeys(FILTER_FIELDS + DICTIONARY_FIELDS + SEALED_FIELDS, 0)

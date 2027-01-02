@@ -491,6 +491,119 @@ fn output_filter_keeps_possible_positions_in_duplicate_order_across_batches() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+fn probe_text(valid: bool) -> ArrayRef {
+    let second: &[u8] = if valid { b"ok" } else { b"\xff" };
+    let binary = VarBinArray::from(vec![&b"ok"[..], second]);
+    let slots = binary.slots().iter().cloned().collect();
+    VarBinArray::try_from_parts(ArrayParts::new(
+        VarBin,
+        DType::Utf8(Nullability::NonNullable),
+        2,
+        binary.into_data(),
+        slots,
+    ))
+    .unwrap()
+    .into_array()
+}
+
+#[test]
+fn output_filter_prunes_proven_duplicates_before_buffering_in_original_pages() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let filter = restriction(context)?;
+            let mut binding = spec(Kind::Inner);
+            binding.retained = Some(vec![false, true]);
+            binding.fields[0].1 = DType::Utf8(Nullability::NonNullable);
+            let mut join = Join::new(&binding, context.memory())?;
+            let ids = (0..64)
+                .map(|i| if i % 7 == 0 { 11 } else { i })
+                .collect::<Vec<_>>();
+            let right = input(&[Some(7); 64], &ids);
+            let possible =
+                apply_membership_mask(&right, std::slice::from_ref(&filter), None, context)?
+                    .into_mask();
+            assert!((1..32).contains(&possible.true_count()));
+            join.build(right, context, 8)?;
+            join.finish_build(None, context)?;
+            join.restrict_output(&filter, context)?;
+            for (valid, matches) in [(true, true), (false, false), (false, true)] {
+                let text = probe_text(valid);
+                let left = StructArray::try_new(
+                    FieldNames::from(["key", "id"]),
+                    vec![
+                        PrimitiveArray::from_option_iter([Some(7_u64), matches.then_some(7)])
+                            .into_array(),
+                        text,
+                    ],
+                    2,
+                    Validity::NonNullable,
+                )
+                .unwrap()
+                .into_array();
+                let probe = Batch::new(left.clone(), &binding.left_keys, context)?;
+                for size in [1, 5, 31, 257] {
+                    let mut expected = Vec::new();
+                    let all = (0..if matches { 2 } else { 1 })
+                        .flat_map(|parent| (0..64).map(move |at| (parent, at)))
+                        .collect::<Vec<_>>();
+                    for page in all.chunks(size) {
+                        let kept = page
+                            .iter()
+                            .copied()
+                            .filter(|&(_, at)| possible.value(at))
+                            .collect::<Vec<_>>();
+                        if !kept.is_empty() {
+                            expected.push(kept);
+                        }
+                    }
+                    let before = context.memory().snapshot().reserved_bytes;
+                    #[cfg(debug_assertions)]
+                    let counts =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let mut pages = Vec::new();
+                    let result =
+                        join.match_positions(&probe, None, context, size, &mut |parents, build| {
+                            let BuildRows::Borrowed(Some(ids)) = build else {
+                                panic!("missing build positions")
+                            };
+                            pages.push(
+                                parents
+                                    .iter()
+                                    .copied()
+                                    .zip(ids.iter().copied())
+                                    .collect::<Vec<_>>(),
+                            );
+                            Ok(())
+                        });
+                    if !valid && matches {
+                        let error = result.unwrap_err();
+                        assert!(error.to_string().contains("utf-8"), "{error}");
+                        assert!(pages.iter().flatten().all(|&(p, _)| p == 0));
+                    } else {
+                        result?;
+                        assert_eq!(pages, expected);
+                    }
+                    #[cfg(debug_assertions)]
+                    assert_eq!(
+                        counts.finish().join_position_writes_avoided,
+                        if valid {
+                            2 * (64 - possible.true_count() as u64)
+                        } else {
+                            0
+                        }
+                    );
+                    assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn output_filter_validates_even_the_rejected_hidden_text() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
@@ -513,17 +626,7 @@ fn output_filter_validates_even_the_rejected_hidden_text() {
             join.finish_build(None, context)?;
             join.restrict_output(&filter, context)?;
             assert!(matches!(join.coverage, Some(Coverage::Possible(_))));
-            let binary = VarBinArray::from(vec![&b"ok"[..], &b"\xff"[..]]);
-            let slots = binary.slots().iter().cloned().collect();
-            let text = VarBinArray::try_from_parts(ArrayParts::new(
-                VarBin,
-                DType::Utf8(Nullability::NonNullable),
-                2,
-                binary.into_data(),
-                slots,
-            ))
-            .unwrap()
-            .into_array();
+            let text = probe_text(false);
             let left = StructArray::try_new(
                 FieldNames::from(["key", "id"]),
                 vec![

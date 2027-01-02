@@ -109,6 +109,10 @@ pub(in super::super) enum Directory {
 
 impl Directory {
     pub(in super::super) fn entry(&self, value: i64) -> Option<usize> {
+        #[cfg(feature = "native-plan-observation")]
+        crate::native_physical_observation::record_probe(|p| {
+            p.directory_lookups = p.directory_lookups.saturating_add(1);
+        });
         match self {
             Self::Ordered(order) => order.entry(value),
             Self::Runs(runs) => runs.entry(value),

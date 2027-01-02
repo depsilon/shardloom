@@ -351,8 +351,8 @@ impl Execution<'_, '_, '_> {
         } else if !probe_filters.is_empty() {
             // Ordinary detached batches and private resident replay both
             // validated the retained decimal columns before publication.
-            let checked =
-                metrics.detaches_join_build() && !matches!(build_input, JoinBuildInput::Consume);
+            let checked = filters.proved_build_decimals
+                || metrics.detaches_join_build() && !matches!(build_input, JoinBuildInput::Consume);
             join.restrict_pairs(probe_filters, checked, context)?;
         }
         #[cfg(test)]

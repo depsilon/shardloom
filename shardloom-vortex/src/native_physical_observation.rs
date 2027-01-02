@@ -33,7 +33,7 @@ macro_rules! counters {
 
 // The collector and its increments are absent from ordinary builds.
 mod computation;
-pub(crate) use computation::{Scope, record, short_input};
+pub(crate) use computation::{Scope, record, record_probe, short_input};
 
 counters!(Computation {
     aggregate_states_created,
@@ -186,6 +186,12 @@ counters!(Probe {
     index_rows,
     matched_rows,
     pipeline_rows,
+    directory_lookups,
+    ordinal_lookups,
+    sealed_hash_lookups,
+    sealed_hash_rejections,
+    pipeline_heads,
+    pipeline_lookups,
     short_range,
     unfinished,
     summary,
@@ -257,6 +263,7 @@ counters!(Counts {
     position_membership_rows,
     position_restriction_inputs,
     position_restriction_rows,
+    position_writes_avoided,
     carried_unavailable,
     carried_credit,
     equality_probe_rows,

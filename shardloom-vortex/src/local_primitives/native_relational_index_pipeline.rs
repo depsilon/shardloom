@@ -40,6 +40,10 @@ impl RowIndex {
 
 impl Sealed<'_> {
     fn start(&self, hash: u64) -> Head {
+        #[cfg(feature = "native-plan-observation")]
+        crate::native_physical_observation::record_probe(|p| {
+            p.pipeline_heads = p.pipeline_heads.saturating_add(1);
+        });
         let capacity = self.index.buckets.len();
         let bucket = compound_count_partial::bucket(hash, capacity);
         let (matches, empty) = probe_group(self.controls, bucket, fingerprint(hash));
@@ -66,8 +70,17 @@ impl Sealed<'_> {
         equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Option<usize>> {
         if !self.index.adaptive.might_contain(hash)? {
+            #[cfg(feature = "native-plan-observation")]
+            crate::native_physical_observation::record_probe(|p| {
+                p.sealed_hash_rejections = p.sealed_hash_rejections.saturating_add(1);
+            });
             return Ok(None);
         }
+        #[cfg(feature = "native-plan-observation")]
+        crate::native_physical_observation::record_probe(|p| {
+            p.sealed_hash_lookups = p.sealed_hash_lookups.saturating_add(1);
+            p.pipeline_lookups = p.pipeline_lookups.saturating_add(1);
+        });
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|c| {
             c.row_index_lookups += 1;

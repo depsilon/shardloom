@@ -175,6 +175,94 @@ fn source_facts_footer_aggregate_preserves_strict_float_validation() {
 }
 
 #[test]
+fn source_facts_composite_filter_uses_the_proven_decimal_build_only() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+
+    let facts = Fixture::new(
+        single("row_id", PrimitiveArray::from_iter(0_i64..32).into_array()),
+        8,
+    );
+    let last = Fixture::new(
+        StructArray::new(
+            ["id", "other"].into(),
+            vec![
+                PrimitiveArray::from_iter([3_i64, 3, 6].into_iter().chain(7..135)).into_array(),
+                PrimitiveArray::from_iter([3_i64, 3, 6].into_iter().chain(8..136)).into_array(),
+            ],
+            131,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        131,
+    );
+    for statistics in [true, false] {
+        let amount = DecimalArray::from_option_iter(
+            (0..32_i128).map(|row| (row != 6).then_some(row * 100)),
+            DecimalDType::new(5, 2),
+        );
+        let build = payload_fixture(amount.into_array(), statistics);
+        let VortexRelationalPlan::Join(mut first) =
+            join_payload(facts.scan(), &build, "row_id", Side::Right)
+        else {
+            unreachable!()
+        };
+        first.columns.push(VortexRelationalJoinColumn {
+            side: Side::Right,
+            column: ColumnRef::new("row_id").unwrap(),
+            output_column: "right_id".into(),
+        });
+        let VortexRelationalPlan::Join(mut second) =
+            attach_payload(VortexRelationalPlan::Join(first), &last)
+        else {
+            unreachable!()
+        };
+        second.keys.push(VortexRelationalJoinKey {
+            left: ColumnRef::new("right_id").unwrap(),
+            right: ColumnRef::new("other").unwrap(),
+        });
+        let joined = VortexRelationalPlan::Join(second);
+        let prepared = prepare_relational(&joined, policy()).unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            let rows = json_rows(&result);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0]["row_id"], 3);
+            assert_eq!(rows[0], rows[1]);
+            assert_eq!(rows[2]["row_id"], 6);
+            assert!(rows[2]["value"].is_null());
+            let cert = &result.execution.native_io_certificate;
+            assert!(cert.is_certified() && !cert.fallback_attempted);
+            let probes = cert.join_work.runtime_filter.probe_rows;
+            if statistics {
+                // Two distinct matches produce three rows. The final build
+                // contains the same pair twice. A Bloom positive may still miss.
+                assert!((2..32).contains(&probes), "probes={probes}");
+            } else {
+                assert_eq!(probes, 32);
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+        build.replace();
+        assert!(
+            prepared
+                .collect_jsonl(&CancellationToken::default())
+                .is_err()
+        );
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 fn source_facts_join_filters_bind_the_original_build_field_on_both_consumers() {
     use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
 

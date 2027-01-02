@@ -215,6 +215,10 @@ impl RowIndex {
             return Err(failed());
         }
         if !self.adaptive.might_contain(hash)? {
+            #[cfg(feature = "native-plan-observation")]
+            crate::native_physical_observation::record_probe(|p| {
+                p.sealed_hash_rejections = p.sealed_hash_rejections.saturating_add(1);
+            });
             return Ok(Probe::Absent);
         }
         #[cfg(all(test, debug_assertions))]
@@ -224,6 +228,12 @@ impl RowIndex {
         });
         if self.buckets.len() == 0 {
             return Ok(Probe::Absent);
+        }
+        #[cfg(feature = "native-plan-observation")]
+        if self.adaptive.sealed {
+            crate::native_physical_observation::record_probe(|p| {
+                p.sealed_hash_lookups = p.sealed_hash_lookups.saturating_add(1);
+            });
         }
         if let Some(controls) = &self.controls {
             return self.find_with_controls(hash, &controls.values, None, cancellation, equal);

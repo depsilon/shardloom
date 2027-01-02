@@ -23,6 +23,56 @@ SEALED_FIELDS = (
 )
 
 
+PROBE_FIELDS = (
+    "membership_rows", "directory_rows", "signed_summary_rows", "index_rows",
+    "matched_rows", "pipeline_rows", "short_range", "unfinished", "summary",
+    "shape", "index", "representation", "sparse_prefix",
+)
+LOOKUP_FIELDS = (
+    "directory_lookups", "ordinal_lookups", "sealed_hash_lookups",
+    "sealed_hash_rejections", "pipeline_heads", "pipeline_lookups",
+)
+
+
+def check_probes(probes, count, *, legacy=False):
+    """Keep equality dispatch and actual sealed-index operations separate."""
+    fields = PROBE_FIELDS if legacy else PROBE_FIELDS + LOOKUP_FIELDS
+    if (not isinstance(probes, dict) or probes.keys() != set(fields)
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in probes.values())
+            or type(count) is not int or not 0 <= count < 2**64):
+        raise ValueError("missing or invalid probe observations")
+    if (sum(probes[k] for k in PROBE_FIELDS[:4]) != count or probes["matched_rows"] > count
+            or probes["pipeline_rows"] > probes["index_rows"]):
+        raise ValueError("unaccounted equality probe dispatch")
+    if legacy:
+        return
+    # A speculative head reads controls before the Bloom test. Only
+    # surviving candidates enter the ordinary sealed lookup. A domain
+    # mapping can also consult a directory without emitting a probe row.
+    head, hits = probes["pipeline_heads"], probes["pipeline_lookups"]
+    if (hits > head or hits > probes["sealed_hash_lookups"]
+            or head - hits > probes["sealed_hash_rejections"]):
+        raise ValueError("impossible sealed lookahead counts")
+
+
+POSITION_FIELDS = (
+    "position_restriction_inputs", "position_restriction_rows",
+    "position_membership_probes", "position_membership_rows", "position_writes_avoided",
+)
+
+
+def check_positions(counts, *, legacy=False):
+    """Count screened matches independently of buffered coordinates."""
+    fields = POSITION_FIELDS[:-1] if legacy else POSITION_FIELDS
+    if (not isinstance(counts, dict)
+            or any(type(counts.get(k)) is not int or not 0 <= counts[k] < 2**64 for k in fields)
+            or (legacy and "position_writes_avoided" in counts)):
+        raise ValueError("missing or invalid position evidence")
+    seen, kept, probes, hits = (counts[k] for k in fields[:4])
+    if kept > seen or hits > probes or (not legacy and counts["position_writes_avoided"] > seen - kept):
+        raise ValueError("impossible position evidence")
+
+
 def check_join_filters(bindings, *, legacy=False):
     """5D predates the dictionary and sealed build counters. Never fill absent observations with zeros."""
     required = FILTER_FIELDS if legacy else FILTER_FIELDS + DICTIONARY_FIELDS + SEALED_FIELDS

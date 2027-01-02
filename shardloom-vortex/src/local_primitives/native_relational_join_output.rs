@@ -176,6 +176,38 @@ impl Join<'_> {
         true
     }
 
+    /// Only the sealed bitmap holds complete build proofs. If a repeated
+    /// probe value would otherwise be gathered once for each duplicate, try
+    /// the immutable batch once. An invalid *unmatched* value may be legal,
+    /// so an inconclusive check leaves the original page validator in charge.
+    pub(super) fn early_selection(
+        &self,
+        check: ProbeCheck<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<&BitBuffer>> {
+        let Some(Coverage::Possible(bits)) = &self.coverage else {
+            return Ok(None);
+        };
+        if bits.len() != self.right.rows() {
+            return Err(failed("sealed join selection changed extent"));
+        }
+        if let ProbeCheck::Batch(left) = check {
+            for ((side, name), (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
+                if *side != Side::Left || safe(dtype) {
+                    continue;
+                }
+                context.check_cancelled()?;
+                if !self.index.has_duplicates()
+                    || self.right.rows() < left.len()
+                    || !checked_field(left, name, dtype, context, true)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(bits))
+    }
+
     pub(super) fn select_output(
         &self,
         left: &ArrayRef,
@@ -293,19 +325,38 @@ pub(super) fn checked_batches<'a>(
         if batch.array.is_empty() {
             continue;
         }
-        let values = logical_field_from_native_array(&batch.array, name)?;
-        if values.dtype() != dtype || values.len() != batch.array.len() {
-            return Ok(false);
-        }
-        // Unmatched rows do not owe selected-value validation. If a
-        // complete proof fails, leave every match and error in place.
-        if !(matches!(dtype, DType::Decimal(..)) && native_payload::narrow_coefficients(&values))
-            && (!allow_validation
-                || native_payload::validate_selection(&values, None, dtype, context).is_err())
-        {
-            context.check_cancelled()?;
+        if !checked_field(&batch.array, name, dtype, context, allow_validation)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+// This proof is optional. Keep failures on the exact match path so that
+// missing or malformed values outside its selection cannot raise an error.
+fn checked_field(
+    array: &ArrayRef,
+    name: &str,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+    allow_validation: bool,
+) -> Result<bool> {
+    let Ok(values) = logical_field_from_native_array(array, name) else {
+        context.check_cancelled()?;
+        return Ok(false);
+    };
+    if values.dtype() != dtype || values.len() != array.len() {
+        return Ok(false);
+    }
+    if matches!(dtype, DType::Decimal(..))
+        && native_payload::covers_narrow_decimals(&values, context)?
+    {
+        return Ok(true);
+    }
+    if allow_validation && native_payload::validate_selection(&values, None, dtype, context).is_ok()
+    {
+        return Ok(true);
+    }
+    context.check_cancelled()?;
+    Ok(false)
 }

@@ -21,7 +21,9 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks/traditional_analyt
 
 from native_workflow_protocol import strict_json
 from query_surface.evidence import COMPUTATION_SCHEMA, no_fallback, validate_computation
-from query_surface.parity_join_rows import DIRECT_CASES, check_contributions, check_join_filters, contribution_rows
+from query_surface.parity_join_rows import (
+    DIRECT_CASES, check_contributions, check_join_filters, check_positions, check_probes, contribution_rows,
+)
 from query_surface.reservation_evidence import collect_memory, reservation_controls
 from query_surface.overall_workload.answers import compare, encode
 
@@ -135,12 +137,7 @@ def validate_completed(work, contracts):
         "admitted", "measure", "source", "origins", "frames", "shape", "restricted",
         "covered", "projection", "credit", "build", "carry"))
     require(projected["considered"] == accounted, "unaccounted direct aggregation attempt")
-    probes = work["probes"]
-    attempts = sum(probes[route + "_rows"] for route in (
-        "directory", "membership", "signed_summary", "index"))
-    require(attempts == work["counts"]["equality_probe_rows"], "unaccounted probe population")
-    require(probes["matched_rows"] <= attempts, "multiple hits charged to one probe")
-    require(probes["pipeline_rows"] <= probes["index_rows"], "lookahead outside index")
+    check_probes(work["probes"], work["counts"]["equality_probe_rows"])
     require(work["counts"]["carried_credit"] <= work["counts"]["carried_unavailable"],
             "credit refusal reported on a published key")
     check_join_filters(work["join_filters"])
@@ -148,10 +145,7 @@ def validate_completed(work, contracts):
         require(stage["input_rows"] or not stage["output_rows"],
                 "an ordinary probe published rows without an input")
     counts = work["counts"]
-    require(counts["position_membership_rows"] <= counts["position_membership_probes"],
-            "membership duplicated a probe position")
-    require(counts["position_restriction_rows"] <= counts["position_restriction_inputs"],
-            "a probe restriction added new positions")
+    check_positions(counts)
     values = work["integer_input"]
     require(values["repeated"] <= values["codes"], "repeated codes exceed dictionary population")
     require(values["valid"] <= values["cells"] and values["rows"] <= values["cells"],

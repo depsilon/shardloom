@@ -90,6 +90,25 @@ impl MatchEvent<'_> {
     }
 }
 
+#[cfg(feature = "native-plan-observation")]
+fn record_restriction(
+    inputs: usize,
+    kept: usize,
+    early: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    context.observe_physical(|work| {
+        let c = &mut work.counts;
+        c.position_restriction_inputs = c.position_restriction_inputs.saturating_add(inputs as u64);
+        c.position_restriction_rows = c.position_restriction_rows.saturating_add(kept as u64);
+        if early {
+            c.position_writes_avoided = c
+                .position_writes_avoided
+                .saturating_add((inputs - kept) as u64);
+        }
+    })
+}
+
 enum BuildBuffer {
     Omitted,
     Exact(ReservedVec<usize>),
@@ -304,17 +323,91 @@ impl Join<'_> {
         self.select_positions(check, parents, &mut build.values, Some, context)?;
         #[cfg(feature = "native-plan-observation")]
         if before != 0 && matches!(self.coverage, Some(Coverage::Possible(_))) {
-            context.observe_physical(|work| {
-                let counts = &mut work.counts;
-                counts.position_restriction_inputs = counts
-                    .position_restriction_inputs
-                    .saturating_add(before as u64);
-                counts.position_restriction_rows = counts
-                    .position_restriction_rows
-                    .saturating_add(parents.len() as u64);
-            })?;
+            record_restriction(before, parents.len(), false, context)?;
         }
         Ok(())
+    }
+
+    // Keep the original page boundaries, including rejected matches.
+    // A proved probe can consult the sealed bitmap before writing either
+    // coordinate. A long rejected run still checks for cancellation.
+    fn screened_positions(
+        &self,
+        left: &impl ProbeRows,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        possible: &vortex::buffer::BitBuffer,
+        (mut parents, mut right): (ReservedVec<usize>, BuildBuffer),
+        consume: &mut MatchConsumer<'_>,
+    ) -> Result<()> {
+        let integer = self.integer.probe(left)?;
+        let mut candidates = 0usize;
+        let finish = |candidates: &mut usize,
+                      parents: &mut Vec<usize>,
+                      right: &mut BuildBuffer,
+                      consume: &mut MatchConsumer<'_>| {
+            let inputs = std::mem::take(candidates);
+            if inputs != 0 {
+                #[cfg(all(test, debug_assertions))]
+                super::super::native_relational_observation::record(|c| {
+                    c.join_output_rejections += (inputs - parents.len()) as u64;
+                    c.join_position_writes_avoided += (inputs - parents.len()) as u64;
+                });
+                #[cfg(feature = "native-plan-observation")]
+                record_restriction(inputs, parents.len(), true, context)?;
+                right.flush(parents, self.right.rows(), context, consume)?;
+            }
+            Ok(())
+        };
+        self.visit_pages(
+            left,
+            context,
+            batch_rows,
+            integer.as_ref(),
+            |event| match event {
+                MatchEvent::End => {
+                    finish(&mut candidates, &mut parents.values, &mut right, consume)
+                }
+                matches => matches.pairs(|position, ordinal| {
+                    if candidates.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    let at = ordinal
+                        .filter(|&at| at < possible.len())
+                        .ok_or_else(|| failed("inner join requires a valid build ordinal"))?;
+                    candidates += 1;
+                    if possible.value(at) {
+                        right.push(Some(at), self.right.rows())?;
+                        parents.values.push(position);
+                    }
+                    if candidates == batch_rows {
+                        finish(&mut candidates, &mut parents.values, &mut right, consume)?;
+                    }
+                    Ok(())
+                }),
+            },
+        )
+    }
+
+    fn flush_positions(
+        &self,
+        check: Option<ProbeCheck<'_>>,
+        parents: &mut Vec<usize>,
+        right: &mut BuildBuffer,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut MatchConsumer<'_>,
+    ) -> Result<()> {
+        if let (Some(check), BuildBuffer::Exact(build)) = (check, &mut *right) {
+            self.restrict_positions(check, parents, build, context)?;
+        }
+        #[cfg(feature = "native-plan-observation")]
+        if self.spec.short_circuit() && !parents.is_empty() {
+            context.observe_physical(|work| {
+                let total = &mut work.counts.position_membership_rows;
+                *total = total.saturating_add(parents.len() as u64);
+            })?;
+        }
+        right.flush(parents, self.right.rows(), context, consume)
     }
 
     pub(in crate::local_primitives) fn match_positions(
@@ -367,20 +460,23 @@ impl Join<'_> {
             }
             _ => (None, None),
         };
+        if let Some(check) = check
+            && matches!(right, BuildBuffer::Exact(_))
+            && let Some(possible) = self.early_selection(check, context)?
+        {
+            return self.screened_positions(
+                left,
+                context,
+                batch_rows,
+                possible,
+                (parents, right),
+                consume,
+            );
+        }
         let mut selection = self.paired_probe(paired)?;
         let flush =
             |parents: &mut Vec<usize>, right: &mut BuildBuffer, consume: &mut MatchConsumer<'_>| {
-                if let (Some(check), BuildBuffer::Exact(build)) = (check, &mut *right) {
-                    self.restrict_positions(check, parents, build, context)?;
-                }
-                #[cfg(feature = "native-plan-observation")]
-                if self.spec.short_circuit() && !parents.is_empty() {
-                    context.observe_physical(|work| {
-                        let total = &mut work.counts.position_membership_rows;
-                        *total = total.saturating_add(parents.len() as u64);
-                    })?;
-                }
-                right.flush(parents, self.right.rows(), context, consume)
+                self.flush_positions(check, parents, right, context, consume)
             };
         let mut emit = |parents: &mut Vec<usize>,
                         right: &mut BuildBuffer,
